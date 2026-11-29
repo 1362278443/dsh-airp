@@ -449,14 +449,11 @@ export function ResourceCatalog({
               icon={busy ? <StateDot state="ongoing" size={14} /> : undefined}
               onClick={() =>
                 void run(async () => {
-                  const asset = await rpc('getAsset', { kind, id: rename.id });
-                  await rpc('saveAsset', {
+                  await rpc('renameAsset', {
                     kind,
-                    id: asset.id,
+                    id: rename.id,
                     expectedRevision: rename.revision,
-                    expectedContentHash: asset.contentHash,
                     name,
-                    data: { data: asset.data, bindings: asset.bindings },
                   });
                   setRename(null);
                 }, 'rename', rename.id)

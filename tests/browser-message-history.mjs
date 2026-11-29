@@ -9,6 +9,7 @@ import assert from 'node:assert/strict';
 import { Storage } from '../src/host/storage/storage.ts';
 import { AssetService } from '../src/host/assets/assets.ts';
 import { Sessions } from '../src/host/runtime/sessions.ts';
+import { readRuntimeHistoryPage } from '../src/host/runtime/message-runtime.ts';
 import { CompatRunner } from '../src/host/runtime/compat-runner.ts';
 import { variableWriteResponse } from '../src/shared/variables/variables.ts';
 
@@ -26,7 +27,7 @@ const editedHtml = html.replace('<body>', '<body data-edited="true">').replace('
 const source = `import React from 'react';import{createRoot}from'react-dom/client';import{flushSync}from'react-dom';import{Controller}from'${resolve('src/client/core/controller.ts')}';import{observeNativeMessageHistory}from'${resolve('src/client/chat/native-message-history.ts')}';import{MessageFrame}from'${resolve('src/client/chat/MessageFrame.tsx')}';
 const id=${JSON.stringify(session.id)},messageId=${JSON.stringify(messageId)},candidateId=${JSON.stringify(candidateId)};
 const controller=new Controller(async id=>id,async()=>{},()=>false);window.controller=controller;window.historyDeliveries=0;window.bodyBoots=[];addEventListener('message',event=>{if(event.data?.type==='edited-body-boot')window.bodyBoots.push(event.data.score);});
-const originalFetch=window.fetch.bind(window);window.fetch=async(...args)=>{const response=await originalFetch(...args);if(String(args[0]).includes('api/airp/rpc')&&JSON.parse(args[1].body).method==='getChatMessages'){await response.clone().json();window.historyDeliveries++;}return response;};
+const originalFetch=window.fetch.bind(window);window.fetch=async(...args)=>{const response=await originalFetch(...args);if(String(args[0]).includes('api/airp/rpc')){const input=JSON.parse(args[1].body);if(input.method==='getSnapshot'||input.op==='getRuntimeHistoryPage'){await response.clone().json();window.historyDeliveries++;}}return response;};
 await controller.select(id);const root=createRoot(document.getElementById('frame'));let showing=false,automatic=true,renderedSnapshot=controller.snapshot().current.runtime,renderedText=${JSON.stringify(html)};let identity={token:crypto.randomUUID(),sessionId:id,messageId,candidateId,part:0};
 function render(){if(showing)root.render(React.createElement(MessageFrame,{controller,text:renderedText,identity,snapshot:renderedSnapshot}));}
 controller.subscribe(()=>{document.getElementById('loaded').textContent=String(controller.snapshot().current?.messages.length??0);if(automatic&&showing){renderedSnapshot=controller.snapshot().current.runtime;render();}});
@@ -68,7 +69,8 @@ const server = createServer(async (req, res) => {
    let value;
    if (request.op === 'getSession') value = await sessions.getSession(request.sessionId);
    else if (request.op === 'getMessagesPage') { pageReads++; value = await sessions.getSession(request.sessionId, undefined, undefined, { beforePosition: request.beforePosition }); }
-   else if (request.op === 'messageRuntime') { const { op, ...input } = request;if(request.method==='getChatMessages')historyReads++; value = await sessions.messageRuntime(input); }
+   else if (request.op === 'messageRuntime') { const { op, snapshotCache, ...input } = request;if(request.method==='getSnapshot')historyReads++; value = await sessions.messageRuntime(input); }
+   else if (request.op === 'getRuntimeHistoryPage') { historyReads++; value = await readRuntimeHistoryPage(storage, request); }
    else if (request.op === 'variables.get' || request.op === 'variables.update' || request.op === 'variables.replace') {
     const { op, sessionId, ...input } = request, context = { actor: 'user', sessionId };
     value = op === 'variables.get' ? await sessions.variables.read(context, input) : op === 'variables.update' ? await sessions.variables.update(context, input) : await sessions.variables.replace(context, input);
@@ -76,7 +78,7 @@ const server = createServer(async (req, res) => {
    }
    else throw new Error('unexpected fixture operation');
    const response = { ok: true, value };
-   if (request.method === 'getChatMessages' && holdNext) { holdNext = false; held = { res, value: response }; return; }
+   if ((request.method === 'getSnapshot' || request.op === 'getRuntimeHistoryPage') && holdNext) { holdNext = false; held = { res, value: response }; return; }
    json(res, response); return;
   }
   res.setHeader('Content-Type', 'text/html'); res.end('<html><head><link rel="stylesheet" href="/app.css"></head><body><div id="older" style="height:100px">older row</div><div style="height:2400px"></div><div id="loaded"></div><div id="frame"></div><script type="module" src="/app.js"></script></body></html>');

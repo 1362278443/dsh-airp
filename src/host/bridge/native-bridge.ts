@@ -18,12 +18,16 @@ import type {
   DuplicateGeneration,
   GenerateRequest,
   GenerationEvent,
+  GenerationReceipt,
+  NativeGenerationSettlement,
   NativeMessageMarker,
   NativeProjectionRevision,
   SessionView,
 } from '../../shared/core/protocol.js';
 import { validateGenerateRequest } from '../../shared/core/protocol.js';
 import { selectedCandidate } from '../../shared/core/message.js';
+import { isSnapshotTextCacheable } from '../../shared/core/snapshot-wire.js';
+import { contentHash } from '../storage/file-json.js';
 import { Storage } from '../storage/storage.js';
 import { Sessions, defaultView } from '../runtime/sessions.js';
 import { Generation } from '../generation/generation.js';
@@ -50,10 +54,9 @@ function withoutStoryMetadata({
 }
 interface Submission {
   request: GenerateRequest;
-  emit: (event: GenerationEvent) => Promise<void>;
-  resolve: () => void;
-  reject: (error: unknown) => void;
-  signal: AbortSignal;
+  emit?: (event: GenerationEvent) => Promise<void>;
+  admission: PromiseWithResolvers<GenerationReceipt>;
+  finished: Promise<void>;
 }
 interface LiveRun {
   run: NativeGeneration;
@@ -438,7 +441,6 @@ export class HostNativeBridge {
                   }),
           );
           if (this.generation.duplicate(request)) return { kind: 'reject' };
-          const signal = submission ? AbortSignal.any([payload.signal, submission.signal]) : payload.signal;
           const native: NativeAttemptLink = {
             inputMessageId: message.id,
             inputMessage: jsonObject(JSON.parse(JSON.stringify(message))),
@@ -455,17 +457,17 @@ export class HostNativeBridge {
             canonicalMessageId: null,
             canonicalVariantId: null,
           };
-          const run = await this.generation.prepare(request, native, submission?.emit ?? (async () => {}), signal, () =>
+          const run = await this.generation.prepare(request, native, submission?.emit, payload.signal, () =>
             agent.cancel({ kind: 'user' }, { keepInbox: true }),
           );
           const live: LiveRun = { run, agent, markerId: native.markerMessageId };
           this.live.set(agent.id, live);
           await this.publishRunning(live);
-          await run.emit({ type: 'started', attemptId: run.attempt.id, revision: run.attempt.startedRevision });
+          await run.emit?.({ type: 'started', attemptId: run.attempt.id, revision: run.attempt.startedRevision });
+          submission?.admission.resolve({ attemptId: request.requestId, status: 'running' });
           return { kind: 'enter', messages: [message], startsRequestSeries: true };
         } catch (error) {
-          submission?.reject(error);
-          if (!this.live.has(agent.id)) this.submissions.delete(message.id);
+          submission?.admission.reject(error);
           throw error;
         }
       }),
@@ -496,15 +498,40 @@ export class HostNativeBridge {
     emit: (event: GenerationEvent) => Promise<void>,
     signal: AbortSignal,
   ): Promise<DuplicateGeneration | null> {
+    const { admission, finished } = await this.enqueue(request, signal, emit);
+    const receipt = await admission;
+    await finished;
+    return receipt.duplicate ? { ...receipt, duplicate: true } : null;
+  }
+  async admit(request: GenerateRequest, signal: AbortSignal): Promise<GenerationReceipt> {
+    return (await this.enqueue(request, signal)).admission;
+  }
+  private async enqueue(
+    request: GenerateRequest,
+    signal: AbortSignal,
+    emit?: Submission['emit'],
+  ): Promise<{ admission: Promise<GenerationReceipt>; finished: Promise<void> }> {
     request = validateGenerateRequest(request);
-    const duplicate = this.generation.duplicate(request);
-    if (duplicate) return duplicate;
+    const duplicate = () => {
+      const saved = this.generation.duplicate(request);
+      if (saved) return { admission: Promise.resolve(saved), finished: Promise.resolve() };
+      const pending = this.submissions.get(request.requestId);
+      if (!pending) return;
+      if (pending.request.sessionId !== request.sessionId || pending.request.action !== request.action || pending.request.input !== request.input)
+        throw new ContractError('requestId 已用于不同请求', 'request-id-conflict');
+      return { admission: pending.admission.promise.then(receipt => ({ ...receipt, duplicate: true as const })), finished: pending.finished };
+    };
+    const previous = duplicate();
+    if (previous) return previous;
     if (this.closed) throw new ContractError('插件正在关闭', 'cancelled');
     await this.open(request.sessionId);
     signal.throwIfAborted();
+    const concurrent = duplicate();
+    if (concurrent) return concurrent;
+    if (this.closed) throw new ContractError('插件正在关闭', 'cancelled');
     const agent = this.ctx.agents.get(SessionId(request.sessionId));
     if (!agent) throw new ContractError('原生会话不可用', 'not-found');
-    if (this.submissions.has(request.requestId) || this.live.has(request.sessionId) || agent.status !== 'idle')
+    if (this.live.has(request.sessionId) || agent.status !== 'idle')
       throw new ContractError('会话正在生成中', 'busy');
     const message: UserMessage = freezeMessage({
       id: MessageId(request.requestId),
@@ -515,36 +542,28 @@ export class HostNativeBridge {
           : { kind: 'dsh-airp-operation', requestId: request.requestId, action: request.action, request },
       content: [{ type: 'text', text: request.action === 'normal' ? (request.input ?? '') : `AIRP ${request.action}` }],
     });
-    let resolve!: () => void, reject!: (error: unknown) => void;
-    const completed = new Promise<void>((done, fail) => {
-      resolve = done;
-      reject = fail;
-    });
-    this.submissions.set(message.id, { request, emit, resolve, reject, signal });
-    void completed.catch(() => {});
-    const abort = () => agent.cancel({ kind: 'user' });
-    signal.addEventListener('abort', abort, { once: true });
+    const admission = Promise.withResolvers<GenerationReceipt>();
+    void admission.promise.catch(() => {});
+    const submission: Submission = { request, emit, admission, finished: Promise.resolve() };
+    this.submissions.set(message.id, submission);
     try {
       agent.followup(message);
-      await agent.whenIdle();
-      const live = this.live.get(request.sessionId);
-      if (live) await this.complete(live);
-      else if (this.submissions.has(message.id)) {
-        this.submissions.delete(message.id);
-        reject(new ContractError('原生输入未进入生成步骤', signal.aborted ? 'cancelled' : 'model-error'));
-      }
-      await completed;
-      return null;
-    } finally {
-      signal.removeEventListener('abort', abort);
+    } catch (error) {
       this.submissions.delete(message.id);
+      throw error;
     }
+    submission.finished = agent.whenIdle().then(async () => {
+      const live = this.live.get(request.sessionId);
+      if (live?.run.attempt.id === request.requestId) await this.complete(live);
+      admission.reject(new ContractError('原生输入未进入生成步骤', 'model-error'));
+    }).finally(() => this.submissions.delete(message.id));
+    void submission.finished.catch(admission.reject);
+    return { admission: admission.promise, finished: submission.finished };
   }
   private complete(live: LiveRun): Promise<void> {
     if (live.completion) return live.completion;
     live.completion = (async () => {
       const attempt = live.run.attempt;
-      const submission = this.submissions.get(attempt.native!.inputMessageId);
       try {
         if (!(await this.flushSettlement(live.agent.session)))
           throw new ContractError('原生会话没有持久化服务，保持请求等待恢复', 'storage-error');
@@ -557,12 +576,7 @@ export class HostNativeBridge {
         } catch (failure) {
           this.publicationWarning(attempt, failure instanceof Error ? failure.message : String(failure));
         }
-        submission?.resolve();
-      } catch (error) {
-        submission?.reject(error);
-        throw error;
       } finally {
-        this.submissions.delete(attempt.native!.inputMessageId);
         live.run.release();
         await live.run.done;
         this.live.delete(attempt.sessionId);
@@ -611,7 +625,32 @@ export class HostNativeBridge {
       const failures = await this.syncVariables();
       for (const failure of failures) this.publicationWarning(attempt, failure.reason);
       await this.sessions.variables.refresh();
+      if (session && !failures.some(failure => failure.sessionId === sessionId))
+        await this.publishSettlement(session, attempt).catch(error => this.publicationWarning(attempt, error instanceof Error ? error.message : String(error)));
     });
+  }
+  private async publishSettlement(session: Session, attempt: Attempt): Promise<void> {
+    const projection = await this.projection(session);
+    const marker = attempt.native && projection.messages.get(attempt.native.markerMessageId);
+    const revision = projection.revision;
+    if (!marker?.deleted || !revision) return;
+    const settlement = this.settlementNotice(attempt, revision);
+    if (!settlement || marker.settlement) return;
+    this.publish(session, projection, { ...marker, settlement });
+    if (!(await this.flushSettlement(session))) throw new ContractError('原生结算通知未持久化', 'storage-error');
+  }
+  private settlementNotice(attempt: Attempt, revision: NativeProjectionRevision): NativeGenerationSettlement | undefined {
+    if (attempt.status === 'running' || !attempt.native) return;
+    return {
+      status: attempt.status,
+      messageId: attempt.native.canonicalMessageId,
+      candidateId: attempt.native.canonicalVariantId,
+      sessionRevision: revision.sessionRevision,
+      globalsRevision: revision.globalsRevision,
+      error: attempt.error,
+      nativeFailure: attempt.finish?.kind === 'error' || attempt.finish?.kind === 'aborted',
+      warnings: attempt.warnings,
+    };
   }
   private async publishRunning(live: LiveRun): Promise<void> {
     const session = live.agent.session;
@@ -865,13 +904,17 @@ export class HostNativeBridge {
           : linked.findLast(attempt => attempt.native?.canonicalVariantId === variant?.id);
       const link = active?.native;
       const rendered = display.get(message.id);
+      const text = rendered?.text ?? variant?.text ?? (message.role === 'user' ? message.text : '');
+      const reasoning = rendered?.reasoning ?? variant?.reasoning ?? '';
       const marker: NativeMessageMarker = {
         type: 'dsh-airp/message',
         sessionId,
         messageId: message.id,
         role: message.role === 'user' ? 'user' : 'assistant',
-        text: rendered?.text ?? variant?.text ?? (message.role === 'user' ? message.text : ''),
-        reasoning: rendered?.reasoning ?? variant?.reasoning ?? '',
+        text,
+        reasoning,
+        ...(isSnapshotTextCacheable(text) ? { textHash: contentHash(JSON.stringify(text)) } : {}),
+        ...(isSnapshotTextCacheable(reasoning) ? { reasoningHash: contentHash(JSON.stringify(reasoning)) } : {}),
         time: variant?.createdAt ?? active?.createdAt ?? canonical.createdAt,
         turn: link?.turn ?? prior?.turn ?? projection.turn + 1,
         step: link?.step ?? prior?.step ?? 1,
@@ -902,10 +945,13 @@ export class HostNativeBridge {
         marker.anchorSeq = Math.max(0, firstInputSeq - 1);
       this.publish(session, projection, marker);
     }
+    const activeAttempt = this.live.get(sessionId)?.run.attempt;
     for (const attempt of attempts) {
       const link = attempt.native;
       if (!link || attempt.status === 'running') continue;
       const markerId = link.markerMessageId;
+      const settlement = projection.messages.get(markerId)?.settlement ??
+        (activeAttempt?.id === attempt.id ? this.settlementNotice(activeAttempt, revision) : undefined);
       present.add(markerId);
       this.publish(session, projection, {
         type: 'dsh-airp/message',
@@ -925,6 +971,7 @@ export class HostNativeBridge {
         ...(link.attemptId ? { nativeAttemptId: link.attemptId } : {}),
         nativeMessageIds: [],
         nativeInputMessageIds: attempt.action === 'normal' ? [] : [link.inputMessageId],
+        ...(settlement ? { settlement } : {}),
       });
     }
     for (const marker of projection.messages.values()) {
@@ -939,6 +986,7 @@ export class HostNativeBridge {
     for (const agent of this.agents) agent.cancel({ kind: 'disposed' });
     await Promise.all([...this.agents].map(agent => agent.whenIdle()));
     await Promise.allSettled([...this.live.values()].map(live => this.complete(live)));
+    await Promise.allSettled([...this.submissions.values()].map(submission => submission.finished));
     await this.generation.close();
     for (const receivers of this.bodyReceivers.values()) for (const dispose of receivers) dispose();
     this.bodyReceivers.clear();

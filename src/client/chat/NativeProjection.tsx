@@ -10,6 +10,7 @@ import type { MessageId } from '@deepseek-ai/dsh-llm/brand';
 import type { SessionId } from '@deepseek-ai/dsh-session/types';
 import type { RuntimeSnapshot } from '../../shared/core/message-runtime.js';
 import type { NativeMessageMarker, NativeProjectionRevision } from '../../shared/core/protocol.js';
+import { validateNativeGenerationSettlement } from '../../shared/core/protocol.js';
 import type { Controller } from '../core/controller.js';
 import { NativeMessageContent } from './NativeMessageContent.js';
 import { MessageContent } from './MessageContent.js';
@@ -96,6 +97,17 @@ function projectionMessage(event: SessionEventLike): NativeMessageMarker | null 
       actionValue(value.action);
     } catch {
       return null;
+    }
+  }
+  for (const field of ['textHash', 'reasoningHash'] as const)
+    if (typeof value[field] !== 'string' || !/^[0-9a-f]{64}$/.test(value[field])) delete value[field];
+  if (value.settlement !== undefined) {
+    try {
+      if (value.deleted && value.role === 'assistant' && value.attemptId)
+        value.settlement = validateNativeGenerationSettlement(value.settlement);
+      else delete value.settlement;
+    } catch {
+      delete value.settlement;
     }
   }
   return value as NativeMessageMarker;

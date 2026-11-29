@@ -1,7 +1,5 @@
 import { configureMessageRuntime } from './chat/message-runtime-controller.js';
-import { generate as generateMessage } from './core/api.js';
 import type { Context } from '@deepseek-ai/cordis';
-import type { ConnectionHandle } from '@deepseek-ai/dsh-client-connection/client';
 import type { SessionId } from '@deepseek-ai/dsh-session/types';
 import type {} from '@deepseek-ai/dsh-client-ui-renderer/client';
 import type {} from '@deepseek-ai/dsh-api-session-controller/client';
@@ -112,28 +110,11 @@ export function apply(ctx: Context): void {
             ? config.prompt
             : undefined;
       if (text === undefined) throw new Error('generate 需要 user_input；使用 /trigger 可发送输入框中的内容');
-      let output = '';
-      await generateMessage(
-        {
-          sessionId: id,
-          expectedRevision: current.session.revision,
-          requestId: crypto.randomUUID(),
-          action: 'normal',
-          input: text,
-          view: {
-            isMobile: window.innerWidth < 900,
-            firstDisplayedMessageId: current.messages[0]?.id ?? null,
-            inputText: text,
-          },
-        },
-        new AbortController().signal,
-        event => {
-          if (event.type === 'delta') output += event.text;
-          if (event.type === 'error') throw new Error(event.message);
-        },
-      );
-      if (controller.snapshot().current?.session.id === id) await controller.select(id, false);
-      return output;
+      return controller.generateInput(id, text, {
+        isMobile: window.innerWidth < 900,
+        firstDisplayedMessageId: current.messages[0]?.id ?? null,
+        inputText: text,
+      });
     },
   });
   const resources = new ResourceController({ rpc, onDelete: () => controller.load() });
@@ -199,8 +180,8 @@ export function apply(ctx: Context): void {
   installNativeProjection(ctx, controller);
   installStatusBarSidebarTab(ctx, controller);
   installSessionResourceTabs(ctx, controller, resources, { preset: openPreset, worldbook: openWorldbook });
-  const connection = ctx.get('connection') as ConnectionHandle;
   ctx.on('connection/reset', () => {
+    controller.reconnectGeneration();
     void controller.load();
   });
   ctx.effect(() => {
@@ -209,13 +190,9 @@ export function apply(ctx: Context): void {
     style.dataset.pluginCss = 'dsh-airp/native';
     style.textContent = styles;
     document.head.append(style);
-    const disconnected = connection.generation.subscribe(() => {
-      if (!connection.generation.getSnapshot()) void controller.stop();
-    });
     void controller.load();
     return () => {
       runtimeDisposer();
-      disconnected();
       regexController.dispose();
       resources.dispose();
       controller.dispose();

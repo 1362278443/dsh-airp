@@ -4,6 +4,7 @@ import {readFile,mkdtemp,rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {createServer} from 'node:http';
+import {PNG} from 'pngjs';
 import assert from 'node:assert/strict';
 const root=process.cwd(), output=await mkdtemp(join(tmpdir(),'airp-page-layout-'));
 // Load the installed controls verbatim, without unrelated Markdown/code-renderer dependencies.
@@ -40,7 +41,7 @@ const tokens=`:root{color-scheme:light;--dsw-alias-label-primary:#202020;--dsw-a
 const server=createServer(async(req,res)=>{try{if(req.url==='/app.js'){res.setHeader('Content-Type','text/javascript');res.end(app);return}if(req.url==='/app.css'){res.setHeader('Content-Type','text/css');res.end(css);return}if(req.url==='/api/airp/rpc'){
  let body='';for await(const part of req)body+=part;
  const args=JSON.parse(body);calls.push(args);let value;
- if(args.op==='getAttempt'&&attemptWait)await attemptWait;
+ if(args.op==='getAttemptHeader'&&attemptWait)await attemptWait;
  if(args.op==='preview'&&previewWait)await previewWait;
  if(args.op==='bootstrap')value={assets:items,sessions:[],settings};
  else if(args.op==='nativeOpen')value={sessionId:args.sessionId};
@@ -48,10 +49,12 @@ const server=createServer(async(req,res)=>{try{if(req.url==='/app.js'){res.setHe
  else if(args.op==='getAsset')value=items.find(x=>x.id===args.id);
  else if(args.op==='regexCatalog')value={settings,sources};
  else if(args.op==='saveAsset'){writes.push(args);value={...items.find(x=>x.id===args.id),...args.data,name:args.name,revision:2};}
+ else if(args.op==='renameAsset'){writes.push(args);value={id:args.id,kind:args.kind,name:args.name,revision:2,hasImage:false};}
  else if(args.op==='saveSettings'){writes.push(args);settings={revision:settings.revision+1,contentHash:'saved',data:args.settings};value=settings;}
  else if(args.op==='saveRegexes'){writes.push(args);value={settings,sources};}
- else if(args.op==='getAttempt'&&!attemptFailure)value=attempt;
- else if(args.op==='getAttempt'){
+ else if(args.op==='getAttemptHeader'&&!attemptFailure)value={id:attempt.id,sessionId:attempt.sessionId,status:attempt.status,createdAt:attempt.createdAt,completedAt:1,forwarded:attempt.native.forwarded};
+ else if(args.op==='getAttemptDetails')value=args.kind==='sent'?{kind:'sent',action:attempt.action,effectiveCallConfig:attempt.effectiveCallConfig,tokenCounts:attempt.tokenCounts,preparedMessages:attempt.preparedMessages,warnings:attempt.warnings,error:attempt.error}:{kind:'worldbook',worldbooks:attempt.resources.worldbooks,activatedWorldInfo:attempt.activatedWorldInfo,worldInfoSettings:settings.data.worldInfo};
+ else if(args.op==='getAttemptHeader'){
   res.setHeader('Content-Type','application/json');res.end(JSON.stringify({ok:false,error:{code:'storage-error',message:'发送记录暂不可用。'}}));return;
  }else if(args.op==='preview')value={compiled:{tokenCounts:{prompt:12},warnings:[previewWarning,previewWarning]},messages:[{role:'user',content:args.input}],warnings:[previewWarning,previewWarning,previewDisclaimer],stamp:{nowMs:2,randomSeed:'preview'}};
  else if(args.op==='variables.get'){
@@ -79,20 +82,23 @@ async function assertGlassShowsThrough(page, dialog, selectors) {
 }
 try{
  {
-  const motion=await browser.newPage({viewport:{width:1280,height:900}}), gates=new Map(), held=new Set(), readCounts=new Map(), motionErrors=[];
+  const motion=await browser.newPage({viewport:{width:1280,height:900},deviceScaleFactor:2}), gates=new Map(), held=new Set(), readCounts=new Map(), motionErrors=[];
   motion.on('pageerror',error=>motionErrors.push(error.message));
   const hold=(op,id='')=>{
    const request=Promise.withResolvers();gates.set(op+':'+id,request);return request.promise;
   };
   const release=async(route,options)=>{await route.fulfill(options);held.delete(route);};
   const coverLoads=new Map([['character-0',Promise.withResolvers()],['character-1',Promise.withResolvers()]]);
-  const imageResponse={contentType:'image/gif',body:Buffer.from('R0lGODlhAQABAIAAAP///wAAACH5BAEAAAAALAAAAAABAAEAAAICRAEAOw==','base64')};
+  const imageResponse=route=>{
+   const size=Number(new URL(route.request().url()).searchParams.get('thumbnail'))||256;
+   return {contentType:'image/png',body:PNG.sync.write(new PNG({width:size,height:size}))};
+  };
   const assetResponse=id=>({contentType:'application/json',body:JSON.stringify({ok:true,value:items.find(asset=>asset.id===id)})});
   const failure=message=>({status:503,contentType:'application/json',body:JSON.stringify({ok:false,error:{code:'storage-error',message}})});
   await motion.route('**/api/airp/asset?*',async route=>{
    const id=new URL(route.request().url()).searchParams.get('id'), gate=coverLoads.get(id);
    if(gate){coverLoads.delete(id);held.add(route);gate.resolve(route);return;}
-   await route.fulfill(imageResponse);
+   await route.fulfill(imageResponse(route));
   });
   await motion.route('**/api/airp/rpc',async route=>{
    const input=route.request().postDataJSON(), key=input.op+':'+(input.id??'');
@@ -110,9 +116,14 @@ try{
    await motion.goto('http://127.0.0.1:'+server.address().port);await motion.waitForFunction(()=>window.renderRoute);
    const firstCover=motion.getByRole('button',{name:'与林间旅人开始聊天',exact:true}).locator('.airp-character-cover');
    const firstCoverRoute=await firstCoverRead, failedCoverRoute=await failedCoverRead;
+   const coverPixels=await firstCover.evaluate(cover=>cover.getBoundingClientRect().width*devicePixelRatio);
+   const advertised=await firstCover.locator('img').getAttribute('srcset');
+   assert.ok(advertised?.includes('768w'));
+   assert.equal(Number(new URL(firstCoverRoute.request().url()).searchParams.get('thumbnail')),
+    [256,384,512,768].find(size=>size>=Math.floor(coverPixels))??768,'cover uses a suitable resolution for the actual layout and device scale');
    assert.equal(await firstCover.locator('img').evaluate(image=>getComputedStyle(image).opacity),'0','an undecoded cover cannot flash over its fallback');
    assert.equal(await firstCover.locator('.airp-character-monogram').evaluate(fallback=>getComputedStyle(fallback).visibility),'visible','the original cover background remains while loading');
-   await release(firstCoverRoute,imageResponse);
+   await release(firstCoverRoute,imageResponse(firstCoverRoute));
    await failedCoverRoute.abort('failed');held.delete(failedCoverRoute);
    await motion.waitForFunction(()=>{
     const image=document.querySelector('[data-row-key="character-0"] .airp-character-cover img');
@@ -424,7 +435,7 @@ try{
  await touch.getByRole('menuitem',{name:'发送记录',exact:true}).waitFor();
  assert.equal(await touch.getByRole('menuitem',{name:'本局设置',exact:true}).count(),0);
  await touch.keyboard.press('Escape');
- assert.equal(calls.filter(call=>['variables.get','getAttempt'].includes(call.op)).length,0,'the menu does not mount any tools');
+ assert.equal(calls.filter(call=>['variables.get','getAttemptHeader','getAttemptDetails'].includes(call.op)).length,0,'the menu does not mount any tools');
 
  await touch.getByRole('button',{name:'编辑变量',exact:true}).click();
  const variables=touch.getByRole('dialog',{name:'编辑变量'});

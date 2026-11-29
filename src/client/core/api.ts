@@ -1,15 +1,19 @@
-import { API_PATHS, validateGenerationEvent } from '../../shared/core/protocol.js';
+import { API_PATHS } from '../../shared/core/protocol.js';
 import type {
   ApiResponse,
   GenerateRequest,
-  GenerationEvent,
+  GenerationReceipt,
   ImportRequest,
   ImportResult,
+  NativeMessageMarker,
   RpcOperations,
   RpcOperation,
   SessionView,
 } from '../../shared/core/protocol.js';
 import type { ApiError, JsonObject } from '../../shared/core/model.js';
+import { knownSessionMessages, SESSION_WINDOW_HEADER, unpackSessionWindow, usesSessionWindow } from '../../shared/core/session-window.js';
+import type { SessionWindow } from '../../shared/core/session-window.js';
+import { SnapshotWireCache } from '../../shared/core/snapshot-wire.js';
 import type {
   VariableFullRead,
   VariableOperation,
@@ -38,6 +42,14 @@ export function observeVariableWrites(listener: (change: VariableRefresh) => voi
   };
 }
 const variableReads = new Map<string, VariableFullRead>();
+const snapshotFields = new SnapshotWireCache();
+const cachedNativeMarkers = new WeakSet<NativeMessageMarker>();
+export function rememberNativeMessage(marker: NativeMessageMarker): void {
+  if (marker.deleted || marker.status !== 'settled' || cachedNativeMarkers.has(marker)) return;
+  cachedNativeMarkers.add(marker);
+  if (marker.textHash) snapshotFields.rememberText(marker.textHash, marker.text);
+  if (marker.reasoningHash) snapshotFields.rememberText(marker.reasoningHash, marker.reasoning);
+}
 const readKey = (sessionId: string | undefined, source: VariableSource) => JSON.stringify([sessionId, source]);
 /** Evicted bases recover through the existing complete-read path; subscriptions own their live state. */
 function rememberVariableRead(key: string, read: VariableFullRead): void {
@@ -241,16 +253,26 @@ export async function rpc<K extends RpcOperation>(
   op: K,
   input: RpcOperations[K]['request'],
   signal?: AbortSignal,
+  base?: SessionView,
 ): Promise<RpcOperations[K]['result']> {
-  const result = await responseValue<RpcOperations[K]['result']>(
+  const sessionWindow = usesSessionWindow(op);
+  const cache = sessionWindow || op === 'messageRuntime' || op === 'getRuntimeHistoryPage' ? snapshotFields.capture() : undefined;
+  const snapshotCache = cache && {
+    hashes: [...cache.keys()],
+    ...(sessionWindow && op !== 'getSession' && base ? { messages: knownSessionMessages(base) } : {}),
+  };
+  const packed = await responseValue<unknown>(
     await fetch(API_PATHS.rpc, {
       method: 'POST',
       credentials: 'same-origin',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ op, ...input }),
+      headers: { 'Content-Type': 'application/json', ...(sessionWindow ? { [SESSION_WINDOW_HEADER]: '1' } : {}) },
+      body: JSON.stringify({ op, ...input, ...(snapshotCache ? { snapshotCache } : {}) }),
       signal,
     }),
   );
+  const value = cache ? snapshotFields.unpack(packed, cache) : packed;
+  const result = (sessionWindow && (value as SessionWindow).format === 'airp-session-window-1'
+    ? unpackSessionWindow(value as SessionWindow, base) : value) as RpcOperations[K]['result'];
   if ((op === 'variables.update' || op === 'variables.replace') && (result as VariableWrite).succeeded.length) {
     const query = input as RpcOperations['variables.update']['request'];
     for (const listener of variableRefreshListeners) {
@@ -278,8 +300,7 @@ export async function importFile(input: ImportRequest, file: File): Promise<Impo
 export async function generate(
   input: GenerateRequest,
   signal: AbortSignal,
-  receive: (event: GenerationEvent) => void,
-): Promise<void> {
+): Promise<GenerationReceipt> {
   const response = await fetch(API_PATHS.generate, {
     method: 'POST',
     credentials: 'same-origin',
@@ -287,40 +308,11 @@ export async function generate(
     body: JSON.stringify(input),
     signal,
   });
-  if (response.headers.get('content-type')?.includes('application/json')) {
-    await responseValue(response);
-    return;
+  if (!response.headers.get('content-type')?.includes('application/json')) {
+    await response.body?.cancel();
+    throw new Error('未收到生成受理回执');
   }
-  if (!response.ok || !response.body) throw new Error(`HTTP ${response.status}`);
-  const reader = response.body.getReader(),
-    decoder = new TextDecoder();
-  let buffer = '',
-    terminal = false;
-  try {
-    while (true) {
-      const next = await reader.read();
-      buffer += decoder.decode(next.value, { stream: !next.done });
-      buffer = buffer.replace(/\r\n/g, '\n');
-      let end: number;
-      while ((end = buffer.indexOf('\n\n')) >= 0) {
-        const frame = buffer.slice(0, end);
-        buffer = buffer.slice(end + 2);
-        const data = frame
-          .split('\n')
-          .filter(line => line.startsWith('data:'))
-          .map(line => line.slice(5).trimStart())
-          .join('\n');
-        if (data) {
-          const event = validateGenerationEvent(JSON.parse(data));
-          receive(event);
-          terminal ||= event.type === 'completed' || event.type === 'cancelled' || event.type === 'error';
-        }
-      }
-      if (next.done) break;
-    }
-    if (!terminal) throw new Error('连接已中断，请刷新聊天查看请求记录；不会自动重发');
-  } finally {
-    await reader.cancel();
-    reader.releaseLock();
-  }
+  const receipt = await responseValue<GenerationReceipt>(response);
+  if (receipt.attemptId !== input.requestId) throw new Error('生成回执与请求不符');
+  return receipt;
 }

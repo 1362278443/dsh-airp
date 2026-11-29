@@ -6,6 +6,7 @@ import type {
   AssetBindings,
   AssetData,
   AssetKind,
+  AssetSummary,
   FrozenVariableConfig,
   JsonObject,
   JsonValue,
@@ -146,6 +147,15 @@ export class AssetService {
   }
   getAsset(kind: AssetKind, id: string): Asset {
     return this.storage.getAsset(id, kind);
+  }
+  async renameAsset(request: RpcOperations['renameAsset']['request']): Promise<AssetSummary> {
+    const asset = this.storage.getAsset(request.id, request.kind);
+    const { id, kind, name, revision, image } = await this.saveAsset({
+      ...request,
+      expectedContentHash: asset.contentHash,
+      data: { data: asset.data, bindings: asset.bindings },
+    });
+    return { id, kind, name, revision, hasImage: image !== null };
   }
   saveAsset(request: RpcOperations['saveAsset']['request']): Promise<Asset> {
     return this.libraryEdit(async () => {

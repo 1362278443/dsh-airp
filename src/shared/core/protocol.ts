@@ -48,6 +48,7 @@ import { validateRuntimeSnapshot } from './message-runtime.js';
 import type {
   MessageRuntimeRequest,
   MessageRuntimeResult,
+  RuntimeHistoryPage,
   RuntimeSnapshot,
   WorldbookSource,
 } from './message-runtime.js';
@@ -88,6 +89,8 @@ export interface NativeMessageMarker {
   role: 'user' | 'assistant';
   text: string;
   reasoning: string;
+  textHash?: string;
+  reasoningHash?: string;
   time: number;
   turn: number;
   step: number;
@@ -107,6 +110,7 @@ export interface NativeMessageMarker {
   nativeMessageIds?: string[];
   nativeInputMessageIds?: string[];
   targetMessageId?: string;
+  settlement?: NativeGenerationSettlement;
 }
 export interface NativeProjectionRevision {
   type: 'dsh-airp/revision';
@@ -128,11 +132,29 @@ export interface AttemptSummary {
   promptTokens: number | null;
   error: ApiError | null;
 }
+export interface AttemptRecordHeader extends Pick<Attempt, 'id' | 'sessionId' | 'status' | 'createdAt' | 'completedAt'> {
+  forwarded: boolean | null;
+}
+export interface SentAttemptRecord extends Pick<Attempt, 'action' | 'effectiveCallConfig' | 'preparedMessages' | 'tokenCounts' | 'warnings' | 'error'> {
+  kind: 'sent';
+}
+export interface WorldbookAttemptRecord extends Pick<Attempt, 'activatedWorldInfo'> {
+  kind: 'worldbook';
+  worldbooks: Attempt['resources']['worldbooks'];
+  worldInfoSettings: SettingsData['worldInfo'];
+}
 export interface SessionWorldbook {
   id: string;
   name: string;
   sources: WorldbookSource[];
 }
+export const SESSION_WINDOW_LIMIT = 50;
+export const SESSION_CANDIDATE_CACHE_LIMIT = 128;
+export interface KnownCandidate {
+  id: string;
+  hash: string;
+}
+export type KnownMessage = Pick<Message, 'id' | 'revision'> & { candidates?: KnownCandidate[] };
 export interface SessionView {
   session: Session;
   messages: Message[];
@@ -167,11 +189,38 @@ export interface GenerateRequest {
   input?: string;
   view: BrowserView;
 }
-export interface DuplicateGeneration {
-  duplicate: true;
+export interface GenerationReceipt {
+  duplicate?: true;
   attemptId: string;
   status: Attempt['status'];
 }
+export interface DuplicateGeneration extends GenerationReceipt {
+  duplicate: true;
+}
+export interface GenerationStatus {
+  status: Attempt['status'];
+  candidateId: string | null;
+  error: ApiError | null;
+  nativeFailure: boolean;
+  warnings: string[];
+  text?: string;
+}
+export interface NativeGenerationSettlement extends Omit<GenerationStatus, 'status' | 'text'> {
+  status: Exclude<GenerationStatus['status'], 'running'>;
+  messageId: string | null;
+  sessionRevision: number;
+  globalsRevision: number;
+}
+export const validateNativeGenerationSettlement = objectOf<NativeGenerationSettlement>({
+  status: enumValue(['completed', 'cancelled', 'error', 'interrupted']),
+  messageId: nullable(uuidValue),
+  candidateId: nullable(uuidValue),
+  sessionRevision: revisionValue,
+  globalsRevision: revisionValue,
+  error: nullable(validateApiError),
+  nativeFailure: booleanValue,
+  warnings: arrayOf(stringValue),
+});
 export interface PreviewResult {
   compiled: CompileResult;
   messages: JsonObject[];
@@ -185,6 +234,10 @@ export interface CharacterVariablePreview {
 }
 export interface RpcOperations {
   messageRuntime: { request: MessageRuntimeRequest; result: MessageRuntimeResult };
+  getRuntimeHistoryPage: {
+    request: { sessionId: string; expectedRevision: number; beforePosition: number };
+    result: RuntimeHistoryPage;
+  };
   regexCatalog: { request: Record<never, never>; result: RegexCatalog };
   saveRegexes: { request: RegexSaveInput; result: RegexCatalog };
   presetLab: { request: PresetLabInput; result: PresetLabResult };
@@ -202,6 +255,7 @@ export interface RpcOperations {
     };
     result: Asset;
   };
+  renameAsset: { request: { kind: AssetKind; id: string; expectedRevision: number; name: string }; result: AssetSummary };
   deleteAsset: {
     request: {
       kind: AssetKind;
@@ -214,7 +268,7 @@ export interface RpcOperations {
   };
   duplicateAsset: { request: { kind: AssetKind; id: string }; result: Asset };
   listSessions: { request: {}; result: SessionSummary[] };
-  getSession: { request: { sessionId: string }; result: SessionView };
+  getSession: { request: { sessionId: string; knownMessages?: KnownMessage[] }; result: SessionView };
   getMessagesPage: { request: { sessionId: string; beforePosition?: number; limit?: number }; result: SessionView };
   nativeOpen: { request: { sessionId: string }; result: { sessionId: string } };
   createSession: {
@@ -251,7 +305,13 @@ export interface RpcOperations {
     result: PreviewResult;
   };
   cancel: { request: { sessionId: string; attemptId: string }; result: { cancelled: boolean; revision: number } };
+  getGenerationStatus: { request: { sessionId: string; attemptId: string; includeText?: boolean }; result: GenerationStatus };
   getAttempt: { request: { sessionId: string; attemptId?: string }; result: Attempt | null };
+  getAttemptHeader: { request: { sessionId: string }; result: AttemptRecordHeader | null };
+  getAttemptDetails: {
+    request: { sessionId: string; attemptId: string; kind: 'sent' | 'worldbook' };
+    result: SentAttemptRecord | WorldbookAttemptRecord;
+  };
   listAttempts: { request: { sessionId: string }; result: AttemptSummary[] };
   'variables.previewOpening': {
     request: { id?: string; name: string; data: AssetData; openingId: string | null; sourceOnly?: boolean };
@@ -312,6 +372,8 @@ export interface ExportRequest {
   format: 'png' | 'json';
 }
 export const MAX_IMPORT_BYTES = 32 * 1024 * 1024;
+export const COVER_THUMBNAIL_SIZES = [256, 384, 512, 768] as const;
+export type CoverThumbnailSize = typeof COVER_THUMBNAIL_SIZES[number];
 export const API_PATHS = {
   rpc: 'api/airp/rpc',
   generate: 'api/airp/generate',
@@ -370,13 +432,32 @@ export const validateGenerateRequest = objectOf<GenerateRequest>({
 });
 const sessionCas = { sessionId: sessionIdValue, expectedRevision: revisionValue };
 const messageCas = { ...sessionCas, messageId: uuidValue };
+function candidateHash(value: unknown, path?: string): string {
+  const hash = stringValue(value, path);
+  if (!/^[0-9a-f]{64}$/.test(hash)) throw new ContractError(`${path}: invalid candidate hash`);
+  return hash;
+}
+export const validateWireHash = candidateHash;
+export const validateKnownMessages = (value: unknown, path?: string): KnownMessage[] => {
+  if (Array.isArray(value) && value.length > SESSION_WINDOW_LIMIT) throw new ContractError('已知消息超出分页大小');
+  return arrayOf(objectOf<KnownMessage>({
+    id: uuidValue,
+    revision: revisionValue,
+    candidates: optional((entries, entryPath) => {
+      if (Array.isArray(entries) && entries.length > SESSION_CANDIDATE_CACHE_LIMIT) throw new ContractError('已知候选超出缓存大小');
+      return arrayOf(objectOf<KnownCandidate>({ id: uuidValue, hash: candidateHash }))(entries, entryPath);
+    }),
+  }))(value, path);
+};
 const rpcValidators: { [K in RpcOperation]: Validator<{ op: K } & RpcOperations[K]['request']> } = {
   messageRuntime: objectOf({
     op: literalValue('messageRuntime'),
     ...sessionCas,
     method: stringValue,
     args: jsonObject,
+    responseMode: optional(literalValue('result')),
   }),
+  getRuntimeHistoryPage: objectOf({ op: literalValue('getRuntimeHistoryPage'), ...sessionCas, beforePosition: nonnegativeInteger }),
   regexCatalog: objectOf({ op: literalValue('regexCatalog') }),
   saveRegexes: (value, path) => {
     const { op, ...input } = objectValue(value, path);
@@ -396,6 +477,7 @@ const rpcValidators: { [K in RpcOperation]: Validator<{ op: K } & RpcOperations[
     refresh: optional(booleanValue),
   }),
   getAsset: objectOf({ op: literalValue('getAsset'), kind: assetKindValue, id: uuidValue }),
+  renameAsset: objectOf({ op: literalValue('renameAsset'), kind: assetKindValue, id: uuidValue, expectedRevision: revisionValue, name: stringValue }),
   saveAsset: objectOf({
     op: literalValue('saveAsset'),
     kind: assetKindValue,
@@ -415,7 +497,10 @@ const rpcValidators: { [K in RpcOperation]: Validator<{ op: K } & RpcOperations[
   }),
   duplicateAsset: objectOf({ op: literalValue('duplicateAsset'), kind: assetKindValue, id: uuidValue }),
   listSessions: objectOf({ op: literalValue('listSessions') }),
-  getSession: objectOf({ op: literalValue('getSession'), sessionId: sessionIdValue }),
+  getSession: objectOf({
+    op: literalValue('getSession'), sessionId: sessionIdValue,
+    knownMessages: optional(validateKnownMessages),
+  }),
   getMessagesPage: objectOf({
     op: literalValue('getMessagesPage'),
     sessionId: sessionIdValue,
@@ -452,7 +537,12 @@ const rpcValidators: { [K in RpcOperation]: Validator<{ op: K } & RpcOperations[
     view: validateBrowserView,
   }),
   cancel: objectOf({ op: literalValue('cancel'), sessionId: sessionIdValue, attemptId: uuidValue }),
+  getGenerationStatus: objectOf({ op: literalValue('getGenerationStatus'), sessionId: sessionIdValue, attemptId: uuidValue, includeText: optional(booleanValue) }),
   getAttempt: objectOf({ op: literalValue('getAttempt'), sessionId: sessionIdValue, attemptId: optional(uuidValue) }),
+  getAttemptHeader: objectOf({ op: literalValue('getAttemptHeader'), sessionId: sessionIdValue }),
+  getAttemptDetails: objectOf({
+    op: literalValue('getAttemptDetails'), sessionId: sessionIdValue, attemptId: uuidValue, kind: enumValue(['sent', 'worldbook'] as const),
+  }),
   listAttempts: objectOf({ op: literalValue('listAttempts'), sessionId: sessionIdValue }),
   'variables.previewOpening': objectOf({
     op: literalValue('variables.previewOpening'),

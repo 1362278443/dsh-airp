@@ -7,8 +7,8 @@ import {
   Tag,
   IconChevronDownOutlineRegular,
 } from '@deepseek-ai/dsh-client-ui-primitives';
-import type { Attempt, JsonObject } from '../../shared/core/model.js';
-import type { PreviewResult } from '../../shared/core/protocol.js';
+import type { JsonObject } from '../../shared/core/model.js';
+import type { AttemptRecordHeader, PreviewResult, SentAttemptRecord, WorldbookAttemptRecord } from '../../shared/core/protocol.js';
 import type { PageState } from '../core/controller.js';
 import { rpc } from '../core/api.js';
 import { PageSearch } from '../ui/PageLayout.js';
@@ -316,13 +316,13 @@ function WorldbookDetail({ row }: { row: DiagnosticRow }) {
   );
 }
 
-function WorldbookRecords({ attempt }: { attempt: Attempt }) {
+function WorldbookRecords({ attempt }: { attempt: WorldbookAttemptRecord }) {
   const filterId = useId();
   const [query, setQuery] = useState('');
   const [filter, setFilter] = useState<'all' | 'active' | 'inactive'>('all');
   const [page, setPage] = useState(0);
   const [expanded, setExpanded] = useState<number | null>(null);
-  const rows = useMemo(() => diagnosticRows(attempt.resources.worldbooks, attempt.activatedWorldInfo), [attempt]);
+  const rows = useMemo(() => diagnosticRows(attempt.worldbooks, attempt.activatedWorldInfo), [attempt]);
   const activeCount = rows.filter(row => row.activated === true).length;
   const inactiveCount = rows.filter(row => row.activated === false).length;
   const filtered = useMemo(
@@ -435,7 +435,7 @@ function WorldbookRecords({ attempt }: { attempt: Attempt }) {
         <JsonInspector
           data={{
             diagnostics: attempt.activatedWorldInfo,
-            worldInfoSettings: attempt.resources.settings.data.worldInfo,
+            worldInfoSettings: attempt.worldInfoSettings,
           }}
           label="原始世界书数据"
         />
@@ -444,7 +444,7 @@ function WorldbookRecords({ attempt }: { attempt: Attempt }) {
   );
 }
 
-function RequestSummary({ attempt: data }: { attempt: Attempt }) {
+function RequestSummary({ attempt: data }: { attempt: SentAttemptRecord }) {
   const parsedError = data.error ? formatUserError(data.error.message, '本次请求未能完成') : null;
   return (
     <div className="airp-record-request-summary">
@@ -593,21 +593,35 @@ function Preview({ state, draft }: { state: PageState; draft: string }) {
 function RecordsContent({ state, draft, kind }: RecordsProps) {
   const { id: sessionId, revision } = state.current!.session;
   const modeId = useId();
-  const [attempt, setAttempt] = useState<Attempt | null>(null);
+  const [record, setRecord] = useState<{ header: AttemptRecordHeader; details: SentAttemptRecord | WorldbookAttemptRecord } | null>(null);
+  const cached = useRef<{ key: string; details: SentAttemptRecord | WorldbookAttemptRecord }>();
   const [loading, setLoading] = useState(true);
   const [hasLoaded, setHasLoaded] = useState(false);
   const [attemptError, setAttemptError] = useState('');
   const [refresh, setRefresh] = useState(0);
   const [previewOpen, setPreviewOpen] = useState(false);
   useEffect(() => {
+    if (previewOpen) return;
     const abort = new AbortController();
     setLoading(true);
     setAttemptError('');
-    void rpc('getAttempt', { sessionId }, abort.signal)
-      .then(value => {
+    void rpc('getAttemptHeader', { sessionId }, abort.signal)
+      .then(async header => {
         if (abort.signal.aborted) return;
-        if (value && value.sessionId !== sessionId) throw Error('服务返回了不匹配的请求记录');
-        setAttempt(value);
+        if (!header) {
+          cached.current = undefined;
+          setRecord(null);
+          setHasLoaded(true);
+          return;
+        }
+        if (header.sessionId !== sessionId) throw Error('服务返回了不匹配的请求记录');
+        const key = JSON.stringify([header.id, header.status, header.completedAt, header.forwarded, kind, refresh]);
+        const details = cached.current?.key === key ? cached.current.details
+          : await rpc('getAttemptDetails', { sessionId, attemptId: header.id, kind }, abort.signal);
+        if (abort.signal.aborted) return;
+        if (details.kind !== kind) throw Error('服务返回了不匹配的记录类型');
+        cached.current = { key, details };
+        setRecord({ header, details });
         setHasLoaded(true);
       })
       .catch(failure => {
@@ -617,7 +631,8 @@ function RecordsContent({ state, draft, kind }: RecordsProps) {
         if (!abort.signal.aborted) setLoading(false);
       });
     return () => abort.abort();
-  }, [sessionId, revision, state.running, refresh]);
+  }, [sessionId, revision, state.running, refresh, kind, previewOpen]);
+  const attempt = record?.details;
   const parsedRecordError = attemptError
     ? formatUserError(attemptError, '发送记录未能读取，可以刷新后再试。')
     : null;
@@ -638,9 +653,9 @@ function RecordsContent({ state, draft, kind }: RecordsProps) {
               onChange={mode => setPreviewOpen(mode === 'preview')}
             />
           )}
-          {!previewOpen && attempt && (
+          {!previewOpen && record && (
             <p className="airp-record-latest" role="status">
-              {new Date(attempt.createdAt).toLocaleString()} · {recordStatus(attempt.status, attempt.native?.forwarded)}
+              {new Date(record.header.createdAt).toLocaleString()} · {recordStatus(record.header.status, record.header.forwarded ?? undefined)}
             </p>
           )}
           {!previewOpen && (
@@ -662,9 +677,9 @@ function RecordsContent({ state, draft, kind }: RecordsProps) {
       )}
       <Collapsible open={!previewOpen} keepMounted className="airp-record-history">
         <div aria-busy={loading}>
-        {attempt ? (
-          kind === 'worldbook' ? <WorldbookRecords key={attempt.id} attempt={attempt} /> : (
-            <section key={attempt.id}>
+        {record && attempt ? (
+          attempt.kind === 'worldbook' ? <WorldbookRecords key={record.header.id} attempt={attempt} /> : (
+            <section key={record.header.id}>
               <RequestSummary attempt={attempt} />
               <MessageList messages={attempt.preparedMessages} />
               <RecordDisclosure title="查看原始数据">
@@ -674,7 +689,7 @@ function RecordsContent({ state, draft, kind }: RecordsProps) {
                     config: attempt.effectiveCallConfig,
                     tokenCounts: attempt.tokenCounts,
                     messages: attempt.preparedMessages,
-                    forwarded: attempt.native?.forwarded ?? null,
+                    forwarded: record.header.forwarded,
                     warnings: attempt.warnings,
                     error: attempt.error,
                   }}

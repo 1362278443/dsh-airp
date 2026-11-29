@@ -6,25 +6,34 @@ import {
   enumValue,
   literalValue,
   objectOf,
+  objectValue,
+  optional,
   revisionValue,
   uuidValue,
 } from '../../shared/core/model.js';
 import {
+  COVER_THUMBNAIL_SIZES,
   validateExportRequest,
   validateGenerateRequest,
   validateImportRequest,
+  validateKnownMessages,
   validateRpcRequest,
+  validateWireHash,
 } from '../../shared/core/protocol.js';
 import { zip } from '../assets/zip.js';
+import { makeCoverThumbnail } from '../assets/thumbnail.js';
 import type { ZipEntry } from '../assets/zip.js';
-import type { GenerationEvent, SessionView } from '../../shared/core/protocol.js';
+import type { SessionView } from '../../shared/core/protocol.js';
+import { packSessionWindow, SESSION_WINDOW_HEADER, usesSessionWindow } from '../../shared/core/session-window.js';
+import { packSnapshotFields, SNAPSHOT_WIRE_LIMIT } from '../../shared/core/snapshot-wire.js';
 import { Storage } from '../storage/storage.js';
+import { contentHash } from '../storage/file-json.js';
 import { AssetService } from '../assets/assets.js';
 import { Sessions } from '../runtime/sessions.js';
 import { Generation } from '../generation/generation.js';
 import { HostNativeBridge } from './native-bridge.js';
 import { CompatRunner } from '../runtime/compat-runner.js';
-import { isMessageRuntimeMutation } from '../runtime/message-runtime.js';
+import { isMessageRuntimeMutation, readRuntimeHistoryPage } from '../runtime/message-runtime.js';
 import { regexCatalog, saveRegexes } from '../assets/regex-management.js';
 import { deleteAssetWithNativeArchive } from '../storage/resource-deletion.js';
 import type { VariableWrite } from '../../shared/variables/variables.js';
@@ -39,6 +48,8 @@ export class Routes {
   private shutdown = new AbortController();
   private disposers: (() => Promise<void>)[] = [];
   private requests = new Set<Promise<unknown>>();
+  private thumbnails = new Map<string, Uint8Array>();
+  private thumbnailBytes = 0;
   constructor(
     private readonly ctx: Context,
     private readonly storage: Storage,
@@ -90,7 +101,15 @@ export class Routes {
       );
     };
     register('/api/airp/rpc', ['POST'], 'buffered', async request => {
-      const rpc = validateRpcRequest(await readJson(request));
+      const { snapshotCache, ...body } = objectValue(await readJson(request));
+      const cache = snapshotCache === undefined ? undefined : objectOf({
+        hashes: (value, path) => {
+          if (Array.isArray(value) && value.length > SNAPSHOT_WIRE_LIMIT) throw new ContractError('快照缓存超过上限');
+          return arrayOf(validateWireHash)(value, path);
+        },
+        messages: optional(validateKnownMessages),
+      })(snapshotCache);
+      const rpc = validateRpcRequest(body);
       const signal = AbortSignal.any([request.signal, this.shutdown.signal]);
       let value: unknown;
       switch (rpc.op) {
@@ -100,6 +119,9 @@ export class Routes {
           if (isMessageRuntimeMutation(rpc.method)) await this.native.sync(rpc.sessionId);
           break;
         }
+        case 'getRuntimeHistoryPage':
+          value = await readRuntimeHistoryPage(this.storage, rpc, signal);
+          break;
         case 'regexCatalog':
           value = await regexCatalog(this.storage);
           break;
@@ -152,6 +174,9 @@ export class Routes {
           value = await this.assets.saveAsset(input);
           break;
         }
+        case 'renameAsset':
+          value = await this.assets.renameAsset(rpc);
+          break;
         case 'deleteAsset':
           value = await deleteAssetWithNativeArchive(
             { ctx: this.ctx, storage: this.storage, assets: this.assets },
@@ -215,9 +240,22 @@ export class Routes {
         case 'cancel':
           value = await this.generation.cancel(rpc.sessionId, rpc.attemptId);
           break;
+        case 'getGenerationStatus':
+          value = this.generation.status(rpc.sessionId, rpc.attemptId, rpc.includeText);
+          break;
         case 'getAttempt':
           value = this.storage.getAttempt(rpc.sessionId, rpc.attemptId);
           break;
+        case 'getAttemptHeader':
+          value = this.storage.getAttemptHeader(rpc.sessionId);
+          break;
+        case 'getAttemptDetails': {
+          const attempt = this.storage.getAttempt(rpc.sessionId, rpc.attemptId)!;
+          const { action, effectiveCallConfig, preparedMessages, tokenCounts, warnings, error, resources, activatedWorldInfo } = attempt;
+          value = rpc.kind === 'sent' ? { kind: 'sent', action, effectiveCallConfig, preparedMessages, tokenCounts, warnings, error }
+            : { kind: 'worldbook', worldbooks: resources.worldbooks, worldInfoSettings: resources.settings.data.worldInfo, activatedWorldInfo };
+          break;
+        }
         case 'listAttempts':
           value = this.storage.listAttempts(rpc.sessionId).map(attempt => ({
             id: attempt.id,
@@ -264,82 +302,19 @@ export class Routes {
         ['editMessage', 'rollbackTo', 'selectVariant', 'updateSessionResources'].includes(rpc.op)
       )
         await this.native.sync(rpc.sessionId, value as SessionView);
-      if ((rpc.op === 'saveAsset' || rpc.op === 'deleteAsset') && rpc.kind === 'character')
+      if ((rpc.op === 'saveAsset' || rpc.op === 'renameAsset' || rpc.op === 'deleteAsset') && rpc.kind === 'character')
         await this.native.syncCharacterWorkspaces();
-      const response = Response.json({ ok: true, value }, { headers });
+      const payload = request.headers.get(SESSION_WINDOW_HEADER) === '1' && usesSessionWindow(rpc.op)
+        ? packSessionWindow(value as SessionView, candidate => contentHash(JSON.stringify(candidate)), cache?.messages ?? (rpc.op === 'getSession' ? rpc.knownMessages : undefined))
+        : value;
+      const response = Response.json({ ok: true, value: cache ? packSnapshotFields(payload, new Set(cache.hashes), contentHash) : payload }, { headers });
       if (rpc.op === 'getSession' && !signal.aborted) this.sessions.runner?.prewarmTokenizer?.();
       return response;
     });
     register('/api/airp/generate', ['POST'], 'buffered', async request => {
       const input = validateGenerateRequest(await readJson(request));
-      const duplicate = this.generation.duplicate(input);
-      if (duplicate) return Response.json({ ok: true, value: duplicate }, { headers });
-      const abort = new AbortController();
-      const signal = AbortSignal.any([request.signal, this.shutdown.signal, abort.signal]);
-      const encoder = new TextEncoder();
-      let demand: (() => void) | undefined;
-      let terminal = false;
-      const stream = new ReadableStream<Uint8Array>({
-        start: controller => {
-          const emit = async (event: GenerationEvent) => {
-            signal.throwIfAborted();
-            if (controller.desiredSize !== null && controller.desiredSize <= 0)
-              await new Promise<void>((resolve, reject) => {
-                const cancel = () => {
-                  demand = undefined;
-                  reject(signal.reason);
-                };
-                signal.addEventListener('abort', cancel, { once: true });
-                demand = () => {
-                  signal.removeEventListener('abort', cancel);
-                  resolve();
-                };
-              });
-            signal.throwIfAborted();
-            controller.enqueue(encoder.encode(`data: ${JSON.stringify(event)}\n\n`));
-          };
-          const operation = this.native
-            .submit(input, emit, signal)
-            .then(async repeated => {
-              if (repeated)
-                await emit({
-                  type: 'error',
-                  attemptId: repeated.attemptId,
-                  code: 'busy',
-                  message: '请求已存在，请重载会话和请求记录',
-                });
-            })
-            .catch(async error => {
-              if (!signal.aborted) {
-                const detail = failure(error);
-                await emit({
-                  type: 'error',
-                  attemptId: input.requestId,
-                  code: detail.error.code,
-                  message: detail.error.message,
-                }).catch(() => {});
-              }
-            })
-            .finally(() => {
-              terminal = true;
-              if (!signal.aborted) controller.close();
-              this.requests.delete(operation);
-            });
-          this.requests.add(operation);
-        },
-        pull: () => {
-          const wake = demand;
-          demand = undefined;
-          wake?.();
-        },
-        cancel: () => {
-          if (!terminal) abort.abort();
-          demand?.();
-        },
-      });
-      return new Response(stream, {
-        headers: { ...headers, 'Content-Type': 'text/event-stream; charset=utf-8', 'X-Accel-Buffering': 'no' },
-      });
+      const value = await this.native.admit(input, AbortSignal.any([request.signal, this.shutdown.signal]));
+      return Response.json({ ok: true, value }, { status: value.duplicate ? 200 : 202, headers });
     });
     register('/api/airp/import', ['POST'], 'streaming', async request => {
       const url = new URL(request.url);
@@ -422,8 +397,29 @@ export class Routes {
       });
     });
     register('/api/airp/asset', ['GET'], 'buffered', async request => {
-      const image = this.assets.image(uuidValue(new URL(request.url).searchParams.get('id')));
-      return new Response(image, { headers: { ...headers, 'Content-Type': 'image/png' } });
+      const query = new URL(request.url).searchParams;
+      const thumbnail = query.get('thumbnail');
+      const size = thumbnail === '1' ? COVER_THUMBNAIL_SIZES[0] : COVER_THUMBNAIL_SIZES.find(value => String(value) === thumbnail);
+      if (thumbnail !== null && size === undefined) throw new ContractError('无效的封面尺寸');
+      const image = this.assets.image(uuidValue(query.get('id')));
+      const etag = `"${size ? `thumb-square-${size}-` : ''}${contentHash(image)}"`;
+      const imageHeaders = { ...headers, 'Cache-Control': 'private, no-cache', 'Content-Type': 'image/png', ETag: etag };
+      if (request.headers.get('If-None-Match')?.split(',').some(value => ['*', etag].includes(value.trim().replace(/^W\//, ''))))
+        return new Response(null, { status: 304, headers: imageHeaders });
+      if (!size) return new Response(image, { headers: imageHeaders });
+      let body = this.thumbnails.get(etag);
+      if (body) this.thumbnails.delete(etag);
+      else {
+        body = makeCoverThumbnail(image, size);
+        this.thumbnailBytes += body.byteLength;
+      }
+      this.thumbnails.set(etag, body);
+      while (this.thumbnails.size > 64 || this.thumbnailBytes > 16 * 1024 * 1024) {
+        const oldest = this.thumbnails.keys().next().value!;
+        this.thumbnailBytes -= this.thumbnails.get(oldest)!.byteLength;
+        this.thumbnails.delete(oldest);
+      }
+      return new Response(body, { headers: imageHeaders });
     });
   }
   async close(): Promise<void> {

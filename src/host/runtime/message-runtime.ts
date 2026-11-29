@@ -14,10 +14,11 @@ import { validateVariableRuntimeState } from '../../shared/core/model.js';
 import { toMvuPacket, fromMvuPacket } from '../../shared/mvu/mvu-packet.js';
 import type { Asset, BrowserView, JsonObject, JsonValue, Message, Session, Candidate } from '../../shared/core/model.js';
 import { selectedCandidate } from '../../shared/core/message.js';
-import { resourceVariablesFromAsset, validateMessageRuntimeRequest } from '../../shared/core/message-runtime.js';
+import { projectRuntimeMessage, resourceVariablesFromAsset, validateMessageRuntimeRequest } from '../../shared/core/message-runtime.js';
 import type {
   MessageRuntimeRequest,
   MessageRuntimeResult,
+  RuntimeHistoryPage,
   RuntimeResourceVariableWrite,
   RuntimeSnapshot,
 } from '../../shared/core/message-runtime.js';
@@ -46,31 +47,32 @@ interface MessageRuntimeSessions {
   ): Promise<SessionView>;
 }
 
+function projectRuntimeMessages(snapshot: StorageSnapshot): RuntimeSnapshot['messages'] {
+  let state = snapshot.precedingState;
+  return snapshot.messages.map(message => {
+    const candidate = message.role === 'assistant' ? selectedCandidate(message) : null;
+    if (candidate) state = { ...candidate.stateAfter, worldInfoTiming: candidate.worldInfoTiming };
+    return projectRuntimeMessage(message, { variables: state.values, mvu: state.mvu });
+  });
+}
+export async function readRuntimeHistoryPage(
+  storage: Storage,
+  input: RpcOperations['getRuntimeHistoryPage']['request'],
+  signal?: AbortSignal,
+): Promise<RuntimeHistoryPage> {
+  const snapshot = await storage.readSnapshot(input.sessionId, { beforePosition: input.beforePosition });
+  signal?.throwIfAborted();
+  if (snapshot.session.revision !== input.expectedRevision) throw new RevisionConflict(snapshot.session.revision);
+  return { messages: projectRuntimeMessages(snapshot), historyBefore: snapshot.historyBefore };
+}
+
 /** Pure snapshot projection: display processing and script execution never run here. */
 export function buildRuntimeSnapshot(snapshot: StorageSnapshot): RuntimeSnapshot {
   const { session, globals, resources } = snapshot;
-  let state = snapshot.precedingState;
   return structuredClone({
     sessionId: session.id,
     revision: session.revision,
-    messages: snapshot.messages.map(message => {
-      const candidate = message.role === 'assistant' ? selectedCandidate(message) : null;
-      if (candidate) state = { ...candidate.stateAfter, worldInfoTiming: candidate.worldInfoTiming };
-      return {
-        message_id: message.position,
-        id: message.id,
-        revision: message.revision,
-        role: message.role,
-        name: message.speaker,
-        message: candidate?.text ?? (message.role === 'user' ? message.text : ''),
-        activeCandidateId: candidate?.id ?? null,
-        activeCandidateIndex: candidate && message.role === 'assistant' ? message.candidates.indexOf(candidate) : 0,
-        variables: state.values,
-        ...(state.mvu === undefined ? {} : { mvu: state.mvu }),
-        extra: message.role === 'user' ? message.extra : (candidate?.extra ?? {}),
-        candidates: message.role === 'assistant' ? message.candidates : [],
-      };
-    }),
+    messages: projectRuntimeMessages(snapshot),
     variables: snapshot.state.values,
     ...(snapshot.state.mvu === undefined ? {} : { mvu: snapshot.state.mvu }),
     variableSource: snapshot.variableSource,
@@ -156,7 +158,14 @@ export async function executeMessageRuntime(
     { sessionId, expectedRevision, method, args } = request;
   signal?.throwIfAborted();
   const storage = sessions.storage;
-  const snapshot = await storage.readSnapshot(sessionId, 'prompt');
+  if (method === 'getSnapshot' && args.paged === true) {
+    const snapshot = await storage.readSnapshot(sessionId, {});
+    signal?.throwIfAborted();
+    return { snapshot: buildRuntimeSnapshot(snapshot), historyBefore: snapshot.historyBefore };
+  }
+  const resultOnly = request.responseMode === 'result';
+  const metadataOnly = resultOnly && ['getVariables', 'getWorldbook', 'getWorldbooks'].includes(method);
+  const snapshot = await storage.readSnapshot(sessionId, metadataOnly ? 'metadata' : 'prompt');
   if (
     isMessageRuntimeMutation(method) &&
     !(method !== 'editMessage' && method !== 'selectVariant' && args.scope === 'global')
@@ -182,7 +191,7 @@ export async function executeMessageRuntime(
     } catch (error) {
       result.warnings = [`资源变量已保存，页面历史刷新失败：${error instanceof Error ? error.message : String(error)}`];
     }
-    return { snapshot: runtime, result: jsonValue(result) };
+    return { ...(resultOnly ? {} : { snapshot: runtime }), result: jsonValue(result) };
   }
   if (method === 'replaceVariables' || method === 'updateVariables' || method === 'insertVariables') {
     const scope = enumValue(['local', 'global', 'message'])(args.scope, 'args.scope'),
@@ -231,6 +240,7 @@ export async function executeMessageRuntime(
     return { snapshot: buildRuntimeSnapshot(await storage.readSnapshot(sessionId, 'prompt')) };
   }
   const runtime = buildRuntimeSnapshot(snapshot);
+  const reply = (result: JsonValue): MessageRuntimeResult => ({ ...(resultOnly ? {} : { snapshot: runtime }), result });
   if (method === 'mvuParseMessage' || method === 'mvuParseCommands') {
     const compatibility = snapshot.session.variableDefinition.mvu;
     if (!compatibility) throw new ContractError('当前会话未采用 MVU 兼容配置');
@@ -301,19 +311,16 @@ export async function executeMessageRuntime(
             signal,
             { commands, messagePhase, messageBefore },
           );
-    return { snapshot: runtime, result: jsonValue(result) };
+    return reply(jsonValue(result));
   }
   if (method === 'getSnapshot') return { snapshot: runtime };
   if (method === 'getChatMessages')
-    return {
-      snapshot: runtime,
-      result: jsonValue(
+    return reply(jsonValue(
         runtime.messages.map(message => ({
           ...message,
           variables: toMvuPacket({ values: message.variables, mvu: message.mvu }),
         })),
-      ),
-    };
+    ));
   if (method === 'getVariables') {
     const scope = enumValue(['local', 'global', 'message'])(args.scope, 'args.scope');
     let variables: JsonObject;
@@ -329,16 +336,16 @@ export async function executeMessageRuntime(
         target.variant?.stateAfter ?? (await storage.getWorkingState(sessionId, target.message.position)),
       );
     }
-    return { snapshot: runtime, result: structuredClone(variables) };
+    return reply(structuredClone(variables));
   }
-  if (method === 'getWorldbooks') return { snapshot: runtime, result: jsonValue(runtime.worldbooks) };
+  if (method === 'getWorldbooks') return reply(jsonValue(runtime.worldbooks));
   if (method === 'getWorldbook') {
     const book =
       args.id !== undefined
         ? runtime.worldbooks.find(item => item.id === uuidValue(args.id, 'args.id'))
         : runtime.worldbooks.find(item => item.name === stringValue(args.name, 'args.name'));
     if (!book) throw new ContractError('世界书未绑定到当前会话或不存在', 'not-found');
-    return { snapshot: runtime, result: structuredClone(book.data) };
+    return reply(structuredClone(book.data));
   }
   throw new ContractError(`Unsupported message runtime method: ${method}`);
 }

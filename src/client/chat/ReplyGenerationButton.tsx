@@ -1,5 +1,5 @@
 import { useSyncExternalStore } from 'react';
-import { Button, IconPlusOutlineRegular, IconRefreshOutlineRegular, StateDot, Tooltip } from '@deepseek-ai/dsh-client-ui-primitives';
+import { Button, IconPlusOutlineRegular, IconRefreshOutlineRegular, Tooltip } from '@deepseek-ai/dsh-client-ui-primitives';
 import type { Context } from '@deepseek-ai/cordis';
 import type { SessionId } from '@deepseek-ai/dsh-session/types';
 import type { Controller } from '../core/controller.js';
@@ -24,12 +24,11 @@ export function ReplyGenerationButton({
   const state = useSyncExternalStore(controller.subscribe, controller.snapshot);
   const current = state.current?.session.id === sessionId ? state.current : null;
   const running = !!current && (state.running || !!current.session.activeAttemptId);
-  const busyLabel = running ? '正在生成回复…' : label;
-  const icon = running ? <StateDot state="ongoing" size={16} /> :
-    action === 'candidate' ? <IconPlusOutlineRegular size={16} /> : <IconRefreshOutlineRegular size={16} />;
+  const unavailable = disabled || running;
+  const icon = action === 'candidate' ? <IconPlusOutlineRegular size={16} /> : <IconRefreshOutlineRegular size={16} />;
   function generate() {
     const current = controller.snapshot().current;
-    if (disabled || running || current?.session.id !== sessionId) return;
+    if (unavailable || current?.session.id !== sessionId) return;
     const last = current.messages.at(-1);
     if (!last || (action === 'candidate' && last.role !== 'assistant')) return;
     const binding = ctx.sessions.binding(sessionId as SessionId);
@@ -42,22 +41,21 @@ export function ReplyGenerationButton({
     void (action === 'candidate' ? controller.generateCandidate(view) : controller.regenerate(view));
   }
   return iconOnly ? (
-    <Tooltip label={busyLabel} side="top" portal>
+    <Tooltip label={label} side="top" portal>
       <button
         type="button"
         data-airp-message-action
         className="airp-message-action-icon"
-        aria-label={busyLabel}
-        aria-busy={running}
-        disabled={disabled || running}
+        aria-label={label}
+        disabled={unavailable}
         onClick={generate}
       >
         {icon}
       </button>
     </Tooltip>
   ) : (
-    <Button variant="outline" size="sm" icon={icon} disabled={disabled || running} aria-busy={running} onClick={generate}>
-      {busyLabel}
+    <Button variant="outline" size="sm" icon={icon} disabled={unavailable} onClick={generate}>
+      {label}
     </Button>
   );
 }

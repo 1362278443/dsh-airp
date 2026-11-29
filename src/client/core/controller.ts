@@ -1,6 +1,7 @@
-import type { BootstrapResult, NativeProjectionRevision, RpcOperations, SessionView, SessionResourcesPatch } from '../../shared/core/protocol.js';
-import type { BrowserView, Settings } from '../../shared/core/model.js';
-import { ApiFailure, generate, rpc } from './api.js';
+import type { BootstrapResult, GenerationStatus, NativeGenerationSettlement, NativeMessageMarker, NativeProjectionRevision, RpcOperations, SessionView, SessionResourcesPatch } from '../../shared/core/protocol.js';
+import type { BrowserView, GenerationAction, Settings } from '../../shared/core/model.js';
+import { knownSessionMessages } from '../../shared/core/session-window.js';
+import { ApiFailure, generate, rememberNativeMessage, rpc } from './api.js';
 import { mergeSessionView } from '../session/session-form-state.js';
 import { ConversationNotices } from './conversation-notices.js';
 
@@ -17,7 +18,20 @@ export interface PageState {
 
 type MessageOperation = 'editMessage' | 'rollbackTo' | 'selectVariant';
 type ProjectionCheck = (view: SessionView) => boolean;
-type ReplyOperation = { sessionId: string; epoch: number; attemptId: string; abort: AbortController; projectionCheck?: ProjectionCheck };
+type ProjectionPending = {
+  sessionId: string;
+  epoch: number;
+  revision?: NativeProjectionRevision;
+  projectionCheck?: ProjectionCheck;
+};
+type ReplyOperation = ProjectionPending & {
+  attemptId: string;
+  abort: AbortController;
+  wake?: () => void;
+  nativeActive?: boolean;
+  recover?: boolean;
+  settlement?: NativeGenerationSettlement;
+};
 type SessionRead = { epoch: number; initial: boolean; clearError: boolean; revision?: NativeProjectionRevision; promise: Promise<void> };
 
 function generationRequestId(): string {
@@ -41,6 +55,7 @@ export class Controller {
   };
   private listeners = new Set<() => void>();
   private operation: ReplyOperation | undefined;
+  private mutation: ProjectionPending | undefined;
   private sessionRead: SessionRead | undefined;
   private selectionEpoch = 0;
   private pendingPage: Promise<void> | undefined;
@@ -82,8 +97,9 @@ export class Controller {
     try {
       this.update({ bootstrap: await rpc('bootstrap', {}) });
       const id = this.state.current?.session.id;
-      if (id && this.owns(id)) await this.select(id);
-      else if (id) this.update({ current: null });
+      if (id && this.owns(id)) {
+        if (this.operation?.sessionId !== id) await this.select(id);
+      } else if (id) this.update({ current: null });
     } catch (error) {
       this.fail(error);
     } finally {
@@ -141,13 +157,16 @@ export class Controller {
     }
   }
   refreshProjection(id: string, revision: NativeProjectionRevision | null, matches: ProjectionCheck): Promise<void> {
-    if (this.operation?.sessionId === id && this.operation.epoch === this.selectionEpoch && this.selectedId === id) {
-      this.operation.projectionCheck = matches;
+    const pending = this.operation ?? this.mutation;
+    if (pending?.sessionId === id && pending.epoch === this.selectionEpoch && this.selectedId === id) {
+      pending.projectionCheck = matches;
+      pending.revision = revision ?? undefined;
       return Promise.resolve();
     }
     return this.select(id, false, revision ?? undefined);
   }
   select(id: string, clearError = true, revision?: NativeProjectionRevision): Promise<void> {
+    if (this.operation && this.operation.sessionId !== id) this.detachGeneration();
     const epoch = this.selectedId === id ? this.selectionEpoch : ++this.selectionEpoch;
     const initial = this.state.current?.session.id !== id;
     const pending = this.sessionRead;
@@ -168,7 +187,9 @@ export class Controller {
   }
   private async readSession(id: string, read: SessionRead): Promise<void> {
     try {
-      const current = await this.request('getSession', { sessionId: id });
+      const base = this.state.current?.session.id === id ? this.state.current : undefined;
+      const knownMessages = base ? knownSessionMessages(base) : undefined;
+      const current = await this.request('getSession', { sessionId: id, ...(knownMessages?.length ? { knownMessages } : {}) }, undefined, base);
       if (read.epoch === this.selectionEpoch && current.session.revision >= (this.state.current?.session.revision ?? 0))
         this.update({ current, ...(read.clearError ? { error: '' } : {}) });
     } catch (error) {
@@ -220,7 +241,7 @@ export class Controller {
     if (!current) return;
     this.update({ loading: true });
     try {
-      const older = await this.request('getMessagesPage', { sessionId: current.session.id, beforePosition });
+      const older = await this.request('getMessagesPage', { sessionId: current.session.id, beforePosition }, undefined, current);
       const latest = this.state.current;
       if (epoch !== this.selectionEpoch || !latest || older.session.revision !== latest.session.revision) return;
       const ids = new Set(latest.messages.map(message => message.id));
@@ -261,6 +282,7 @@ export class Controller {
     if (this.selectedId !== id) return;
     this.selectedId = null;
     this.selectionEpoch++;
+    if (this.operation?.sessionId === id) this.detachGeneration();
     this.notices.select(null);
     this.update({ current: null });
   }
@@ -284,6 +306,7 @@ export class Controller {
     const current = this.editableSession(sessionId);
     if (!current) return null;
     const epoch = this.selectionEpoch;
+    const mutation = this.mutation = { sessionId, epoch };
     const noticeId = this.notices.snapshot().notice?.id;
     this.update({ settingsBusy: true });
     try {
@@ -291,7 +314,7 @@ export class Controller {
         sessionId,
         expectedRevision: current.session.revision,
         resources,
-      });
+      }, undefined, current);
       if (
         epoch !== this.selectionEpoch ||
         this.selectedId !== sessionId ||
@@ -306,6 +329,7 @@ export class Controller {
       return null;
     } finally {
       this.update({ settingsBusy: false });
+      await this.finishMutation(mutation);
     }
   }
   async changeGlobalPreset(presetId: string): Promise<Settings | null> {
@@ -356,10 +380,11 @@ export class Controller {
         message: '聊天已更新，请刷新聊天后重试；未保存的文字仍保留。',
       });
     const epoch = this.selectionEpoch;
+    const mutation = this.mutation = { sessionId, epoch };
     const noticeId = this.notices.snapshot().notice?.id;
     this.update({ messageBusy: true });
     try {
-      const result = await this.request(op, input);
+      const result = await this.request(op, input, undefined, current);
       if (
         epoch !== this.selectionEpoch ||
         this.selectedId !== sessionId ||
@@ -374,7 +399,16 @@ export class Controller {
       return null;
     } finally {
       this.update({ messageBusy: false });
+      await this.finishMutation(mutation);
     }
+  }
+  private async finishMutation(mutation: ProjectionPending): Promise<void> {
+    if (this.mutation !== mutation) return;
+    this.mutation = undefined;
+    const current = this.state.current;
+    if (current && this.selectedId === mutation.sessionId && this.selectionEpoch === mutation.epoch &&
+      mutation.projectionCheck && !mutation.projectionCheck(current))
+      await this.select(mutation.sessionId, false, mutation.revision);
   }
   generateCandidate(view: BrowserView): Promise<void> {
     return this.generateReply('candidate', view);
@@ -384,19 +418,52 @@ export class Controller {
   }
   private async generateReply(action: 'regenerate' | 'candidate', view: BrowserView): Promise<void> {
     const current = this.state.current;
-    if (
-      !current ||
-      this.selectedId !== current.session.id ||
-      this.operation ||
-      this.state.running ||
-      current.session.activeAttemptId ||
-      this.state.settingsBusy ||
-      this.state.messageBusy ||
-      this.nativeRunning(current.session.id) ||
-      !current.messages.length
-    )
-      return;
+    if (!current || !this.editableSession(current.session.id) || !current.messages.length) return;
     if (action === 'candidate' && current.messages.at(-1)?.role !== 'assistant') return;
+    await this.runGeneration(current, action, view).catch(() => {});
+  }
+  async generateInput(sessionId: string, input: string, view: BrowserView): Promise<string> {
+    const current = this.editableSession(sessionId);
+    if (!current) throw new Error('聊天已切换或正在生成');
+    return this.runGeneration(current, 'normal', view, input);
+  }
+  observeGeneration(sessionId: string, running: boolean, markers: readonly NativeMessageMarker[]): void {
+    for (const marker of markers) if (marker.sessionId === sessionId) rememberNativeMessage(marker);
+    const operation = this.operation;
+    if (operation?.sessionId !== sessionId) return;
+    const terminal = markers.find(marker => marker.sessionId === sessionId && marker.attemptId === operation.attemptId && marker.deleted);
+    if (terminal?.settlement) {
+      operation.settlement = terminal.settlement;
+      operation.wake?.();
+    } else if (running || terminal || operation.nativeActive !== undefined) {
+      const active = running && !terminal;
+      if (operation.nativeActive !== active) {
+        operation.nativeActive = active;
+        operation.wake?.();
+      }
+    }
+  }
+  reconnectGeneration(): void {
+    if (!this.operation) return;
+    this.operation.nativeActive = undefined;
+    this.operation.recover = true;
+    this.operation.wake?.();
+  }
+  private waitForGenerationChange(operation: ReplyOperation, timeout?: number): Promise<boolean> {
+    return new Promise(resolve => {
+      const finish = (expired: boolean) => {
+        clearTimeout(timer);
+        operation.wake = undefined;
+        operation.abort.signal.removeEventListener('abort', wake);
+        resolve(expired);
+      };
+      const wake = () => finish(false);
+      const timer = timeout === undefined ? undefined : setTimeout(() => finish(true), timeout);
+      operation.wake = wake;
+      operation.abort.signal.addEventListener('abort', wake, { once: true });
+    });
+  }
+  private async runGeneration(current: SessionView, action: GenerationAction, view: BrowserView, input?: string): Promise<string> {
     const sessionId = current.session.id,
       epoch = this.selectionEpoch;
     const operation: ReplyOperation = { sessionId, epoch, attemptId: generationRequestId(), abort: new AbortController() };
@@ -407,74 +474,106 @@ export class Controller {
       if (noticeId !== undefined) this.dismissNotice(noticeId);
     }
     this.update({ running: true, error: '' });
-    let savedResult = false;
-    let settled: SessionView | undefined;
-    let confirmed = false;
+    const signal = operation.abort.signal;
+    const readStatus = () => this.request('getGenerationStatus',
+      { sessionId, attemptId: operation.attemptId, ...(action === 'normal' ? { includeText: true } : {}) },
+      AbortSignal.any([signal, AbortSignal.timeout(5000)]));
+    let status: GenerationStatus | undefined;
+    let admissionFailure: unknown;
+    let probe = false;
+    let checked = false;
     try {
-      await generate(
-        { sessionId, expectedRevision: current.session.revision, requestId: operation.attemptId, action, view },
-        operation.abort.signal,
-        event => {
-          if (epoch !== this.selectionEpoch || this.selectedId !== sessionId) return;
-          if (event.type === 'error') {
-            const reason = `${event.code}: ${event.message}`;
-            this.update({ error: reason });
-            this.notices.generationTerminal('error', savedResult, reason, event.nativeFailure);
-          }
-          if (event.type === 'settled') {
-            savedResult = event.candidateId !== null;
-            this.update({ current: event.view });
-            this.notices.observeWarnings(event.view.warnings);
-            if (event.status === 'completed' && event.attemptId === operation.attemptId && event.view.session.id === sessionId &&
-              !event.view.session.activeAttemptId && (!current.runtime || event.view.runtime)) settled = event.view;
-          }
-          if (event.type === 'cancelled') this.notices.generationTerminal('cancelled', savedResult);
-          if (event.type === 'completed') {
-            confirmed = !!settled && event.attemptId === operation.attemptId && event.session.id === sessionId &&
-              event.revision === settled.session.revision && event.session.revision === settled.session.revision;
-            if (confirmed) return;
-            this.update({
-              current: {
-                ...(this.state.current ?? current),
-                session: event.session,
-                messages: event.messages,
-                variables: event.variables,
-                mvu: event.mvu,
-                hasMore: event.hasMore,
-                beforePosition: event.beforePosition,
-                display: event.display,
-              },
-            });
-          }
-        },
-      );
+      try {
+        const receipt = await generate({ sessionId, expectedRevision: current.session.revision, requestId: operation.attemptId, action, input, view }, signal);
+        probe = receipt.status !== 'running';
+      } catch (error) {
+        signal.throwIfAborted();
+        if (error instanceof ApiFailure) throw error;
+        admissionFailure = error;
+        probe = true;
+      }
+      while (!status) {
+        signal.throwIfAborted();
+        if (operation.settlement) {
+          status = operation.settlement;
+          break;
+        }
+        if (!probe && !operation.recover) {
+          const timeout = operation.nativeActive ? undefined : operation.nativeActive === false && !checked ? 2000 : 30_000;
+          probe = await this.waitForGenerationChange(operation, timeout);
+          continue;
+        }
+        operation.recover = false;
+        probe = false;
+        checked = true;
+        try {
+          const observed = await readStatus();
+          status = operation.settlement ?? (observed.status === 'running' ? undefined : observed);
+          admissionFailure = undefined;
+        } catch (error) {
+          signal.throwIfAborted();
+          if (operation.settlement) continue;
+          if (error instanceof ApiFailure && error.detail.code !== 'not-found') throw error;
+          if (error instanceof ApiFailure && !admissionFailure) throw error;
+          if (error instanceof ApiFailure && !this.nativeRunning(sessionId))
+            throw new Error('未能确认生成已受理，请重开会话查看；不会自动重发', { cause: admissionFailure });
+        }
+      }
     } catch (error) {
-      confirmed = false;
-      if (!operation.abort.signal.aborted && epoch === this.selectionEpoch && this.selectedId === sessionId)
-        this.fail(error);
+      if (!signal.aborted && epoch === this.selectionEpoch && this.selectedId === sessionId) this.fail(error);
+      throw error;
     } finally {
-      this.operation = undefined;
-      this.update({ running: false });
-      const latest = this.state.current;
-      if (epoch === this.selectionEpoch && this.selectedId === sessionId &&
-        (!confirmed || !latest || latest.session.revision !== settled?.session.revision || latest.globalsRevision !== settled.globalsRevision ||
-          (operation.projectionCheck && !operation.projectionCheck(latest))))
-        await this.select(sessionId, false);
+      if (this.operation === operation) {
+        this.operation = undefined;
+        this.update({ running: false });
+        const latest = this.state.current;
+        const settlement = operation.settlement;
+        const revision = operation.revision ?? (settlement && {
+          type: 'dsh-airp/revision' as const, sessionId,
+          sessionRevision: settlement.sessionRevision, globalsRevision: settlement.globalsRevision,
+        });
+        const currentEnough = !!(latest && settlement && latest.session.activeAttemptId !== operation.attemptId &&
+          latest.session.revision >= settlement.sessionRevision && latest.globalsRevision >= settlement.globalsRevision &&
+          (!operation.projectionCheck || operation.projectionCheck(latest)));
+        if (epoch === this.selectionEpoch && this.selectedId === sessionId &&
+          !currentEnough &&
+          (status || admissionFailure || (latest && operation.projectionCheck && !operation.projectionCheck(latest))))
+          await this.select(sessionId, false, revision);
+      }
     }
+    if (epoch !== this.selectionEpoch || this.selectedId !== sessionId) return status.text ?? '';
+    this.notices.observeWarnings(status.warnings);
+    if (status.status === 'cancelled') this.notices.generationTerminal('cancelled', status.candidateId !== null);
+    else if (status.status !== 'completed') {
+      const reason = status.error ? `${status.error.code}: ${status.error.message}` : '原生结算待恢复';
+      this.update({ error: reason });
+      this.notices.generationTerminal('error', status.candidateId !== null, reason, status.nativeFailure);
+    }
+    if (action === 'normal' && status.status !== 'completed') throw new Error(status.error?.message ?? '生成未完成');
+    if (action === 'normal' && status.text === undefined && status.candidateId) {
+      const saved = this.state.current?.messages.find(message => message.id === operation.settlement?.messageId);
+      const candidate = saved?.role === 'assistant' && saved.candidates.find(item => item.id === status!.candidateId);
+      return candidate ? candidate.text : (await readStatus()).text ?? '';
+    }
+    return status.text ?? '';
   }
   async stop(sessionId = this.operation?.sessionId): Promise<void> {
     if (!sessionId) return;
-    const operation = this.operation;
     try {
-      if (operation?.sessionId === sessionId) await rpc('cancel', { sessionId, attemptId: operation.attemptId });
-      else await this.cancelNative(sessionId);
+      await this.cancelNative(sessionId);
     } catch (error) {
       this.fail(error);
     }
   }
+  private detachGeneration(): void {
+    const operation = this.operation;
+    if (!operation) return;
+    this.operation = undefined;
+    operation.abort.abort();
+    this.update({ running: false });
+  }
   dispose(): void {
-    void this.stop();
-    this.operation?.abort.abort();
+    this.detachGeneration();
     this.notices.select(null);
     this.listeners.clear();
   }

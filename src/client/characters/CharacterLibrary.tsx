@@ -28,7 +28,7 @@ import { Collapsible } from '../ui/Collapsible.js';
 import { LoadingSkeleton } from '../ui/LoadingSkeleton.js';
 import { NoticeBar } from '../ui/NoticeBar.js';
 import { formatUserError } from '../ui/error-copy.js';
-import { API_PATHS } from '../../shared/core/protocol.js';
+import { API_PATHS, COVER_THUMBNAIL_SIZES } from '../../shared/core/protocol.js';
 export const landingId = 'dsh-airp:characters' as MainPanelId;
 
 async function download(characters: readonly AssetSummary[], format: 'json' | 'png', many = false) {
@@ -588,6 +588,7 @@ function CharacterCover({ character }: { character: AssetSummary }) {
   const [failed, setFailed] = useState(false),
     [loaded, setLoaded] = useState(false);
   const image = useRef<HTMLImageElement>(null);
+  const coverUrl = `${API_PATHS.asset}?id=${character.id}&revision=${character.revision}&thumbnail=`;
   useLayoutEffect(() => {
     if (!image.current?.complete) return;
     if (image.current.naturalWidth > 0) setLoaded(true);
@@ -599,10 +600,12 @@ function CharacterCover({ character }: { character: AssetSummary }) {
         <img
           ref={image}
           data-loaded={loaded ? '' : undefined}
-          src={`api/airp/asset?id=${character.id}&revision=${character.revision}`}
           alt=""
           loading="lazy"
           decoding="async"
+          sizes="auto, (max-width: 400px) 100vw, 400px"
+          srcSet={COVER_THUMBNAIL_SIZES.map(size => `${coverUrl}${size} ${size}w`).join(', ')}
+          src={`${coverUrl}${COVER_THUMBNAIL_SIZES[0]}`}
           onLoad={() => setLoaded(true)}
           onError={() => setFailed(true)}
         />

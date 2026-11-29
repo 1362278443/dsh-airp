@@ -229,6 +229,7 @@ export function NativeStoryDock({ controller, ctx, sessionId, useSession, openWo
       if (revision || markers.some(marker => marker.sessionId === sessionId)) void controller.load();
       return;
     }
+    controller.observeGeneration(sessionId, nativeRunning, markers);
     const current = controller.snapshot().current;
     const matches = (view: SessionView) => matchesNativeProjection(view, markers, revision);
     if (prev?.sessionId === sessionId && prev.owned && current?.session.id === sessionId && matches(current) &&

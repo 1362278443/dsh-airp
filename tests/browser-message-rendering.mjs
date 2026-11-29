@@ -105,6 +105,13 @@ const publishGesture = state => { gestureState = state; gestureListeners.forEach
 window.choiceCalls = 0;
 window.interactiveClicks = 0;
 window.gestureNotices = [];
+const startGeneration = action => {
+  window.generationAction = action;
+  publishGesture({...gestureState,running:true});
+  const {promise,resolve} = Promise.withResolvers();
+  window.settleGeneration = () => { publishGesture({...gestureState,running:false}); resolve(); };
+  return promise;
+};
 const gestureController = {
   snapshot: () => gestureState,
   subscribe: listener => { gestureListeners.add(listener); return () => gestureListeners.delete(listener); },
@@ -119,12 +126,8 @@ const gestureController = {
     };
     return promise;
   },
-  regenerate: () => {
-    publishGesture({...gestureState,running:true});
-    const {promise,resolve} = Promise.withResolvers();
-    window.settleGeneration = () => { publishGesture({...gestureState,running:false}); resolve(); };
-    return promise;
-  },
+  regenerate: () => startGeneration('regenerate'),
+  generateCandidate: () => startGeneration('candidate'),
 };
 window.bumpGestureRevision = () => publishGesture({...gestureState,current:{...gestureState.current,session:{...gestureState.current.session,revision:gestureState.current.session.revision+1}}});
 const gestureContext = {sessions:{binding:()=>({ctx:{}})},conversation:{input:{for:()=>({state:{getSnapshot:()=>({draft:'draft'})}})}}};
@@ -137,7 +140,9 @@ function GestureProbe() {
       React.createElement('p',{id:'swipe-text'},gestureCandidates.find(candidate=>candidate.id===message.selectedCandidateId).text),
       React.createElement('button',{id:'swipe-control',onClick:()=>window.interactiveClicks++},'Message control'),
       React.createElement('iframe',{title:'Swipe interactive page',sandbox:'allow-scripts',srcDoc:interactiveDocument,style:{display:'block',height:50,width:300}})),
-    React.createElement(ReplyGenerationButton,{controller:gestureController,sessionId:'gesture',ctx:gestureContext,action:'regenerate',disabled:false}));
+    React.createElement('div',{id:'generation-tools'},
+      React.createElement(ReplyGenerationButton,{controller:gestureController,sessionId:'gesture',ctx:gestureContext,action:'regenerate',disabled:false}),
+      React.createElement(ReplyGenerationButton,{controller:gestureController,sessionId:'gesture',ctx:gestureContext,action:'candidate',disabled:false})));
 }
 const gestureHost = document.createElement('section'); gestureHost.id='gesture-root'; document.body.append(gestureHost);
 createRoot(gestureHost).render(React.createElement(GestureProbe));`;
@@ -442,13 +447,17 @@ try {
   await page.evaluate(() => window.settleChoice(false));
   await page.locator('#gesture-root').getByRole('status').waitFor({ state: 'hidden' });
   assert.equal(await swipeHost.evaluate(node => node.getBoundingClientRect().x), baseX, 'reduced motion removes cancellation rebound');
-  await page.getByRole('button', { name: '重新生成', exact: true }).click();
-  const generation = page.getByRole('button', { name: '正在生成回复…', exact: true });
-  await generation.waitFor();
-  assert.equal(await generation.isDisabled(), true, 'generation feedback follows the controller running state');
-  assert.equal(await generation.getAttribute('aria-busy'), 'true');
-  await page.evaluate(() => window.settleGeneration());
-  await page.getByRole('button', { name: '重新生成', exact: true }).waitFor();
+  const toolbar = page.locator('#generation-tools');
+  const generationActions = [['regenerate', '重新生成'], ['candidate', '再生成一条']];
+  for (const [action, label] of generationActions) {
+    await toolbar.getByRole('button', { name: label, exact: true }).click();
+    assert.equal(await page.evaluate(() => window.generationAction), action);
+    for (const [, originalLabel] of generationActions) {
+      assert.equal(await toolbar.getByRole('button', { name: originalLabel, exact: true }).isDisabled(), true);
+    }
+    await page.evaluate(() => window.settleGeneration());
+    await page.waitForFunction(() => document.querySelectorAll('#generation-tools button:enabled').length === 2);
+  }
   assert.deepEqual(errors, []);
   console.log('Browser rendering: theme inheritance and transparent canvas, authored styling, synchronous boot, early RPC/events, isolated CSS, dynamic height, retained state, reload, navigation and candidate switch passed.');
 } finally {

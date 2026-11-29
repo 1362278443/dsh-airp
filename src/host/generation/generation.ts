@@ -9,7 +9,7 @@ import type { CompileInput, CompileResult, ProcessedMessage } from '../../shared
 import type { TemplateVariableState } from '../../shared/variables/script-variable-context.js';
 import { resourceVariablesFromAsset } from '../../shared/core/message-runtime.js';
 import { createScriptContext } from '../variables/script-context.js';
-import type { DuplicateGeneration, GenerateRequest, GenerationEvent, PreviewResult } from '../../shared/core/protocol.js';
+import type { DuplicateGeneration, GenerateRequest, GenerationEvent, GenerationStatus, PreviewResult } from '../../shared/core/protocol.js';
 import { selectedCandidate } from '../../shared/core/message.js';
 import { Storage, RevisionConflict } from '../storage/storage.js';
 import type { StorageSnapshot } from '../storage/storage.js';
@@ -35,7 +35,7 @@ export interface NativeGeneration {
   working: GenerationWorkingState;
   variables: VariableService;
   withGlobals: <T>(operation: () => Promise<T>) => Promise<T>;
-  emit: (event: GenerationEvent) => Promise<void>;
+  emit?: (event: GenerationEvent) => Promise<void>;
   cancel: () => void;
   release: () => void;
 }
@@ -77,6 +77,22 @@ export class Generation {
     if (old.sessionId !== request.sessionId || old.action !== request.action || old.input !== (request.input ?? null))
       throw new ContractError('requestId 已用于不同请求', 'request-id-conflict');
     return { duplicate: true, attemptId: old.id, status: old.status };
+  }
+  status(sessionId: string, attemptId: string, includeText = false): GenerationStatus {
+    if (this.storage.getSession(sessionId).activeAttemptId === attemptId)
+      return { status: 'running', candidateId: null, error: null, nativeFailure: false, warnings: [] };
+    const attempt = this.storage.getAttempt(sessionId, attemptId)!;
+    const candidateId = attempt.native?.canonicalVariantId ?? null;
+    const body = attempt.execution?.body;
+    const text = body && typeof body === 'object' && !Array.isArray(body) && typeof body.text === 'string' ? body.text : attempt.partial;
+    return {
+      status: attempt.status,
+      candidateId,
+      error: attempt.error,
+      nativeFailure: attempt.finish?.kind === 'error' || attempt.finish?.kind === 'aborted',
+      warnings: attempt.warnings,
+      ...(includeText && candidateId ? { text } : {}),
+    };
   }
   private async compile(request: GenerateRequest, signal: AbortSignal, userMessageId?: string): Promise<Preparation> {
     actionValue(request.action);
@@ -212,7 +228,7 @@ export class Generation {
   async prepare(
     request: GenerateRequest,
     native: NativeAttemptLink,
-    emit: (event: GenerationEvent) => Promise<void>,
+    emit: NativeGeneration['emit'],
     signal: AbortSignal,
     cancel: () => void,
   ): Promise<NativeGeneration> {
@@ -882,11 +898,12 @@ export class Generation {
     Object.assign(attempt, this.storage.findAttempt(attempt.id));
   }
   async notify(run: NativeGeneration): Promise<void> {
+    await this.sessions.variables.refresh();
+    if (!run.emit) return;
     Object.assign(run.attempt, this.storage.findAttempt(run.attempt.id));
     const attempt = run.attempt;
     const view = await this.sessions.getSession(attempt.sessionId, attempt.view);
     view.warnings.push(...attempt.warnings);
-    await this.sessions.variables.refresh();
     await run.emit({
       type: 'settled',
       attemptId: attempt.id,

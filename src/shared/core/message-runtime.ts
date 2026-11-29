@@ -16,9 +16,9 @@ import {
   validateMvuRuntimeMetadata,
 } from './model.js';
 import type { Asset } from './model.js';
-import type { JsonObject, JsonValue, MessageRole, Validator, Candidate, MvuRuntimeMetadata } from './model.js';
+import type { JsonObject, JsonValue, Message, MessageRole, Validator, Candidate, MvuRuntimeMetadata } from './model.js';
 import { applyVariableStatePatch } from '../variables/variable-runtime.js';
-import { validateCandidate } from './message.js';
+import { selectedCandidate, validateCandidate } from './message.js';
 export type WorldbookSource =
   'session' | 'persona' | 'character-primary' | 'character-auxiliary' | 'character-settings' | 'preset' | 'global';
 
@@ -36,6 +36,23 @@ export interface RuntimeMessage {
   mvu?: MvuRuntimeMetadata;
   extra: JsonObject;
   candidates: Candidate[];
+}
+export function projectRuntimeMessage(message: Message, state: Pick<RuntimeMessage, 'variables' | 'mvu'>): RuntimeMessage {
+  const candidate = message.role === 'assistant' ? selectedCandidate(message) : null;
+  return {
+    message_id: message.position,
+    id: message.id,
+    revision: message.revision,
+    role: message.role,
+    name: message.speaker,
+    message: candidate?.text ?? (message.role === 'user' ? message.text : ''),
+    activeCandidateId: candidate?.id ?? null,
+    activeCandidateIndex: candidate && message.role === 'assistant' ? message.candidates.indexOf(candidate) : 0,
+    variables: state.variables,
+    ...(state.mvu === undefined ? {} : { mvu: state.mvu }),
+    extra: message.role === 'user' ? message.extra : candidate?.extra ?? {},
+    candidates: message.role === 'assistant' ? message.candidates : [],
+  };
 }
 export interface RuntimeWorldbook {
   id: string;
@@ -80,10 +97,16 @@ export interface MessageRuntimeRequest {
   expectedRevision: number;
   method: string;
   args: JsonObject;
+  responseMode?: 'result';
 }
 export interface MessageRuntimeResult {
-  snapshot: RuntimeSnapshot;
+  snapshot?: RuntimeSnapshot;
   result?: JsonValue;
+  historyBefore?: number;
+}
+export interface RuntimeHistoryPage {
+  messages: RuntimeMessage[];
+  historyBefore?: number;
 }
 export const validateRuntimeMessage = objectOf<RuntimeMessage>({
   message_id: nonnegativeInteger,
@@ -143,7 +166,10 @@ export const validateMessageRuntimeRequest: Validator<MessageRuntimeRequest> = o
   expectedRevision: revisionValue,
   method: stringValue,
   args: jsonObject,
+  responseMode: optional(enumValue(['result'] as const)),
 });
+export const isRuntimeResultQuery = (method: string): boolean =>
+  ['getChatMessages', 'getVariables', 'getWorldbook', 'getWorldbooks', 'mvuParseMessage', 'mvuParseCommands'].includes(method);
 
 /** Locate the exact state identity without assembling an upstream packet. */
 export function runtimeVariableRead(snapshot: RuntimeSnapshot, source: VariableSource): VariableFullRead | null {

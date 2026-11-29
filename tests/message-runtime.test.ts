@@ -8,6 +8,7 @@ import { join } from 'node:path';
 import { Storage } from '../src/host/storage/storage.js';
 import { AssetService } from '../src/host/assets/assets.js';
 import { Sessions, projectMessages } from '../src/host/runtime/sessions.js';
+import { readRuntimeHistoryPage } from '../src/host/runtime/message-runtime.js';
 import { CompatRunner } from '../src/host/runtime/compat-runner.js';
 import { Routes } from '../src/host/bridge/routes.js';
 import { validateRpcRequest, validateSessionView } from '../src/shared/core/protocol.js';
@@ -281,6 +282,16 @@ test('initial session pages stay recent while Tavern message reads retrieve full
   const full = await f.call('getChatMessages');
   assert.equal(Array.isArray(full.result) ? full.result.length : 0, 101);
   assert.equal(full.snapshot.messages[0].message_id, 0);
+  const head = await f.call('getSnapshot', { paged: true });
+  assert.equal(head.result, undefined);
+  assert.equal(head.historyBefore, 51);
+  assert.equal(head.snapshot.messages.length, 50);
+  const middle = await readRuntimeHistoryPage(f.storage, { sessionId: f.session.id, expectedRevision: head.snapshot.revision, beforePosition: head.historyBefore! });
+  assert.equal(middle.historyBefore, 1);
+  const oldest = await readRuntimeHistoryPage(f.storage, { sessionId: f.session.id, expectedRevision: head.snapshot.revision, beforePosition: middle.historyBefore! });
+  assert.equal(oldest.historyBefore, undefined);
+  assert.deepEqual([...oldest.messages, ...middle.messages, ...head.snapshot.messages], full.snapshot.messages);
+  await assert.rejects(readRuntimeHistoryPage(f.storage, { sessionId: f.session.id, expectedRevision: head.snapshot.revision - 1, beforePosition: 51 }), { code: 'revision-conflict' });
  } finally { await f.close(); }
 });
 

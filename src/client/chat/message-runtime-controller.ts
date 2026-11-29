@@ -13,6 +13,7 @@ import { applyVariableStatePatch, diffVariableState } from '../../shared/variabl
 import {
   applyRuntimeVariableDelta,
   confirmRuntimeVariableWrite,
+  isRuntimeResultQuery,
   runtimeVariableRead,
 } from '../../shared/core/message-runtime.js';
 import type { RuntimeResourceVariableWrite, RuntimeSnapshot } from '../../shared/core/message-runtime.js';
@@ -72,22 +73,43 @@ export function variableChanges(before: RuntimeSnapshot, after: RuntimeSnapshot)
   return changes;
 }
 const frameHistory = new WeakMap<Controller, { source: RuntimeSnapshot; request: Promise<RuntimeSnapshot> }>();
+async function readFrameHistory(sessionId: string, expectedRevision: number, recent?: RuntimeSnapshot): Promise<RuntimeSnapshot> {
+  let snapshot: RuntimeSnapshot;
+  let historyBefore: number | undefined;
+  if (recent) {
+    let start = recent.messages.length - 1;
+    while (start > 0 && recent.messages[start - 1].message_id + 1 === recent.messages[start].message_id) start--;
+    snapshot = start > 0 ? { ...recent, messages: recent.messages.slice(start) } : recent;
+    historyBefore = snapshot.messages[0]?.message_id || undefined;
+  } else {
+    const head = await rpc('messageRuntime', { sessionId, expectedRevision, method: 'getSnapshot', args: { paged: true } });
+    if (!head.snapshot) throw new Error('缺少页面历史');
+    snapshot = head.snapshot;
+    historyBefore = head.historyBefore;
+  }
+  const pages = [snapshot.messages];
+  let beforePosition = historyBefore;
+  while (beforePosition !== undefined) {
+    const older = await rpc('getRuntimeHistoryPage', { sessionId, expectedRevision: snapshot.revision, beforePosition });
+    if (older.historyBefore !== undefined && older.historyBefore >= beforePosition) throw new Error('页面历史游标未前进');
+    pages.push(older.messages);
+    beforePosition = older.historyBefore;
+  }
+  return pages.length === 1 ? snapshot : { ...snapshot, messages: pages.reverse().flat() };
+}
 /** Complete history is owned separately from the controller's loaded message window. */
 export function getFrameHistory(controller: Controller, source: RuntimeSnapshot): Promise<RuntimeSnapshot> {
   let cached = frameHistory.get(controller);
   if (!cached || cached.source !== source) {
     const previous = cached;
-    const read = () =>
-      rpc('messageRuntime', {
-        sessionId: source.sessionId,
-        expectedRevision: source.revision,
-        method: 'getChatMessages',
-        args: {},
-      }).then(value => value.snapshot);
+    const current = controller.snapshot().current;
+    const recent = current?.runtime === source && typeof current.hasMore === 'boolean' ? source : undefined;
+    const complete = recent && !current?.hasMore && source.messages.every((entry, index) => entry.message_id === index);
+    const read = () => readFrameHistory(source.sessionId, source.revision, recent);
     const request =
-      previous &&
+      complete ? Promise.resolve(source) : previous &&
       sameHistory(previous.source, source) &&
-      (previous.source.revision !== source.revision || previous.source.globalsRevision !== source.globalsRevision)
+      (recent !== undefined || previous.source.revision !== source.revision || previous.source.globalsRevision !== source.globalsRevision)
         ? previous.request.then(full => {
             const merged = full;
             if (merged.revision !== source.revision || merged.globalsRevision !== source.globalsRevision) return read();
@@ -126,12 +148,7 @@ async function confirmFrameHistory(
     const next = applyRuntimeVariableDelta(full, write);
     return (
       next ??
-      rpc('messageRuntime', {
-        sessionId,
-        expectedRevision: write.revision.type === 'session' ? write.revision.sessionRevision : full.revision,
-        method: 'getChatMessages',
-        args: {},
-      }).then(value => value.snapshot)
+      readFrameHistory(sessionId, write.revision.type === 'session' ? write.revision.sessionRevision : full.revision)
     );
   });
   return cached.request;
@@ -338,16 +355,18 @@ export async function handleFrameRequest(
     else throw new Error(`暂不支持的斜杠命令：${command}`);
     return { result: null };
   }
+  const resultQuery = isRuntimeResultQuery(request.method);
   const response = await rpc('messageRuntime', {
     sessionId: identity.sessionId,
     expectedRevision: request.revision,
     method: request.method,
     args: request.args,
+    ...(resultQuery ? { responseMode: 'result' } : {}),
   });
   if (request.method === 'replaceResourceVariables')
     for (const warning of (response.result as unknown as RuntimeResourceVariableWrite).warnings ?? [])
       controller.notices?.record(warning);
-  if (!request.method.startsWith('get') && controller.snapshot().current?.session.id === identity.sessionId)
+  if (!resultQuery && !request.method.startsWith('get') && controller.snapshot().current?.session.id === identity.sessionId)
     await controller.select(identity.sessionId, false);
   return response;
 }

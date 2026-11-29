@@ -50,7 +50,7 @@ import type {
   Candidate,
   VariableRuntimeState,
 } from '../../shared/core/model.js';
-import type { RpcOperations, SessionWorldbook } from '../../shared/core/protocol.js';
+import type { AttemptRecordHeader, RpcOperations, SessionWorldbook } from '../../shared/core/protocol.js';
 import { collectWorldbookSources } from './worldbook-sources.js';
 import { emptyCharacter } from '../../shared/resources/empty-character.js';
 import { deleteAssetWithCleanup } from './resource-deletion.js';
@@ -67,6 +67,7 @@ import {
   storageError,
 } from './sqlite-schema.js';
 import type { Row } from './sqlite-schema.js';
+import { SESSION_WINDOW_LIMIT } from '../../shared/core/protocol.js';
 export { RevisionConflict } from './file-json.js';
 export { DEFAULT_SETTINGS } from './sqlite-schema.js';
 export interface StorageSnapshot {
@@ -80,6 +81,7 @@ export interface StorageSnapshot {
   worldbooks: SessionWorldbook[];
   variableResources: { character: Asset | null; preset: Asset };
   variableSource: VariableSource;
+  historyBefore?: number;
 }
 export interface RecoveryWarning {
   sessionId: string;
@@ -535,7 +537,7 @@ export class Storage {
   }
   getMessagesPage(sessionId: string, page: { beforePosition?: number; limit?: number } = {}): MessagePage {
     this.getSession(sessionId);
-    const limit = page.limit ?? 50;
+    const limit = page.limit ?? SESSION_WINDOW_LIMIT;
     if (
       !Number.isSafeInteger(limit) ||
       limit < 1 ||
@@ -970,6 +972,22 @@ export class Storage {
       return storageError(error);
     }
   }
+  getAttemptHeader(sessionId: string): AttemptRecordHeader | null {
+    this.getSession(sessionId);
+    try {
+      const row = this.db.prepare(`SELECT id, status, created_at,
+        json_extract(checkpoint_json, '$.completedAt') AS completed_at,
+        json_extract(checkpoint_json, '$.native.forwarded') AS forwarded
+        FROM attempts WHERE session_id=? ORDER BY created_at DESC,rowid DESC LIMIT 1`).get(sessionId);
+      return row ? {
+        id: String(row.id), sessionId, status: row.status as Attempt['status'], createdAt: Number(row.created_at),
+        completedAt: row.completed_at === null ? null : Number(row.completed_at),
+        forwarded: row.forwarded === null ? null : Boolean(row.forwarded),
+      } : null;
+    } catch (error) {
+      return storageError(error);
+    }
+  }
   findAttempt(id: string): Attempt | null {
     uuidValue(id);
     try {
@@ -1098,12 +1116,13 @@ export class Storage {
   }
   async readSnapshot(
     sessionId: string,
-    history: 'recent' | 'prompt' | 'metadata' = 'recent',
+    history: 'recent' | 'prompt' | 'metadata' | { beforePosition?: number } = 'recent',
   ): Promise<StorageSnapshot> {
     const captured = this.readTransaction(() => {
       const session = this.getSession(sessionId);
+      const page = typeof history === 'object' ? this.getMessagesPage(sessionId, history) : undefined;
       const messages =
-        history === 'metadata'
+        page ? page.messages : history === 'metadata'
           ? []
           : history === 'recent'
             ? this.getMessagesPage(sessionId).messages
@@ -1139,6 +1158,7 @@ export class Storage {
       return {
         session,
         messages,
+        ...(page?.hasMore && page.beforePosition !== null ? { historyBefore: page.beforePosition } : {}),
         selected,
         preceding,
         globals,
