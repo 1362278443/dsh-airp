@@ -1,0 +1,571 @@
+import {
+  ContractError,
+  actionValue,
+  arrayOf,
+  assetKindValue,
+  booleanValue,
+  enumValue,
+  jsonObject,
+  jsonValue,
+  literalValue,
+  nullable,
+  nonnegativeInteger,
+  objectOf,
+  objectValue,
+  optional,
+  revisionValue,
+  stringValue,
+  uuidValue,
+  sessionIdValue,
+  validateApiError,
+  validateAssetData,
+  validateBrowserView,
+  validateGenerationFinish,
+  validateSettingsData,
+} from './model.js';
+import { validateMvuRuntimeMetadata } from './model.js';
+import type {
+  ApiError,
+  Asset,
+  AssetData,
+  AssetKind,
+  AssetSummary,
+  Attempt,
+  BrowserView,
+  EvaluationStamp,
+  GenerationAction,
+  GenerationFinish,
+  JsonObject,
+  Session,
+  Message,
+  SessionSummary,
+  Settings,
+  SettingsData,
+  Validator,
+  MvuRuntimeMetadata,
+} from './model.js';
+import { validateRuntimeSnapshot } from './message-runtime.js';
+import type {
+  MessageRuntimeRequest,
+  MessageRuntimeResult,
+  RuntimeSnapshot,
+  WorldbookSource,
+} from './message-runtime.js';
+export type { WorldbookSource } from './message-runtime.js';
+import { validateSession, validateMessage } from './message.js';
+import { validateDisplayMessage } from './compat.js';
+import type { CompileResult, DisplayMessage } from './compat.js';
+import { validatePresetLabInput } from '../preset/preset-lab.js';
+import { validateVariableQuery, validateVariableReplaceRequest, validateVariableUpdateRequest } from '../variables/variables.js';
+import type {
+  VariableQuery,
+  VariableRead,
+  VariableReplaceRequest,
+  VariableUpdateRequest,
+  VariableWriteResult,
+} from '../variables/variables.js';
+export type { VariableTarget } from '../variables/variables.js';
+import { validateRegexSaveInput } from '../resources/regex-management.js';
+import type { RegexCatalog, RegexSaveInput } from '../resources/regex-management.js';
+import type { PresetLabInput, PresetLabResult } from '../preset/preset-lab.js';
+import type { VariableRuntimeState } from './model.js';
+import type { VariableDefinitionView } from '../variables/variable-definition-view.js';
+declare module '@deepseek-ai/dsh-llm' {
+  interface MessageSourceMap {
+    'dsh-airp-projection': { kind: 'dsh-airp-projection' };
+    'dsh-airp-operation': {
+      kind: 'dsh-airp-operation';
+      requestId: string;
+      action: GenerationAction;
+      request: GenerateRequest;
+    };
+  }
+}
+export interface NativeMessageMarker {
+  type: 'dsh-airp/message';
+  sessionId: string;
+  messageId: string;
+  role: 'user' | 'assistant';
+  text: string;
+  reasoning: string;
+  time: number;
+  turn: number;
+  step: number;
+  supersededTurnStart?: number;
+  status: 'streaming' | 'settled' | 'interrupted';
+  deleted: boolean;
+  anchorSeq?: number;
+  storyIndex?: number;
+  storyCount?: number;
+  messageRevision?: number;
+  messagePosition?: number;
+  sessionRevision?: number;
+  globalsRevision?: number;
+  attemptId?: string;
+  action?: GenerationAction;
+  nativeAttemptId?: string;
+  nativeMessageIds?: string[];
+  nativeInputMessageIds?: string[];
+  targetMessageId?: string;
+}
+export interface NativeProjectionRevision {
+  type: 'dsh-airp/revision';
+  sessionId: string;
+  sessionRevision: number;
+  globalsRevision: number;
+}
+export interface AttemptSummary {
+  id: string;
+  action: GenerationAction;
+  status: Attempt['status'];
+  input: string | null;
+  createdAt: number;
+  completedAt: number | null;
+  turn: number | null;
+  step: number | null;
+  forwarded: boolean;
+  messageCount: number;
+  promptTokens: number | null;
+  error: ApiError | null;
+}
+export interface SessionWorldbook {
+  id: string;
+  name: string;
+  sources: WorldbookSource[];
+}
+export interface SessionView {
+  session: Session;
+  messages: Message[];
+  variables: JsonObject;
+  mvu?: MvuRuntimeMetadata;
+  hasMore: boolean;
+  beforePosition: number | null;
+  display: DisplayMessage[];
+  globalsRevision: number;
+  globals: JsonObject;
+  warnings: string[];
+  worldbooks: SessionWorldbook[];
+  runtime?: RuntimeSnapshot;
+}
+export interface BootstrapResult {
+  defaults: { characterId: string | null; presetId: string | null };
+  assets: AssetSummary[];
+  sessions: SessionSummary[];
+  settings: Settings;
+  globalsRevision: number;
+  warnings: string[];
+}
+export interface SessionResourcesPatch {
+  characterId?: string | null;
+  worldbookIds?: string[];
+}
+export interface GenerateRequest {
+  sessionId: string;
+  expectedRevision: number;
+  requestId: string;
+  action: GenerationAction;
+  input?: string;
+  view: BrowserView;
+}
+export interface DuplicateGeneration {
+  duplicate: true;
+  attemptId: string;
+  status: Attempt['status'];
+}
+export interface PreviewResult {
+  compiled: CompileResult;
+  messages: JsonObject[];
+  warnings: string[];
+  stamp: EvaluationStamp;
+}
+export interface CharacterVariablePreview {
+  state: VariableRuntimeState;
+  definition: VariableDefinitionView;
+  sources: Array<{ id: string; name: string; entries: Array<{ key: string; title: string }> }>;
+}
+export interface RpcOperations {
+  messageRuntime: { request: MessageRuntimeRequest; result: MessageRuntimeResult };
+  regexCatalog: { request: Record<never, never>; result: RegexCatalog };
+  saveRegexes: { request: RegexSaveInput; result: RegexCatalog };
+  presetLab: { request: PresetLabInput; result: PresetLabResult };
+  bootstrap: { request: {}; result: BootstrapResult };
+  listAssets: { request: { kind?: AssetKind; refresh?: boolean }; result: AssetSummary[] };
+  getAsset: { request: { kind: AssetKind; id: string }; result: Asset };
+  saveAsset: {
+    request: {
+      kind: AssetKind;
+      id?: string;
+      expectedRevision?: number;
+      expectedContentHash?: string;
+      name: string;
+      data: AssetData;
+    };
+    result: Asset;
+  };
+  deleteAsset: {
+    request: {
+      kind: AssetKind;
+      id: string;
+      expectedRevision: number;
+      deleteChats?: boolean;
+      deleteImportedWorldbooks?: boolean;
+    };
+    result: { deleted: true };
+  };
+  duplicateAsset: { request: { kind: AssetKind; id: string }; result: Asset };
+  listSessions: { request: {}; result: SessionSummary[] };
+  getSession: { request: { sessionId: string }; result: SessionView };
+  getMessagesPage: { request: { sessionId: string; beforePosition?: number; limit?: number }; result: SessionView };
+  nativeOpen: { request: { sessionId: string }; result: { sessionId: string } };
+  createSession: {
+    request: { characterId: string; presetId?: string };
+    result: SessionView;
+  };
+  forkSessionAtMessage: { request: { sessionId: string; messageId: string; expectedRevision: number }; result: SessionSummary };
+  deleteSession: { request: { sessionId: string; expectedRevision: number }; result: { deleted: true } };
+  updateSessionResources: {
+    request: { sessionId: string; expectedRevision: number; resources: SessionResourcesPatch };
+    result: SessionView;
+  };
+  editMessage: {
+    request: { sessionId: string; expectedRevision: number; messageId: string; text: string };
+    result: SessionView;
+  };
+  rollbackTo: { request: { sessionId: string; expectedRevision: number; messageId: string }; result: SessionView };
+  selectVariant: {
+    request: { sessionId: string; expectedRevision: number; messageId: string; variantId: string };
+    result: SessionView;
+  };
+  saveSettings: {
+    request: { expectedRevision: number; expectedContentHash: string; settings: SettingsData };
+    result: Settings;
+  };
+  preview: {
+    request: {
+      sessionId: string;
+      expectedRevision: number;
+      action: GenerationAction;
+      input?: string;
+      view: BrowserView;
+    };
+    result: PreviewResult;
+  };
+  cancel: { request: { sessionId: string; attemptId: string }; result: { cancelled: boolean; revision: number } };
+  getAttempt: { request: { sessionId: string; attemptId?: string }; result: Attempt | null };
+  listAttempts: { request: { sessionId: string }; result: AttemptSummary[] };
+  'variables.previewOpening': {
+    request: { id?: string; name: string; data: AssetData; openingId: string | null; sourceOnly?: boolean };
+    result: VariableRuntimeState;
+  };
+  'variables.previewCharacter': {
+    request: { id?: string; name: string; data: AssetData };
+    result: CharacterVariablePreview;
+  };
+  'variables.get': { request: VariableQuery & { sessionId?: string }; result: VariableRead };
+  'variables.update': { request: VariableUpdateRequest & { sessionId?: string }; result: VariableWriteResult };
+  'variables.replace': { request: VariableReplaceRequest & { sessionId?: string }; result: VariableWriteResult };
+}
+export type RpcOperation = keyof RpcOperations;
+export type RpcRequest = { [K in RpcOperation]: { op: K } & RpcOperations[K]['request'] }[RpcOperation];
+export type ApiResponse<T> = { ok: true; value: T } | { ok: false; error: ApiError };
+export type GenerationEvent =
+  | { type: 'started'; attemptId: string; revision: number }
+  | { type: 'delta' | 'reasoning'; attemptId: string; text: string }
+  | {
+      type: 'settled';
+      attemptId: string;
+      status: Exclude<Attempt['status'], 'running'>;
+      messageId: string | null;
+      candidateId: string | null;
+      view: SessionView;
+    }
+  | {
+      type: 'completed';
+      attemptId: string;
+      revision: number;
+      session: Session;
+      messages: Message[];
+      variables: JsonObject;
+      mvu?: MvuRuntimeMetadata;
+      hasMore: boolean;
+      beforePosition: number | null;
+      display: DisplayMessage[];
+      finish: GenerationFinish;
+    }
+  | { type: 'cancelled'; attemptId: string; revision: number }
+  | {
+      type: 'error';
+      attemptId?: string;
+      code: ApiError['code'];
+      message: string;
+      revision?: number;
+      nativeFailure?: boolean;
+    };
+export type ImportRequest = { kind: AssetKind; format: 'png' | 'json'; name?: string; filename?: string };
+export interface ImportResult {
+  assets: Asset[];
+  warnings: string[];
+}
+export interface ExportRequest {
+  kind: AssetKind;
+  id: string;
+  format: 'png' | 'json';
+}
+export const MAX_IMPORT_BYTES = 32 * 1024 * 1024;
+export const API_PATHS = {
+  rpc: 'api/airp/rpc',
+  generate: 'api/airp/generate',
+  import: 'api/airp/import',
+  export: 'api/airp/export',
+  asset: 'api/airp/asset',
+  cover: 'api/airp/cover',
+  exportMany: 'api/airp/export-many',
+} as const;
+export const validateSessionView = objectOf<SessionView>({
+  session: validateSession,
+  messages: arrayOf(validateMessage),
+  variables: jsonObject,
+  mvu: optional(validateMvuRuntimeMetadata),
+  hasMore: booleanValue,
+  beforePosition: nullable(nonnegativeInteger),
+  display: arrayOf(validateDisplayMessage),
+  globalsRevision: revisionValue,
+  globals: value => {
+    const parsed = jsonValue(value);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed))
+      throw new ContractError('globals must be an object');
+    return parsed;
+  },
+  warnings: arrayOf(stringValue),
+  worldbooks: arrayOf(
+    objectOf<SessionWorldbook>({
+      id: uuidValue,
+      name: stringValue,
+      sources: arrayOf(
+        enumValue([
+          'session',
+          'persona',
+          'character-primary',
+          'character-auxiliary',
+          'character-settings',
+          'preset',
+          'global',
+        ]),
+      ),
+    }),
+  ),
+  runtime: optional(validateRuntimeSnapshot),
+});
+const validateSessionResourcesPatch = objectOf<SessionResourcesPatch>({
+  characterId: optional(nullable(uuidValue)),
+  worldbookIds: optional(arrayOf(uuidValue)),
+});
+export const validateGenerateRequest = objectOf<GenerateRequest>({
+  sessionId: sessionIdValue,
+  expectedRevision: revisionValue,
+  requestId: uuidValue,
+  action: actionValue,
+  input: optional(stringValue),
+  view: validateBrowserView,
+});
+const sessionCas = { sessionId: sessionIdValue, expectedRevision: revisionValue };
+const messageCas = { ...sessionCas, messageId: uuidValue };
+const rpcValidators: { [K in RpcOperation]: Validator<{ op: K } & RpcOperations[K]['request']> } = {
+  messageRuntime: objectOf({
+    op: literalValue('messageRuntime'),
+    ...sessionCas,
+    method: stringValue,
+    args: jsonObject,
+  }),
+  regexCatalog: objectOf({ op: literalValue('regexCatalog') }),
+  saveRegexes: (value, path) => {
+    const { op, ...input } = objectValue(value, path);
+    if (op !== 'saveRegexes') throw new ContractError('invalid regex operation');
+    return { op: 'saveRegexes', ...validateRegexSaveInput(input, path) };
+  },
+  presetLab: (value, path) => {
+    const source = objectValue(value, path);
+    const { op, ...input } = source;
+    if (op !== 'presetLab') throw new ContractError('invalid preset lab operation');
+    return { op: 'presetLab', ...validatePresetLabInput(input, path) };
+  },
+  bootstrap: objectOf({ op: literalValue('bootstrap') }),
+  listAssets: objectOf({
+    op: literalValue('listAssets'),
+    kind: optional(assetKindValue),
+    refresh: optional(booleanValue),
+  }),
+  getAsset: objectOf({ op: literalValue('getAsset'), kind: assetKindValue, id: uuidValue }),
+  saveAsset: objectOf({
+    op: literalValue('saveAsset'),
+    kind: assetKindValue,
+    id: optional(uuidValue),
+    expectedRevision: optional(revisionValue),
+    expectedContentHash: optional(stringValue),
+    name: stringValue,
+    data: validateAssetData,
+  }),
+  deleteAsset: objectOf({
+    op: literalValue('deleteAsset'),
+    kind: assetKindValue,
+    id: uuidValue,
+    expectedRevision: revisionValue,
+    deleteChats: optional(booleanValue),
+    deleteImportedWorldbooks: optional(booleanValue),
+  }),
+  duplicateAsset: objectOf({ op: literalValue('duplicateAsset'), kind: assetKindValue, id: uuidValue }),
+  listSessions: objectOf({ op: literalValue('listSessions') }),
+  getSession: objectOf({ op: literalValue('getSession'), sessionId: sessionIdValue }),
+  getMessagesPage: objectOf({
+    op: literalValue('getMessagesPage'),
+    sessionId: sessionIdValue,
+    beforePosition: optional(nonnegativeInteger),
+    limit: optional(nonnegativeInteger),
+  }),
+  nativeOpen: objectOf({ op: literalValue('nativeOpen'), sessionId: sessionIdValue }),
+  createSession: objectOf({
+    op: literalValue('createSession'),
+    characterId: uuidValue,
+    presetId: optional(uuidValue),
+  }),
+  forkSessionAtMessage: objectOf({ op: literalValue('forkSessionAtMessage'), ...messageCas }),
+  deleteSession: objectOf({ op: literalValue('deleteSession'), ...sessionCas }),
+  updateSessionResources: objectOf({
+    op: literalValue('updateSessionResources'),
+    ...sessionCas,
+    resources: validateSessionResourcesPatch,
+  }),
+  editMessage: objectOf({ op: literalValue('editMessage'), ...messageCas, text: stringValue }),
+  rollbackTo: objectOf({ op: literalValue('rollbackTo'), ...messageCas }),
+  selectVariant: objectOf({ op: literalValue('selectVariant'), ...messageCas, variantId: uuidValue }),
+  saveSettings: objectOf({
+    op: literalValue('saveSettings'),
+    expectedRevision: revisionValue,
+    expectedContentHash: stringValue,
+    settings: validateSettingsData,
+  }),
+  preview: objectOf({
+    op: literalValue('preview'),
+    ...sessionCas,
+    action: actionValue,
+    input: optional(stringValue),
+    view: validateBrowserView,
+  }),
+  cancel: objectOf({ op: literalValue('cancel'), sessionId: sessionIdValue, attemptId: uuidValue }),
+  getAttempt: objectOf({ op: literalValue('getAttempt'), sessionId: sessionIdValue, attemptId: optional(uuidValue) }),
+  listAttempts: objectOf({ op: literalValue('listAttempts'), sessionId: sessionIdValue }),
+  'variables.previewOpening': objectOf({
+    op: literalValue('variables.previewOpening'),
+    id: optional(uuidValue),
+    name: stringValue,
+    data: validateAssetData,
+    openingId: nullable(uuidValue),
+    sourceOnly: optional(booleanValue),
+  }),
+  'variables.previewCharacter': objectOf({
+    op: literalValue('variables.previewCharacter'),
+    id: optional(uuidValue),
+    name: stringValue,
+    data: validateAssetData,
+  }),
+  'variables.get': (value, path) => variableRpc('variables.get', validateVariableQuery, value, path),
+  'variables.update': (value, path) => variableRpc('variables.update', validateVariableUpdateRequest, value, path),
+  'variables.replace': (value, path) => variableRpc('variables.replace', validateVariableReplaceRequest, value, path),
+};
+function variableRpc<K extends 'variables.get' | 'variables.update' | 'variables.replace'>(
+  op: K,
+  validate: Validator<RpcOperations[K]['request']>,
+  value: unknown,
+  path = 'variables',
+): { op: K } & RpcOperations[K]['request'] {
+  const source = objectValue(value, path);
+  const { op: actualOp, sessionId, ...input } = source;
+  if (actualOp !== op) throw new ContractError('无效的变量操作');
+  const parsed = validate(input, path);
+  if (sessionId === undefined && parsed.target.type !== 'global') throw new ContractError('会话变量需要 sessionId');
+  return { op, ...parsed, ...(sessionId === undefined ? {} : { sessionId: sessionIdValue(sessionId) }) };
+}
+export const validateRpcRequest: Validator<RpcRequest> = (value, path = 'rpc') => {
+  const source = objectValue(value, path);
+  const op = stringValue(source.op, `${path}.op`);
+  if (!Object.hasOwn(rpcValidators, op)) throw new ContractError(`${path}.op: unsupported operation`);
+  const request = rpcValidators[op as RpcOperation](value, path);
+  if (request.op === 'saveAsset') {
+    if ((request.id === undefined) !== (request.expectedRevision === undefined))
+      throw new ContractError(`${path}: updates require both id and expectedRevision`);
+    if (!request.name.trim()) throw new ContractError(`${path}.name: cannot be empty`);
+  }
+  return request;
+};
+export const validateGenerationEvent: Validator<GenerationEvent> = (value, path = 'event') => {
+  const source = objectValue(value, path);
+  const type = stringValue(source.type, `${path}.type`);
+  switch (type) {
+    case 'started':
+      return objectOf({ type: literalValue('started'), attemptId: uuidValue, revision: revisionValue })(value, path);
+    case 'cancelled':
+      return objectOf({ type: literalValue('cancelled'), attemptId: uuidValue, revision: revisionValue })(value, path);
+    case 'settled':
+      return objectOf({
+        type: literalValue('settled'),
+        attemptId: uuidValue,
+        status: enumValue(['completed', 'cancelled', 'error', 'interrupted']),
+        messageId: nullable(uuidValue),
+        candidateId: nullable(uuidValue),
+        view: validateSessionView,
+      })(value, path);
+    case 'delta':
+    case 'reasoning':
+      return objectOf({ type: literalValue(type), attemptId: uuidValue, text: stringValue })(value, path);
+    case 'completed':
+      return objectOf({
+        type: literalValue('completed'),
+        attemptId: uuidValue,
+        revision: revisionValue,
+        session: validateSession,
+        messages: arrayOf(validateMessage),
+        variables: jsonObject,
+        mvu: optional(validateMvuRuntimeMetadata),
+        hasMore: booleanValue,
+        beforePosition: nullable(nonnegativeInteger),
+        display: arrayOf(validateDisplayMessage),
+        finish: validateGenerationFinish,
+      })(value, path);
+    case 'error': {
+      const event = objectOf({
+        type: literalValue('error'),
+        attemptId: optional(uuidValue),
+        code: stringValue,
+        message: stringValue,
+        revision: optional(revisionValue),
+        nativeFailure: optional(booleanValue),
+      })(value, path);
+      const error = validateApiError({ code: event.code, message: event.message });
+      return { ...event, code: error.code };
+    }
+    default:
+      throw new ContractError(`${path}.type: unsupported generation event`);
+  }
+};
+export const validateImportRequest: Validator<ImportRequest> = (value, path = 'import') => {
+  const request = objectOf<ImportRequest>({
+    kind: assetKindValue,
+    format: enumValue(['png', 'json']),
+    name: optional(stringValue),
+    filename: optional(stringValue),
+  })(value, path);
+  validateExchangeFormat(request.kind, request.format);
+  return request;
+};
+export const validateExportRequest: Validator<ExportRequest> = (value, path = 'export') => {
+  const request = objectOf<ExportRequest>({ kind: assetKindValue, format: enumValue(['png', 'json']), id: uuidValue })(
+    value,
+    path,
+  );
+  validateExchangeFormat(request.kind, request.format);
+  return request;
+};
+function validateExchangeFormat(kind: ImportRequest['kind'], format: ImportRequest['format']): void {
+  if (kind !== 'character' && format !== 'json')
+    throw new ContractError('Unsupported exchange format for this resource', 'unsupported-content');
+}

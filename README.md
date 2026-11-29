@@ -1,0 +1,74 @@
+# dsh-airp
+
+原生 DSH 单角色 AIRP 插件，支持便携角色卡、世界书、酒馆/SPreset 预设、正则、消息 HTML/EJS 渲染与统一变量系统（含原卡 MVU 兼容）。
+
+## 参考项目
+
+兼容层的上游参考与本地 checkout 说明见 `references/README.md`（本地目录，不随仓库发布）。
+
+## 文档索引
+
+- [预设与 SPreset 兼容说明](docs/spreset-compat.md)
+- [消息渲染与独立状态栏说明](docs/message-rendering.md)
+- [统一变量系统与 MVU API 说明](docs/variable-api.md)
+- [项目授权与第三方许可说明](LICENSE)
+
+## 会话快捷操作
+
+点击聊天标题旁的「变量」，可直接编辑当前聊天、全局或历史回复的变量。在「对话／轨迹」一排打开「更多」，可分别打开「世界书记录」「发送记录」，或打开右栏的「预设」「世界书」「角色状态」。宿主没有显示视图栏时，使用标题右边的「AIRP 会话操作」。
+
+在 DSH「设置 → AIRP → 全局人设」切换人设，所有新旧聊天的后续生成都会采用当前选择。
+
+在任意已保存的用户消息、助手回复或开场白上点击「从这里分支」，会打开一个独立会话。主聊天区立即显示截至这条消息为止的历史，不必先发新消息，原会话不变。分支继承角色、会话世界书、回复候选和局部变量快照；全局变量仍共享，原生工具轨迹留在原会话。从用户消息分支后，可点击「继续回复」直接生成下一条助手回复。
+
+发送和预览的警告分别收在「发送记录」的对应模式中，去重后按需展开，不在其他面板重复提示。
+
+预设侧栏可切换全局预设、开关和拖动当前顺序方案中的可见提示词，隐藏条目可在完整编辑器中查看。世界书侧栏可管理本局挂载和书内条目开关；这里与完整管理页共用同一套显示排序。切换排序不会改动优先级或触发行为。编排与条目开关保存在共享资源草稿中，点击「保存」才会写入资源。
+
+## 构建、测试与部署
+
+```sh
+# 边界检查 + TypeScript 声明校验 + 打包产物（lib/）
+npm run build
+
+# 全量单元测试与兼容层测试（npm test 会自动先执行 npm run build）
+npm test
+npm run test:compat
+
+# 浏览器验收测试（需要 Playwright Chromium）
+npm run test:rendering
+npm run test:status-bar
+npm run test:layout
+node --import tsx tests/browser-message-history.mjs
+node tests/browser-variable-manager.mjs
+node tests/browser-character-variables.mjs
+```
+
+单独运行某个源码测试前需先 `npm run build`（worker 与变量 VM 依赖构建产物）：
+
+```sh
+npm run build
+node --import tsx --test tests/variable-initialization.test.ts tests/sessions.test.ts
+```
+
+### 部署到本地 Web Profile
+
+```sh
+npm run deploy:web
+```
+
+自动构建、打包，用 `dsh plugin add` 装进 Web profile（并把包登记到 `dsh.profile.bundles`），校验安装文件后重启 DSH。端口就绪后直接请求 AIRP 的 `bootstrap` 接口，不需要登录 DSH Pocket；如果目标实例拒绝无凭据请求，仅在这次启动有一次性令牌时重试，否则报告「接口未校验」。适用于当前 Linux 环境（需要 Python 3、npm、pnpm 与已运行的 `dsh web`），默认使用 `~/.dsh`，地址取自 `DSH_WEB_URL` 或该进程的 `--port`（都缺省时为 `http://127.0.0.1:3080`），日志写入 `~/.dsh/logs/deploy-web.log`。`--offline` 让 pnpm 只走本地镜像，`--reset-airp-data` 在停机安装阶段一并重置 AIRP 数据。
+
+单独运行部署回归测试：`node --import tsx tests/deploy-web.test.ts`。测试使用临时目录、进程和本机回环 HTTP 服务，不需要启动或登录真实的 DSH，也不会修改实际的 Web profile。
+
+### 重置旧 AIRP 数据
+
+当前版本只读取 SQLite schema 6，不迁移旧数据库。Web 部署时若不保留旧聊天，执行 `npm run deploy:web -- --reset-airp-db`，会在停机后清除旧聊天数据库及其 SQLite 附属文件，启动时建立空库。这样不会带入旧聊天、候选、变量或请求记录，现有的 `settings.json` 和 `resources/` 不变。其他部署方式也可在关闭宿主后，对 AIRP 数据目录运行下方脚本并加 `--database-only`。
+
+如果还需要清空全局设置和资源，停机后显式执行：
+
+```sh
+node scripts/reset-airp-test-data.mjs "$HOME/.dsh/airp"
+```
+
+仅删除指定目录下的 `settings.json`、`resources/`、`airp.sqlite*` 及 AIRP 锁文件，不触碰宿主日志、工作区与原生 DSH 记录。也可使用 `npm run deploy:web -- --reset-airp-data` 在停机安装阶段一并重置。

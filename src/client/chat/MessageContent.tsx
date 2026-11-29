@@ -1,0 +1,69 @@
+import { useEffect, useMemo, useRef } from 'react';
+import { MarkdownText } from '@deepseek-ai/dsh-client-ui-primitives';
+import type { ComponentProps } from 'react';
+import type { Controller } from '../core/controller.js';
+import type { RuntimeSnapshot } from '../../shared/core/message-runtime.js';
+import { splitMessageContent } from './message-parts.js';
+import { renderMessageHtml, messageBaseCss } from './message-html.js';
+import { MessageFrame } from './MessageFrame.js';
+
+type MarkdownProps = ComponentProps<typeof MarkdownText>;
+export interface MessageContentProps extends MarkdownProps {
+  controller: Controller;
+  sessionId: string;
+  messageId: string;
+  candidateId: string;
+  snapshot?: RuntimeSnapshot;
+}
+function HtmlFragment({ text }: { text: string }) {
+  const ref = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const element = ref.current!;
+    const shadow = element.shadowRoot ?? element.attachShadow({ mode: 'open' });
+    shadow.innerHTML = `<style>${messageBaseCss}</style>${renderMessageHtml(text, window)}`;
+  }, [text]);
+  return <div ref={ref} data-airp-html />;
+}
+function ContentFrame({ part, text, ...props }: MessageContentProps & { part: number }) {
+  const identity = useMemo(
+    () => ({
+      token: crypto.randomUUID(),
+      sessionId: props.sessionId,
+      messageId: props.messageId,
+      candidateId: props.candidateId,
+      part,
+    }),
+    [props.sessionId, props.messageId, props.candidateId, part],
+  );
+  if (!props.snapshot) return <MarkdownText text={text} labels={props.labels} />;
+  return (
+    <MessageFrame
+      controller={props.controller}
+      text={text}
+      identity={identity}
+      snapshot={props.snapshot}
+      transparent
+      inheritFont
+    />
+  );
+}
+export function MessageContent(props: MessageContentProps) {
+  const { controller, sessionId, messageId, candidateId, snapshot, ...markdown } = props;
+  const parts = useMemo(
+    () => splitMessageContent(markdown.text, markdown.streaming),
+    [markdown.text, markdown.streaming],
+  );
+  return (
+    <>
+      {parts.map((part, index) =>
+        part.kind === 'frame' ? (
+          <ContentFrame key={`${candidateId}:${index}`} {...props} text={part.text} part={index} />
+        ) : part.kind === 'html' ? (
+          <HtmlFragment key={index} text={part.text} />
+        ) : (
+          <MarkdownText key={index} {...markdown} text={part.text} />
+        ),
+      )}
+    </>
+  );
+}
