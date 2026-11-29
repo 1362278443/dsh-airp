@@ -29,6 +29,11 @@ export const messageActionStyles = `
 }
 .airp-message-swipe {
   touch-action: pan-y pinch-zoom;
+  transition: transform var(--airp-dur-fast, 120ms) var(--airp-ease-out, ease-out);
+}
+.airp-message-swipe[data-swiping] {
+  transition: none;
+  will-change: transform;
 }
 .airp-message-action-icon {
   box-sizing: border-box;
@@ -62,6 +67,50 @@ export const messageActionStyles = `
 .airp-message-action-icon:disabled {
   opacity: 0.4;
   cursor: default;
+}
+.airp-message-operation-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--dsw-alias-label-secondary);
+  font-size: 12px;
+  line-height: 20px;
+}
+.airp-message-candidate-index {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+}
+.airp-frame-viewport {
+  position: relative;
+}
+.airp-frame-loading {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+}
+.airp-frame-document {
+  visibility: hidden;
+  opacity: 0;
+}
+.airp-frame-viewport[data-ready] > .airp-frame-document {
+  visibility: visible;
+  opacity: 1;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .airp-frame-viewport[data-animate][data-ready] {
+    overflow: clip;
+    transition: height var(--ds-transition-duration, 180ms) var(--ds-ease-in-out, ease-in-out);
+  }
+  .airp-frame-viewport[data-animate][data-ready] > .airp-frame-document {
+    transition: opacity var(--ds-transition-duration, 180ms) var(--ds-ease-in-out, ease-in-out);
+  }
+}
+.airp-message-render-error pre {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font-size: 12px;
 }
 .airp-message-candidate-index {
   min-width: 38px;
@@ -106,6 +155,13 @@ export const messageActionStyles = `
   }
   .airp-message-editor-actions button {
     min-height: 44px;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .airp-message-swipe,
+  .airp-message-action-icon {
+    transform: none !important;
+    transition: none;
   }
 }
 `;

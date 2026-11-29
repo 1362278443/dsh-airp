@@ -25,6 +25,59 @@ test('late asset reads cannot replace the selected draft', async () => {
  assert.deepEqual(controller.snapshot().screens.get('a')?.expanded, new Set(['0']));
  controller.dispose();
 });
+test('opening feedback is synchronous and only the latest read can finish it', async () => {
+ const reads = new Map<string, { promise: Promise<Asset>; resolve: (value: Asset) => void }>();
+ const controller = new ResourceController({ rpc: ((_op: string, { id }: { id: string }) => {
+  const read = Promise.withResolvers<Asset>(); reads.set(id, read); return read.promise;
+ }) as typeof rpc });
+ const first = controller.open('worldbook', 'first');
+ assert.equal(controller.snapshot().catalogViews.worldbook.opening, true);
+ assert.equal(controller.snapshot().catalogViews.worldbook.openingId, 'first');
+ const latest = controller.open('worldbook', 'latest');
+ reads.get('first')!.resolve(asset('first')); await first;
+ assert.equal(controller.snapshot().catalogViews.worldbook.openingId, 'latest');
+ assert.equal(controller.snapshot().catalogViews.worldbook.opening, true);
+ assert.equal(controller.snapshot().catalogViews.worldbook.editingKey, null);
+ reads.get('latest')!.resolve(asset('latest')); await latest;
+ assert.equal(controller.snapshot().catalogViews.worldbook.editingKey, 'latest');
+ assert.equal(controller.snapshot().catalogViews.worldbook.opening, false);
+ assert.equal(controller.snapshot().catalogViews.worldbook.openingId, null);
+ controller.dispose();
+});
+test('cached opens win over pending reads and stale failures do not replace their feedback', async () => {
+ const pending = Promise.withResolvers<Asset>();
+ const controller = new ResourceController({ rpc: ((_: string, { id }: { id: string }) => id === 'slow' ? pending.promise : Promise.resolve(asset(id))) as typeof rpc });
+ await controller.open('worldbook', 'cached');
+ controller.edit('cached', { name: 'unsaved' });
+ const slow = controller.open('worldbook', 'slow');
+ const failed = assert.rejects(slow, /late failure/);
+ const cached = controller.open('worldbook', 'cached');
+ assert.equal(controller.snapshot().catalogViews.worldbook.openingId, 'cached');
+ await cached;
+ pending.reject(new Error('late failure')); await failed;
+ assert.equal(controller.snapshot().catalogViews.worldbook.editingKey, 'cached');
+ assert.equal(controller.snapshot().catalogViews.worldbook.opening, false);
+ assert.equal(controller.snapshot().catalogViews.worldbook.error, '');
+ assert.equal(controller.snapshot().drafts.get('cached')?.name, 'unsaved');
+ controller.dispose();
+});
+test('failed opening retains the current draft and exposes the error after clearing the spinner', async () => {
+ const pending = Promise.withResolvers<Asset>();
+ const controller = new ResourceController({ rpc: ((_: string, { id }: { id: string }) => id === 'broken' ? pending.promise : Promise.resolve(asset(id))) as typeof rpc });
+ await controller.open('worldbook', 'current');
+ controller.edit('current', { name: 'keep me' });
+ const opening = controller.open('worldbook', 'broken');
+ const failure = assert.rejects(opening, /unavailable/);
+ assert.equal(controller.beginCatalogOperation('worldbook', 'export'), false);
+ pending.reject(new Error('unavailable')); await failure;
+ const view = controller.snapshot().catalogViews.worldbook;
+ assert.equal(view.editingKey, 'current');
+ assert.equal(view.opening, false);
+ assert.equal(view.openingId, null);
+ assert.match(view.error, /unavailable/);
+ assert.equal(controller.snapshot().drafts.get('current')?.name, 'keep me');
+ controller.dispose();
+});
 test('conflicted save keeps draft and does not replay', async () => {
  let writes = 0;
  const controller = new ResourceController({ rpc: (async (op: string) => { if (op === 'getAsset') return asset('a'); writes++; throw new Error('conflict'); }) as typeof rpc });
@@ -69,10 +122,12 @@ test('catalog operations retain their lock and result when subscribers remount',
  const selected = new Map([['a', asset('a')]]);
  controller.setCatalogScreen('persona', { selected, managing: true });
  const unsubscribe = controller.subscribe(() => {});
- assert.equal(controller.beginCatalogOperation('persona'), true);
+ assert.equal(controller.beginCatalogOperation('persona', 'duplicate', 'a'), true);
  unsubscribe();
  const remounted = controller.subscribe(() => {});
  assert.equal(controller.beginCatalogOperation('persona'), false);
+ assert.equal(controller.snapshot().catalogViews.persona.operation, 'duplicate');
+ assert.equal(controller.snapshot().catalogViews.persona.operationAssetId, 'a');
  controller.setCatalogScreen('persona', { query: 'other', selected: new Map(), managing: false });
  assert.equal(controller.snapshot().catalogViews.persona.query, '');
  assert.deepEqual([...controller.snapshot().catalogViews.persona.selected.keys()], ['a']);
@@ -80,6 +135,8 @@ test('catalog operations retain their lock and result when subscribers remount',
  controller.finishCatalogOperation('persona', { selected, result });
  assert.deepEqual(controller.snapshot().catalogViews.persona.result, result);
  assert.equal(controller.snapshot().catalogViews.persona.busy, false);
+ assert.equal(controller.snapshot().catalogViews.persona.operation, null);
+ assert.equal(controller.snapshot().catalogViews.persona.operationAssetId, null);
  controller.setCatalogScreen('persona', { query: 'other' });
  assert.equal(controller.snapshot().catalogViews.persona.selected.size, 0);
  remounted(); controller.dispose();

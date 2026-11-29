@@ -579,7 +579,7 @@ export const characterEditorStyles = `
   border-right: 1.5px solid currentColor;
   border-bottom: 1.5px solid currentColor;
   transform: rotate(-45deg);
-  transition: transform 0.12s ease;
+  transition: transform var(--airp-dur-fast) var(--airp-ease-out);
 }
 .airp-workspace-toggle[aria-expanded="true"] .airp-definition-chevron {
   transform: rotate(45deg);
@@ -826,10 +826,10 @@ export const characterEditorStyles = `
   font-size: 12px;
   color: var(--dsw-alias-label-secondary);
 }
-.airp-workspace-collection-value details {
+.airp-workspace-json-disclosure {
   margin-top: 8px;
 }
-.airp-workspace-collection-value summary {
+.airp-workspace-json-disclosure [data-disclosure-row] {
   cursor: pointer;
   font-size: 12px;
   color: var(--dsw-alias-label-secondary);

@@ -1,5 +1,5 @@
 import { memo, useCallback, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { Button, Input, SegmentedTabs, Tag } from '@deepseek-ai/dsh-client-ui-primitives';
+import { Button, Input, SegmentedTabs, StateDot, Tag } from '@deepseek-ai/dsh-client-ui-primitives';
 import type { JsonObject, JsonValue, VariableDefinition } from '../../shared/core/model.js';
 import type { CharacterVariablePreview } from '../../shared/core/protocol.js';
 import type { SessionEditState } from '../session/session-form-state.js';
@@ -593,6 +593,8 @@ function VariableWorkspace({
             aria-label="刷新来源"
             title="重新读取世界书与兼容脚本初值"
             disabled={previewState.loading}
+            aria-busy={previewState.loading}
+            icon={previewState.loading ? <StateDot state="ongoing" size={14} /> : undefined}
             onClick={previewState.refresh}
           >
             {previewState.loading ? '刷新中…' : '刷新'}

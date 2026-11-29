@@ -61,8 +61,15 @@ export const statusBarStyles = `
     background var(--airp-dur-fast, 120ms) var(--airp-ease-out, ease),
     color var(--airp-dur-fast, 120ms) var(--airp-ease-out, ease);
 }
+.airp-status-sidebar-action:disabled {
+  cursor: default;
+}
+.airp-status-sidebar-action:focus-visible {
+  outline: var(--dsw-focus-ring-width, 2px) solid var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary));
+  outline-offset: 2px;
+}
 @media (hover: hover) {
-  .airp-status-sidebar-action:hover {
+  .airp-status-sidebar-action:hover:not(:disabled) {
     background: var(--dsw-alias-interactive-bg-hover);
     color: var(--dsw-alias-label-primary);
   }

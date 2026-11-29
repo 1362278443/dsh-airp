@@ -38,6 +38,7 @@ test('preset output settings discover active tool names and save a single select
  export const MenuSurface=React.forwardRef(({children,...props},ref)=>React.createElement('div',{ref,...props},children));
  export const MenuItemButton=({children,disabled,onSelect})=>React.createElement('button',{type:'button',role:'menuitem',disabled,onClick:onSelect},children);
  export const useDismissOnOutsidePointer=()=>{};
+ export const MENU_TRANSITION_MS={enter:40,dismiss:80,replace:10,prepare:20};
  export const SegmentedTabs=({items=[],value,onChange})=>React.createElement('div',{role:'tablist'},items.map(i=>React.createElement('button',{key:i.value,type:'button',role:'tab','aria-selected':value===i.value,onClick:()=>onChange(i.value)},i.label)));
  export const StateDot=()=>null;
  export const AnimatedRows=({children,className})=>React.createElement('div',{className},children);

@@ -3,6 +3,7 @@ import {
   Button,
   DisclosureRow,
   SegmentedControl,
+  StateDot,
   Tag,
   IconChevronDownOutlineRegular,
 } from '@deepseek-ai/dsh-client-ui-primitives';
@@ -31,21 +32,22 @@ const roleLabels: Record<string, string> = { system: '系统', user: '用户', a
 function RecordDisclosure({ title, children }: { title: string; children: ReactNode }) {
   const [open, setOpen] = useState(false);
   return (
-    <DisclosureRow
-      className="airp-record-disclosure"
-      rowClassName="airp-record-disclosure-heading"
-      titleClassName="airp-record-disclosure-title"
-      contentClassName="airp-record-disclosure-content"
-      icon={<IconChevronDownOutlineRegular size={14} />}
-      previewChevron={false}
-      title={title}
-      open={open}
-      expandable
-      expandOnRowClick
-      onToggle={() => setOpen(!open)}
-    >
-      {children}
-    </DisclosureRow>
+    <>
+      <DisclosureRow
+        className="airp-record-disclosure"
+        rowClassName="airp-record-disclosure-heading"
+        titleClassName="airp-record-disclosure-title"
+        contentClassName="airp-record-disclosure-content"
+        icon={<IconChevronDownOutlineRegular size={14} />}
+        previewChevron={false}
+        title={title}
+        open={open}
+        expandable
+        expandOnRowClick
+        onToggle={() => setOpen(!open)}
+      />
+      <Collapsible open={open}>{children}</Collapsible>
+    </>
   );
 }
 
@@ -92,6 +94,8 @@ function RecordWarnings({ title, warnings, excluded }: { title: string; warnings
 
 function CopyText({ text }: { text: string }) {
   const [copied, setCopied] = useState(false);
+  const [copying, setCopying] = useState(false);
+  const pending = useRef(false);
   const [error, setError] = useState('');
   const mounted = useRef(true);
   const timer = useRef<number | undefined>();
@@ -103,6 +107,9 @@ function CopyText({ text }: { text: string }) {
     };
   }, []);
   async function copy() {
+    if (pending.current) return;
+    pending.current = true;
+    setCopying(true);
     setError('');
     setCopied(false);
     try {
@@ -114,13 +121,22 @@ function CopyText({ text }: { text: string }) {
       }
     } catch (failure) {
       if (mounted.current) setError(failure instanceof Error ? failure.message : String(failure));
+    } finally {
+      pending.current = false;
+      if (mounted.current) setCopying(false);
     }
   }
   const parsedError = error ? formatUserError(error, '复制未成功，可以选择原文手动复制。') : null;
   return (
     <div className="airp-record-copy">
-      <Button size="sm" onClick={() => void copy()}>
-        {copied ? '已复制' : '复制原文'}
+      <Button
+        size="sm"
+        disabled={copying}
+        aria-busy={copying}
+        icon={copying ? <StateDot state="ongoing" size={14} /> : undefined}
+        onClick={() => void copy()}
+      >
+        {copying ? '正在复制…' : copied ? '已复制' : '复制原文'}
       </Button>
       {parsedError && (
         <NoticeBar
@@ -221,9 +237,10 @@ function MessageList({ messages }: { messages: JsonObject[] }) {
                 keepContentWhenOpen
                 collapsedContent={<span className="airp-record-summary">{row.summary || '空正文'}</span>}
                 onToggle={() => setSelected(selected === row.index ? null : row.index)}
-              >
+              />
+              <Collapsible open={selected === row.index}>
                 <MessageDetail message={row.message} ordinal={row.index + 1} />
-              </DisclosureRow>
+              </Collapsible>
             </li>
           ))}
         </ol>
@@ -515,11 +532,13 @@ function Preview({ state, draft }: { state: PageState; draft: string }) {
   }
   const parsedError = error ? formatUserError(error, '预览未能完成，草稿仍保留，可以重试。') : null;
   return (
-    <section className="airp-record-preview" aria-label="下一次发送预览">
+    <section className="airp-record-preview" aria-label="下一次发送预览" aria-busy={busy}>
       <div className="airp-record-heading">
         <h3>下一次发送预览</h3>
         <Button
           disabled={busy || state.running || state.settingsBusy || state.messageBusy}
+          aria-busy={busy}
+          icon={busy ? <StateDot state="ongoing" size={14} /> : undefined}
           onClick={() => void preview()}
         >
           {busy ? '正在预览…' : snapshot ? '重新预览' : '预览当前草稿'}
@@ -534,6 +553,7 @@ function Preview({ state, draft }: { state: PageState; draft: string }) {
           onDismiss={() => setError('')}
         />
       )}
+      {busy && !snapshot && <LoadingSkeleton variant="list" rows={3} label="正在生成发送预览" />}
       {snapshot && (
         <div className="airp-record-preview-result" aria-busy={busy}>
           <div className="airp-record-preview-status" role="status">
@@ -575,6 +595,7 @@ function RecordsContent({ state, draft, kind }: RecordsProps) {
   const modeId = useId();
   const [attempt, setAttempt] = useState<Attempt | null>(null);
   const [loading, setLoading] = useState(true);
+  const [hasLoaded, setHasLoaded] = useState(false);
   const [attemptError, setAttemptError] = useState('');
   const [refresh, setRefresh] = useState(0);
   const [previewOpen, setPreviewOpen] = useState(false);
@@ -587,6 +608,7 @@ function RecordsContent({ state, draft, kind }: RecordsProps) {
         if (abort.signal.aborted) return;
         if (value && value.sessionId !== sessionId) throw Error('服务返回了不匹配的请求记录');
         setAttempt(value);
+        setHasLoaded(true);
       })
       .catch(failure => {
         if (!abort.signal.aborted) setAttemptError(failure instanceof Error ? failure.message : String(failure));
@@ -622,7 +644,13 @@ function RecordsContent({ state, draft, kind }: RecordsProps) {
             </p>
           )}
           {!previewOpen && (
-            <Button size="sm" disabled={loading} onClick={() => setRefresh(value => value + 1)}>
+            <Button
+              size="sm"
+              disabled={loading}
+              aria-busy={loading}
+              icon={loading ? <StateDot state="ongoing" size={14} /> : undefined}
+              onClick={() => setRefresh(value => value + 1)}
+            >
               刷新记录
             </Button>
           )}
@@ -632,7 +660,8 @@ function RecordsContent({ state, draft, kind }: RecordsProps) {
         <NoticeBar tone="error" message={parsedRecordError.message} detail={parsedRecordError.detail}
           className="airp-record-notice" />
       )}
-      <div className="airp-record-history" hidden={previewOpen} aria-busy={loading}>
+      <Collapsible open={!previewOpen} keepMounted className="airp-record-history">
+        <div aria-busy={loading}>
         {attempt ? (
           kind === 'worldbook' ? <WorldbookRecords key={attempt.id} attempt={attempt} /> : (
             <section key={attempt.id}>
@@ -655,14 +684,15 @@ function RecordsContent({ state, draft, kind }: RecordsProps) {
               </RecordDisclosure>
             </section>
           )
-        ) : loading ? (
+        ) : loading && !hasLoaded ? (
           <LoadingSkeleton variant="list" rows={4} label="正在读取发送记录" />
         ) : !parsedRecordError && <p className="airp-record-empty">暂无发送记录。</p>}
-      </div>
-      {kind === 'sent' && (
-        <div hidden={!previewOpen} className="airp-panel-enter">
-          <Preview state={state} draft={draft} />
         </div>
+      </Collapsible>
+      {kind === 'sent' && (
+        <Collapsible open={previewOpen} keepMounted>
+          <Preview state={state} draft={draft} />
+        </Collapsible>
       )}
     </div>
   );

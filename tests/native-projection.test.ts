@@ -21,6 +21,7 @@ const require = createRequire(import.meta.url);
 test('regeneration removes obsolete native output while preserving inputs, other turns and other sessions', async () => {
   const directory = await mkdtemp(join(tmpdir(), 'airp-native-projection-'));
   const dom = new JSDOM('<!doctype html><main></main>', { url: 'http://localhost/', pretendToBeVisual: true });
+  dom.window.matchMedia = ((media: string) => ({ media, matches: false, addEventListener() {}, removeEventListener() {} })) as typeof dom.window.matchMedia;
   const globals = new Map<string, PropertyDescriptor | undefined>();
   let root: Root | undefined;
   const disposers: (() => void)[] = [];
@@ -42,7 +43,7 @@ test('regeneration removes obsolete native output while preserving inputs, other
         { name: 'native-node-fixture', setup(builder) {
           // DSH owns Markdown and controls; this test exercises the native node seat.
           builder.onResolve({ filter: /^@deepseek-ai\/dsh-client-ui-primitives$/ }, () => ({ path: 'primitives', namespace: 'fixture' }));
-          builder.onLoad({ filter: /.*/, namespace: 'fixture' }, () => ({ contents: 'const outsideFixture = () => { throw Error("Unexpected Markdown or control rendering in native projection fixture"); }; export { outsideFixture as Button, outsideFixture as Modal, outsideFixture as IconBranchOutlineRegular, outsideFixture as IconEditOutlineRegular, outsideFixture as IconChevronLeftOutlineRegular, outsideFixture as IconChevronRightOutlineRegular, outsideFixture as MarkdownText, outsideFixture as UserMessageBubble, outsideFixture as IconPlusOutlineRegular, outsideFixture as IconRefreshOutlineRegular, outsideFixture as Tooltip };', loader: 'js' }));
+          builder.onLoad({ filter: /.*/, namespace: 'fixture' }, () => ({ contents: 'const outsideFixture = () => { throw Error("Unexpected Markdown or control rendering in native projection fixture"); }; export { outsideFixture as Button, outsideFixture as Modal, outsideFixture as IconBranchOutlineRegular, outsideFixture as IconEditOutlineRegular, outsideFixture as IconChevronLeftOutlineRegular, outsideFixture as IconChevronRightOutlineRegular, outsideFixture as MarkdownText, outsideFixture as UserMessageBubble, outsideFixture as IconPlusOutlineRegular, outsideFixture as IconRefreshOutlineRegular, outsideFixture as Tooltip, outsideFixture as StateDot, outsideFixture as DisclosureRow, outsideFixture as IconChevronDownOutlineRegular };', loader: 'js' }));
         } },
       ],
     });
@@ -158,6 +159,7 @@ test('regeneration removes obsolete native output while preserving inputs, other
 test('turn-tail synthesizes closing action row when assistant reply used body tools without native text', async () => {
   const directory = await mkdtemp(join(tmpdir(), 'airp-native-tail-'));
   const dom = new JSDOM('<!doctype html><main></main>', { url: 'http://localhost/', pretendToBeVisual: true });
+  dom.window.matchMedia = ((media: string) => ({ media, matches: false, addEventListener() {}, removeEventListener() {} })) as typeof dom.window.matchMedia;
   const globals = new Map<string, PropertyDescriptor | undefined>();
   let root: Root | undefined;
   const disposers: (() => void)[] = [];
@@ -172,9 +174,24 @@ test('turn-tail synthesizes closing action row when assistant reply used body to
     const bundled = await build({
       stdin: {
         contents: `
+          import { createElement } from 'react';
+          import { MarkdownText } from '@deepseek-ai/dsh-client-ui-primitives';
           export { installNativeProjection } from ${JSON.stringify(resolve('src/client/chat/NativeProjection.tsx'))};
           export { MessageActionIcons } from ${JSON.stringify(resolve('src/client/chat/MessageActions.tsx'))};
           export { TurnTailNodeView } from '@deepseek-ai/dsh-client-ui-chat/src/client/chat/TurnTailNodeView.tsx';
+          function AssistantBody({ node }) {
+            return createElement('article', { 'data-assistant-body': true }, node.data.blocks.map((block, index) =>
+              block.kind === 'text' ? createElement(MarkdownText, { key: index, text: block.text })
+                : createElement('aside', { key: index }, block.text)));
+          }
+          export function AssistantView(props) { return createElement(AssistantBody, props); }
+          function UserBody({ node, renderFactorySlot }) {
+            const text = node.data.content.find(part => part.type === 'text').text;
+            const attachments = node.data.content.filter(part => part.type === 'image');
+            return createElement('article', { 'data-user-body': true },
+              renderFactorySlot('conversation.chat.user.content', { content: { text, attachments } }));
+          }
+          export function UserView(props) { return createElement(UserBody, { ...props, actions: () => null }); }
         `,
         resolveDir: process.cwd(),
         loader: 'ts',
@@ -194,6 +211,9 @@ test('turn-tail synthesizes closing action row when assistant reply used body to
               export const Tooltip = ({ children }) => children;
               export const useClipboardCopy = (text) => { globalThis.__copiedText = text; return { copied: false, onCopy: () => {} }; };
               export const useDismissOnOutsidePointer = () => {};
+              export const StateDot = () => null;
+              export const DisclosureRow = () => null;
+              export const IconChevronDownOutlineRegular = () => null;
               export const IconDatabaseOutlineRegular = () => 'DB';
               export const IconEditOutlineRegular = () => 'Edit';
               export const IconChevronLeftOutlineRegular = () => 'Prev';
@@ -213,7 +233,7 @@ test('turn-tail synthesizes closing action row when assistant reply used body to
       ],
     });
     for (const file of bundled.outputFiles) await writeFile(file.path, file.contents);
-    const { installNativeProjection, MessageActionIcons, TurnTailNodeView } = require(join(directory, 'tail.cjs'));
+    const { installNativeProjection, MessageActionIcons, TurnTailNodeView, AssistantView, UserView } = require(join(directory, 'tail.cjs'));
     const projection = (seq: number, value: object): SessionEventLikeEntry => ({
       type: 'event',
       event: {
@@ -229,8 +249,8 @@ test('turn-tail synthesizes closing action row when assistant reply used body to
       sessionId: 'story',
       messageId: 'canonical-reply',
       role: 'assistant',
-      text: '<html><body>rendered panel</body></html>',
-      reasoning: '',
+      text: 'Before panel\n\n```html\n<html><body>rendered panel</body></html>\n```\n\nAfter panel\n\n```js\nconst sample = 1;\n```',
+      reasoning: 'Native reasoning',
       time: 1000,
       turn: 3,
       step: 1,
@@ -239,11 +259,13 @@ test('turn-tail synthesizes closing action row when assistant reply used body to
       anchorSeq: 40,
       nativeMessageIds: ['native-tool-step-1', 'native-tool-step-2'],
     };
+    const userMarker = { ...marker, messageId: 'canonical-input', role: 'user', nativeMessageIds: ['native-input'] };
+    const projected = [projection(50, marker), projection(51, userMarker)];
     const eventWindow: SessionEventWindow = {
-      entries: [projection(50, marker)],
+      entries: projected,
       hasMore: false,
       revision: 1,
-      change: { kind: 'replace', entries: [projection(50, marker)] },
+      change: { kind: 'replace', entries: projected },
     };
     const source: SessionEventSource = { getSnapshot: () => eventWindow, subscribe: () => () => {} };
     const lifecycle = { running: false, awaitingFirstTurn: false, pendingSubmissions: [] };
@@ -254,7 +276,7 @@ test('turn-tail synthesizes closing action row when assistant reply used body to
       options: { key, priority: 0 },
       locale: key === 'tool-call' ? 'conversation' : 'chat',
       ...(['assistant-step', 'turn-tail', 'tool-call', 'steering'].includes(key) ? { inject: () => ({}) } : {}),
-      component: key === 'turn-tail' ? TurnTailNodeView : Original,
+      component: key === 'turn-tail' ? TurnTailNodeView : key === 'assistant-step' ? AssistantView : key === 'user' ? UserView : Original,
     } satisfies StoredEntry));
     const ctx = {
       uiConversation: { events: { register: () => {} } },
@@ -335,6 +357,40 @@ test('turn-tail synthesizes closing action row when assistant reply used body to
     const tailRoot = dom.window.document.querySelector('.airp-native-message-tail[data-airp-last-assistant="true"]');
     assert.ok(tailRoot, 'last assistant turn-tail must keep its actions visible');
     assert.equal(copiedText, 'raw canonical text', 'copy action must copy canonical message text rather than rendered HTML');
+
+    const assistant = entries.find(entry => entry.options.key === 'assistant-step')!;
+    const user = entries.find(entry => entry.options.key === 'user')!;
+    await act(async () => {
+      controller.update({ current: null });
+      root!.render(createElement('div', {},
+        createElement(assistant.component as never, {
+          ...turnTailProps,
+          node: { ...turnTailProps.node, id: marker.messageId, kind: 'assistant-step',
+            data: { turn: marker.turn, step: marker.step, status: 'settled', blocks: [
+              { kind: 'reasoning', text: marker.reasoning }, { kind: 'text', text: marker.text },
+            ] } },
+        } as never),
+        createElement(user.component as never, {
+          ...turnTailProps,
+          node: { ...turnTailProps.node, id: 'native-input', kind: 'user', data: { content: [
+            { type: 'text', text: userMarker.text }, { type: 'image' },
+          ] } },
+          renderFactorySlot: (_name: string, { content }: { content: { text: string; attachments: unknown[] } }) =>
+            createElement('div', { 'data-native-user-factory': true }, content.text,
+              content.attachments.length > 0 && createElement('span', { 'data-pending-attachment': true }, 'Attachment')),
+        } as never),
+      ));
+    });
+    const pendingParts = (body: string) => Array.from(
+      dom.window.document.querySelectorAll(`${body} [data-md], ${body} [role="status"]`),
+      element => element.getAttribute('aria-label') ?? element.textContent?.trim(),
+    );
+    const expectedParts = ['Before panel', '正在读取页面消息', 'After panel\n\n```js\nconst sample = 1;\n```'];
+    assert.deepEqual(pendingParts('[data-assistant-body]'), expectedParts, 'only the assistant HTML block waits in place');
+    assert.deepEqual(pendingParts('[data-user-body]'), expectedParts, 'only the user HTML block waits in place');
+    assert.equal(dom.window.document.querySelector('[data-assistant-body] aside')?.textContent, marker.reasoning);
+    assert.ok(dom.window.document.querySelector('[data-pending-attachment]'), 'the native attachment factory is still used');
+    assert.equal(dom.window.document.querySelectorAll('iframe').length, 0, 'without history, the HTML is not executed');
   } finally {
     if (root) await act(async () => root!.unmount());
     for (const dispose of disposers) dispose();
@@ -350,6 +406,7 @@ test('turn-tail synthesizes closing action row when assistant reply used body to
 test('user message rollback button deletes the turn and restores original text into the composer draft', async () => {
   const directory = await mkdtemp(join(tmpdir(), 'airp-user-rollback-ui-'));
   const dom = new JSDOM('<!doctype html><main></main>', { url: 'http://localhost/', pretendToBeVisual: true });
+  dom.window.matchMedia = ((media: string) => ({ media, matches: false, addEventListener() {}, removeEventListener() {} })) as typeof dom.window.matchMedia;
   const globals = new Map<string, PropertyDescriptor | undefined>();
   let root: Root | undefined;
   const disposers: (() => void)[] = [];
@@ -384,6 +441,9 @@ test('user message rollback button deletes the turn and restores original text i
                 export const IconChevronRightOutlineRegular = () => '>';
                 export const IconPlusOutlineRegular = () => '+';
                 export const IconRefreshOutlineRegular = () => 'R';
+                export const StateDot = () => null;
+                export const DisclosureRow = () => null;
+                export const IconChevronDownOutlineRegular = () => null;
                 export const MarkdownText = ({ text }) => React.createElement('div', null, text);
                 export const UserMessageBubble = ({ children, ...p }) => React.createElement('div', p, children);
               `,

@@ -19,7 +19,7 @@ export function SessionPanel({ kind, state, controller, draft, onEditState }: {
   onEditState: (state: SessionEditState) => void;
 }) {
   return (
-    <div data-airp className="airp-session-panel airp-panel-enter">
+    <div data-airp className="airp-session-panel">
       {kind === 'variables' ? (
         <SessionVariables state={state} controller={controller} onEditState={onEditState} />
       ) : (

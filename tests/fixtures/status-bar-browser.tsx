@@ -33,7 +33,19 @@ function update(patch: Partial<RuntimeSnapshot>, characterId = state.current.ses
   state = stateFor({ ...runtime, ...patch, revision: runtime.revision + 1 }, characterId);
   listeners.forEach(listener => listener());
 }
-window.fetch = async () => Response.json({ ok: true, value: { snapshot: state.current.runtime } });
+let historyGate: Promise<void> | null = null;
+let releaseHistory: (() => void) | null = null;
+let failHistory = false;
+Object.assign(window, {
+  delayStatusHistory: () => { const { promise, resolve } = Promise.withResolvers<void>(); historyGate = promise; releaseHistory = resolve; },
+  releaseStatusHistory: () => { releaseHistory?.(); historyGate = null; releaseHistory = null; },
+  failNextStatusHistory: () => { failHistory = true; },
+});
+window.fetch = async () => {
+  if (historyGate) await historyGate;
+  if (failHistory) { failHistory = false; throw new Error('Status history unavailable'); }
+  return Response.json({ ok: true, value: { snapshot: state.current.runtime } });
+};
 const controller = { subscribe, snapshot: readState, owns: (sessionId: string) => sessionId === state.current.session.id } as unknown as Controller;
 function App() {
   const { current: { runtime: snapshot, session } } = useSyncExternalStore(subscribe, readState);

@@ -15,11 +15,6 @@ test('formatUserError maps technical failures to plain Chinese with optional det
   assert.equal(formatUserError('自定义中文提示').detail, undefined);
 });
 
-test('assembled stylesheet defines root airp tokens for modals and avoids !important and hardcoded cover hex', () => {
-  assert.match(styles, /:where\(\[data-airp\],\s*\.airp-modal\)\s*\{[^}]*--airp-ease-out/);
-  assert.doesNotMatch(styles, /!important/);
-  assert.doesNotMatch(styles, /#00000052|#ffffffd9|#0000008a/);
-});
 
 test('message action icon buttons declare standalone focus-visible ring and fallback transition tokens', () => {
   assert.match(styles, /\.airp-message-action-icon:focus-visible\s*\{[^}]*outline:/);

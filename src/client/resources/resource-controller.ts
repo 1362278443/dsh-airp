@@ -25,6 +25,8 @@ export interface CatalogResult {
 }
 export interface CatalogScreen {
   editingKey: string | null;
+  opening: boolean;
+  openingId: string | null;
   query: string;
   page: number;
   pageSize: 10 | 25 | 50;
@@ -32,6 +34,8 @@ export interface CatalogScreen {
   managing: boolean;
   selected: ReadonlyMap<string, AssetSummary>;
   busy: boolean;
+  operation: 'import' | 'duplicate' | 'export' | 'delete' | 'rename' | null;
+  operationAssetId: string | null;
   result: CatalogResult | null;
   error: string;
 }
@@ -61,6 +65,8 @@ export interface ResourceState {
 }
 const catalog = (): CatalogScreen => ({
   editingKey: null,
+  opening: false,
+  openingId: null,
   query: '',
   page: 0,
   pageSize: 25,
@@ -68,6 +74,8 @@ const catalog = (): CatalogScreen => ({
   managing: false,
   selected: new Map(),
   busy: false,
+  operation: null,
+  operationAssetId: null,
   result: null,
   error: '',
 });
@@ -151,9 +159,13 @@ export class ResourceController {
       },
     });
   }
-  beginCatalogOperation(kind: ManagedKind): boolean {
-    if (this.state.catalogViews[kind].busy) return false;
-    this.setCatalogScreen(kind, { busy: true, result: null, error: '' });
+  beginCatalogOperation(
+    kind: ManagedKind,
+    operation: CatalogScreen['operation'] = null,
+    operationAssetId: string | null = null,
+  ): boolean {
+    if (this.state.catalogViews[kind].busy || this.state.catalogViews[kind].opening) return false;
+    this.setCatalogScreen(kind, { busy: true, operation, operationAssetId, result: null, error: '' });
     return true;
   }
   finishCatalogOperation(
@@ -161,7 +173,10 @@ export class ResourceController {
     patch: Pick<Partial<CatalogScreen>, 'selected' | 'result' | 'error'> = {},
   ): void {
     this.publish({
-      catalogViews: { ...this.state.catalogViews, [kind]: { ...this.state.catalogViews[kind], ...patch, busy: false } },
+      catalogViews: {
+        ...this.state.catalogViews,
+        [kind]: { ...this.state.catalogViews[kind], ...patch, busy: false, operation: null, operationAssetId: null },
+      },
     });
   }
   setScreen(key: string, patch: Partial<ResourceScreen>) {
@@ -184,9 +199,17 @@ export class ResourceController {
   }
   async open(kind: ManagedKind, id?: string): Promise<string> {
     const epoch = ++this.epochs[kind];
-    const draft = await this.loadDraft(kind, id);
-    if (epoch === this.epochs[kind]) this.setCatalogScreen(kind, { editingKey: draft.key });
-    return draft.key;
+    this.setCatalogScreen(kind, { opening: true, openingId: id ?? null, error: '' });
+    try {
+      const draft = await this.loadDraft(kind, id);
+      if (epoch === this.epochs[kind])
+        this.setCatalogScreen(kind, { editingKey: draft.key, opening: false, openingId: null });
+      return draft.key;
+    } catch (error) {
+      if (epoch === this.epochs[kind])
+        this.setCatalogScreen(kind, { opening: false, openingId: null, error: String(error) });
+      throw error;
+    }
   }
   async loadDraft(kind: ManagedKind, id?: string): Promise<ResourceDraft> {
     const key =

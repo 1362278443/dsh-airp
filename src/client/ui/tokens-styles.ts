@@ -5,10 +5,8 @@ export const tokensStyles = `
   --airp-line: var(--dsw-alias-border-l3);
   --airp-hairline: var(--dsh-hairline-width, 0.5px);
   --airp-ease-out: cubic-bezier(0.22, 1, 0.36, 1);
-  --airp-ease-std: var(--ds-ease-in-out, ease);
   --airp-dur-fast: 120ms;
   --airp-dur-base: 180ms;
-  --airp-dur-glide: 200ms;
   --airp-modal-sm: 440px;
   --airp-modal-md: 640px;
   --airp-modal-lg: 880px;
@@ -51,28 +49,6 @@ export const tokensStyles = `
   white-space: nowrap;
   border: 0;
 }
-.airp-panel-enter {
-  animation: airp-panel-enter 140ms var(--airp-ease-out);
-}
-@keyframes airp-panel-enter {
-  from {
-    opacity: 0;
-  }
-  to {
-    opacity: 1;
-  }
-}
-@keyframes airp-skeleton-sweep {
-  0% {
-    opacity: 0.45;
-  }
-  50% {
-    opacity: 0.9;
-  }
-  100% {
-    opacity: 0.45;
-  }
-}
 /* Collapsible smooth height/opacity container */
 .airp-collapsible {
   display: grid;
@@ -89,6 +65,12 @@ export const tokensStyles = `
 .airp-collapsible-inner {
   overflow: hidden;
   min-height: 0;
+}
+
+.airp-catalog-open:active:not(:disabled),
+.airp-choice-option:active:not(:disabled),
+.airp-editor-navitem:active {
+  background: var(--dsw-alias-interactive-bg-active, var(--dsw-alias-interactive-bg-hover));
 }
 
 /* HelpTip on-demand help trigger & disclosure */
@@ -347,7 +329,7 @@ export const tokensStyles = `
   color: var(--dsw-alias-label-primary-foreground, var(--dsw-alias-bg-layer-1));
 }
 
-/* LoadingSkeleton shimmer placeholders */
+/* LoadingSkeleton placeholders */
 .airp-skeleton {
   display: flex;
   flex-direction: column;
@@ -372,7 +354,6 @@ export const tokensStyles = `
 .airp-skeleton-block {
   border-radius: var(--dsw-radius-xs);
   background: var(--dsw-alias-bg-skeleton, var(--dsw-alias-bg-module-platform));
-  animation: airp-skeleton-sweep 2s cubic-bezier(0.36, 0, 0.64, 1) infinite;
 }
 .airp-skeleton-media {
   width: 100%;
@@ -493,16 +474,18 @@ html.airp-dragging-active * {
   box-shadow: var(--dsw-elevation-prominent);
   opacity: 0.96;
   will-change: transform;
+  transition: none;
 }
 .airp-drop-line {
   position: fixed;
+  top: 0;
+  left: 0;
   z-index: 10000;
   height: 2px;
   border-radius: 999px;
   background: var(--dsw-alias-state-business-primary);
   pointer-events: none;
-  transform: translateY(-1px);
-  transition: top 70ms var(--airp-ease-out);
+  transform: translate3d(0, 0, 0);
 }
 .airp-drop-line::before {
   content: "";

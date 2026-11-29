@@ -27,12 +27,14 @@ export function ResourceLibrary({
     [error, setError] = useState('');
   const sessionState = useSyncExternalStore(sessionController.subscribe, sessionController.snapshot),
     [settingsOpen, setSettingsOpen] = useState(false);
+  const [settingsLoading, setSettingsLoading] = useState(false);
   const key = state.catalogViews[kind].editingKey,
     draft = key ? state.drafts.get(key) : undefined,
     screen = key ? state.screens.get(key) : undefined;
   const { guard, dialog: confirmDialog } = useDirtyGuard(Boolean(draft?.dirty), Boolean(draft?.saving));
   const [copying, setCopying] = useState<{ sourceKey: string; indices: number[] } | null>(null);
   const scroll = useRef<HTMLDivElement>(null);
+  const settingsRequest = useRef(false);
   useLayoutEffect(() => {
     if (scroll.current) scroll.current.scrollTop = screen?.scrollTop ?? 0;
   }, [key]);
@@ -56,7 +58,7 @@ export function ResourceLibrary({
   }, [kind, key, controller]);
   const open = (id?: string) => {
     setError('');
-    void controller.open(kind, id).catch(reason => setError(formatUserError(reason, '读取内容失败，请重试。').message));
+    void controller.open(kind, id).catch(() => {});
   };
   const back = () => {
     if (!draft) return;
@@ -137,8 +139,8 @@ export function ResourceLibrary({
           }
         />
       )}
-      {(error || draft?.error) && (() => {
-        const formatted = formatUserError(error || draft?.error);
+      {(error || draft?.error || (draft && state.catalogViews[kind].error)) && (() => {
+        const formatted = formatUserError(error || draft?.error || state.catalogViews[kind].error);
         return <NoticeBar tone="error" message={formatted.message} detail={formatted.detail} />;
       })()}
       {settingsOpen && sessionState.bootstrap && (
@@ -153,7 +155,7 @@ export function ResourceLibrary({
       {draft && screen ? (
         <div
           key={draft.key}
-          className="airp-resource-scroll airp-resource-editor-scroll airp-panel-enter"
+          className="airp-resource-scroll airp-resource-editor-scroll"
           ref={scroll}
           onScroll={event => controller.setScreen(draft.key, { scrollTop: event.currentTarget.scrollTop })}
         >
@@ -197,8 +199,29 @@ export function ResourceLibrary({
           onOpen={open}
           actions={
             kind === 'worldbook' ? (
-              <Button variant="outline" onClick={() => void sessionController.load().then(() => setSettingsOpen(true))}>
-                世界书设置
+              <Button
+                variant="outline"
+                disabled={settingsLoading || state.catalogViews[kind].busy || state.catalogViews[kind].opening}
+                icon={settingsLoading ? <StateDot state="ongoing" size={14} /> : undefined}
+                onClick={() => {
+                  if (settingsRequest.current) return;
+                  settingsRequest.current = true;
+                  setSettingsLoading(true);
+                  setError('');
+                  void sessionController.load()
+                    .then(() => {
+                      const failure = sessionController.snapshot().error;
+                      if (failure) setError(formatUserError(failure, '读取设置失败，请重试。').message);
+                      else setSettingsOpen(true);
+                    })
+                    .catch(reason => setError(formatUserError(reason, '读取设置失败，请重试。').message))
+                    .finally(() => {
+                      settingsRequest.current = false;
+                      setSettingsLoading(false);
+                    });
+                }}
+              >
+                {settingsLoading ? '读取设置中…' : '世界书设置'}
               </Button>
             ) : undefined
           }

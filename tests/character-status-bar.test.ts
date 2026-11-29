@@ -79,6 +79,21 @@ test('character status is only exposed as a keep-mounted native right-sidebar ta
       plugins: [
         { name: 'ext-react', setup(b) { b.onResolve({ filter: /^react(?:-dom)?(?:\/.*)?$/ }, a => ({ path: req.resolve(a.path), external: true })); } },
         {
+          name: 'primitives-stub',
+          setup(b) {
+            b.onResolve({ filter: /^@deepseek-ai\/dsh-client-ui-primitives$/ }, () => ({ path: 'primitives', namespace: 'stub' }));
+            b.onLoad({ filter: /^primitives$/, namespace: 'stub' }, () => ({
+              contents: `
+                import React from 'react';
+                export const StateDot = ({ state }) => React.createElement('span', { 'data-state': state });
+                export const IconRefreshOutlineRegular = () => React.createElement('span');
+              `,
+              loader: 'js',
+              resolveDir: process.cwd(),
+            }));
+          },
+        },
+        {
           name: 'frame-stub',
           setup(b) {
             b.onResolve({ filter: /MessageFrame\.js$/ }, () => ({ path: 'frame', namespace: 'stub' }));

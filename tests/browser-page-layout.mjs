@@ -32,11 +32,16 @@ const compatibilityWarning='此预设的部分参数未被模型支持。';
 const previewWarning='预览解析了未知宏。';
 const previewDisclaimer='未发送；实际发送会重新获取时间和随机源';
 const attempt={id:'send-attempt',sessionId:'chat',status:'completed',createdAt:1,native:{forwarded:true},action:'normal',effectiveCallConfig:{model:'test'},tokenCounts:{prompt:50},preparedMessages:[{role:'user',content:'发送的正文'}],warnings:[sendWarning,compatibilityWarning,sendWarning,` ${sendWarning} `,compatibilityWarning],error:null,resources:{worldbooks:[],settings},activatedWorldInfo:[]};
+attempt.resources.worldbooks.push(structuredClone(items.find(asset=>asset.id==='worldbook-0')));
+attempt.activatedWorldInfo.push({world:'worldbook-0',uid:0,source:'global',activated:true,content:'激活的正文'});
 let attemptFailure=false;
+let attemptWait=null, previewWait=null;
 const tokens=`:root{color-scheme:light;--dsw-alias-label-primary:#202020;--dsw-alias-label-secondary:#666;--dsw-alias-label-tertiary:#999;--dsw-alias-bg-layer-1:#fff;--dsw-alias-bg-layer-2:#fafafa;--dsw-alias-bg-layer-3:#fff;--dsw-alias-bg-module-platform:#f1f1f1;--dsw-alias-border-l2:#ececec;--dsw-alias-border-l3:#dedede;--dsw-alias-border-l4:#ccc;--dsw-alias-settings-card-stroke:#e5e5e5;--dsw-alias-settings-card-fill:#fff;--dsw-alias-state-business-primary:#4d6bfe;--dsw-alias-state-error-primary:#c33;--dsw-alias-button-primary-fill:#4d6bfe;--dsw-alias-button-primary-text:#fff;--dsw-alias-button-primary-hover-fill:#3d5bef;--dsw-alias-button-ghost-active-fill:#eaf0ff;--dsw-alias-button-ghost-active-border:#4d6bfe;--dsw-alias-button-ghost-text:#202020;--dsw-alias-interactive-bg-hover:#f1f1f1;--dsw-specific-sidebar-nav-item-active:#eaeaea;--dsw-specific-sidebar-nav-item-hover:#f1f1f1;--dsw-alias-bg-mask-1:#0004;--dsw-radius-xs:4px;--dsw-radius-sm:6px;--dsw-radius-md:8px;--dsw-radius-lg:12px;--dsw-radius-xl:16px;--dsw-radius-panel:16px;--dsw-focus-ring-width:2px;--dsw-focus-ring-color:#4d6bfe;--dsw-elevation-soft:0 2px 8px #0001;--dsw-elevation-prominent:0 16px 60px #0003;--dsw-mask-blur:blur(4px)}:root[data-theme=dark]{color-scheme:dark;--dsw-alias-label-primary:#eee;--dsw-alias-label-secondary:#aaa;--dsw-alias-label-tertiary:#777;--dsw-alias-bg-layer-1:#242424;--dsw-alias-bg-layer-2:#1b1b1b;--dsw-alias-bg-layer-3:#282828;--dsw-alias-bg-module-platform:#303030;--dsw-alias-border-l2:#333;--dsw-alias-border-l3:#444;--dsw-alias-border-l4:#555;--dsw-alias-settings-card-stroke:#363636;--dsw-alias-settings-card-fill:#242424;--dsw-alias-button-ghost-text:#eee;--dsw-alias-interactive-bg-hover:#333;--dsw-specific-sidebar-nav-item-active:#383838;--dsw-specific-sidebar-nav-item-hover:#303030}*{box-sizing:border-box}body{margin:0;font:14px/22px system-ui,sans-serif;background:var(--dsw-alias-bg-layer-2);color:var(--dsw-alias-label-primary)}#root{display:flex;height:100dvh;min-height:0;overflow:hidden}button,input,select,textarea{font:inherit}button{color:inherit}`;
 const server=createServer(async(req,res)=>{try{if(req.url==='/app.js'){res.setHeader('Content-Type','text/javascript');res.end(app);return}if(req.url==='/app.css'){res.setHeader('Content-Type','text/css');res.end(css);return}if(req.url==='/api/airp/rpc'){
  let body='';for await(const part of req)body+=part;
  const args=JSON.parse(body);calls.push(args);let value;
+ if(args.op==='getAttempt'&&attemptWait)await attemptWait;
+ if(args.op==='preview'&&previewWait)await previewWait;
  if(args.op==='bootstrap')value={assets:items,sessions:[],settings};
  else if(args.op==='nativeOpen')value={sessionId:args.sessionId};
  else if(args.op==='listAssets')value=items.filter(x=>x.kind===args.kind);
@@ -73,6 +78,169 @@ async function assertGlassShowsThrough(page, dialog, selectors) {
  }finally{await glassTheme.evaluate(node=>node.remove());}
 }
 try{
+ {
+  const motion=await browser.newPage({viewport:{width:1280,height:900}}), gates=new Map(), held=new Set(), readCounts=new Map(), motionErrors=[];
+  motion.on('pageerror',error=>motionErrors.push(error.message));
+  const hold=(op,id='')=>{
+   const request=Promise.withResolvers();gates.set(op+':'+id,request);return request.promise;
+  };
+  const release=async(route,options)=>{await route.fulfill(options);held.delete(route);};
+  const coverLoads=new Map([['character-0',Promise.withResolvers()],['character-1',Promise.withResolvers()]]);
+  const imageResponse={contentType:'image/gif',body:Buffer.from('R0lGODlhAQABAIAAAP///wAAACH5BAEAAAAALAAAAAABAAEAAAICRAEAOw==','base64')};
+  const assetResponse=id=>({contentType:'application/json',body:JSON.stringify({ok:true,value:items.find(asset=>asset.id===id)})});
+  const failure=message=>({status:503,contentType:'application/json',body:JSON.stringify({ok:false,error:{code:'storage-error',message}})});
+  await motion.route('**/api/airp/asset?*',async route=>{
+   const id=new URL(route.request().url()).searchParams.get('id'), gate=coverLoads.get(id);
+   if(gate){coverLoads.delete(id);held.add(route);gate.resolve(route);return;}
+   await route.fulfill(imageResponse);
+  });
+  await motion.route('**/api/airp/rpc',async route=>{
+   const input=route.request().postDataJSON(), key=input.op+':'+(input.id??'');
+   readCounts.set(key,(readCounts.get(key)??0)+1);
+   const gate=gates.get(key);
+   if(!gate){
+    if(input.op==='bootstrap')await route.fulfill({contentType:'application/json',body:JSON.stringify({ok:true,value:{assets:items.map(asset=>asset.kind==='character'&&['character-0','character-1'].includes(asset.id)?{...asset,hasImage:true}:asset),sessions:[],settings}})});
+    else await route.continue();
+    return;
+   }
+   gates.delete(key);held.add(route);gate.resolve(route);
+  });
+  const firstCoverRead=coverLoads.get('character-0').promise, failedCoverRead=coverLoads.get('character-1').promise;
+  try{
+   await motion.goto('http://127.0.0.1:'+server.address().port);await motion.waitForFunction(()=>window.renderRoute);
+   const firstCover=motion.getByRole('button',{name:'与林间旅人开始聊天',exact:true}).locator('.airp-character-cover');
+   const firstCoverRoute=await firstCoverRead, failedCoverRoute=await failedCoverRead;
+   assert.equal(await firstCover.locator('img').evaluate(image=>getComputedStyle(image).opacity),'0','an undecoded cover cannot flash over its fallback');
+   assert.equal(await firstCover.locator('.airp-character-monogram').evaluate(fallback=>getComputedStyle(fallback).visibility),'visible','the original cover background remains while loading');
+   await release(firstCoverRoute,imageResponse);
+   await failedCoverRoute.abort('failed');held.delete(failedCoverRoute);
+   await motion.waitForFunction(()=>{
+    const image=document.querySelector('[data-row-key="character-0"] .airp-character-cover img');
+    return image?.complete&&image.naturalWidth>0&&getComputedStyle(image).opacity==='1';
+   });
+   assert.equal(await firstCover.locator('.airp-character-monogram').evaluate(fallback=>getComputedStyle(fallback).visibility),'hidden','a decoded cover replaces its fallback');
+   const failedCover=motion.getByRole('button',{name:'与晨星开始聊天',exact:true}).locator('.airp-character-cover');
+   await failedCover.locator('img').waitFor({state:'detached'});
+   assert.equal(await failedCover.locator('.airp-character-monogram').isVisible(),true,'a failed image restores the real fallback instead of an empty cover');
+   await motion.evaluate(()=>window.renderRoute('worldbooks'));
+   const firstRead=hold('getAsset','worldbook-0'), latestRead=hold('getAsset','worldbook-1');
+   const firstBook=motion.getByRole('button',{name:'世界观与地理',exact:true}), latestBook=motion.getByRole('button',{name:'角色关系',exact:true});
+   await firstBook.click();const firstRoute=await firstRead;
+   assert.equal(await firstBook.isDisabled(),true,'the clicked book locks while its real asset read is pending');
+   assert.equal(await firstBook.locator('..').getAttribute('aria-busy'),'true','book opening is visible before a response');
+   assert.equal(await latestBook.isEnabled(),true,'another book remains available to supersede an opening');
+   await latestBook.click();const latestRoute=await latestRead;
+   assert.equal(await latestBook.locator('..').getAttribute('aria-busy'),'true');
+   assert.equal(await firstBook.locator('..').getAttribute('aria-busy'),'false','the spinner follows the latest selection');
+   await release(latestRoute,assetResponse('worldbook-1'));
+   const bookName=motion.getByRole('textbox',{name:'资源名称',exact:true});await bookName.waitFor();
+   assert.equal(await bookName.inputValue(),'角色关系');
+   const staleFailure=motion.waitForEvent('requestfailed',{predicate:request=>request.postDataJSON()?.id==='worldbook-0'});
+   await firstRoute.abort('failed');held.delete(firstRoute);await staleFailure;
+   assert.equal(await bookName.inputValue(),'角色关系','a late failed opening cannot replace the latest editor');
+   assert.equal(await motion.getByRole('alert').count(),0,'a stale failure does not overwrite the current screen with an error');
+
+   await motion.evaluate(()=>window.renderRoute('presets'));
+   const presetRead=hold('getAsset','preset-0'), presetButton=motion.getByRole('button',{name:'角色叙事',exact:true});
+   await presetButton.click();const presetRoute=await presetRead;
+   assert.equal(await presetButton.locator('..').getAttribute('aria-busy'),'true','preset reads share immediate opening feedback');
+   await presetRoute.abort('failed');held.delete(presetRoute);
+   await motion.getByRole('alert').waitFor();
+   assert.equal(await motion.getByRole('heading',{level:1,name:'预设',exact:true}).count(),1,'a failed preset read leaves its catalog intact');
+   assert.equal(await presetButton.isEnabled(),true,'failed opening can be retried');
+
+   await motion.evaluate(()=>window.renderRoute('characters'));
+   const characterRead=hold('getAsset','character-0');
+   const currentCard=motion.getByRole('button',{name:'与林间旅人开始聊天',exact:true});
+   const cardTop=await currentCard.evaluate(card=>card.getBoundingClientRect().top);
+   await motion.getByRole('button',{name:'林间旅人：编辑、导出或删除',exact:true}).click();
+   await motion.getByRole('menuitem',{name:'编辑角色',exact:true}).evaluate(item=>{item.click();item.click();});
+   const characterRoute=await characterRead;
+   const editorTitle='编辑「林间旅人」';
+   const characterDialog=motion.getByRole('dialog',{name:editorTitle,exact:true});
+   const editorLoading=characterDialog.getByRole('status',{name:'正在读取角色内容'});
+   await editorLoading.waitFor({timeout:3000});
+   const editorElement=await characterDialog.elementHandle();
+   assert.equal(await characterDialog.getByRole('textbox',{name:'角色名'}).count(),0,'loading does not expose a blank draft');
+   assert.equal(await characterDialog.getByRole('button',{name:'保存',exact:true}).count(),0);
+   assert.equal(await currentCard.evaluate(card=>card.getBoundingClientRect().top),cardTop,'editor preparation does not move the character list');
+   assert.equal(await currentCard.getAttribute('aria-busy'),'false','loading belongs to the dialog, not the character card');
+   assert.equal(readCounts.get('getAsset:character-0'),1,'repeated selection cannot send a duplicate character read');
+   await release(characterRoute,failure('角色读取暂不可用。'));
+   await characterDialog.getByRole('alert').getByText('角色读取暂不可用。',{exact:true}).waitFor();
+   const retryRead=hold('getAsset','character-0');
+   await characterDialog.getByRole('button',{name:'重试',exact:true}).click();
+   const retryRoute=await retryRead;
+   await editorLoading.waitFor();
+   await release(retryRoute,assetResponse('character-0'));
+   const characterName=characterDialog.getByRole('textbox',{name:'角色名',exact:true});
+   await characterName.waitFor();
+   assert.equal(await editorElement.evaluate(dialog=>dialog.querySelector('input[aria-label="角色名"]')?.value),'林间旅人','retry loads the full card into the same dialog');
+   const closeEditor=async()=>{
+    await characterDialog.getByRole('button',{name:'关闭',exact:true}).click();
+    await motion.locator(`.airp-modal[aria-label="${editorTitle}"]`).waitFor({state:'detached'});
+   };
+   await closeEditor();
+
+   const cancelledRead=hold('getAsset','character-0');
+   await motion.getByRole('button',{name:'林间旅人：编辑、导出或删除',exact:true}).click();
+   await motion.getByRole('menuitem',{name:'编辑角色',exact:true}).click();
+   const cancelledRoute=await cancelledRead;
+   await editorLoading.waitFor();
+   const cancelledRequest=motion.waitForEvent('requestfailed',{predicate:request=>request===cancelledRoute.request(),timeout:3000});
+   await closeEditor();
+   await cancelledRequest;
+   await cancelledRoute.abort().catch(()=>{});held.delete(cancelledRoute);
+   assert.equal(await motion.getByRole('alert').count(),0,'closing while loading does not report an error outside the editor');
+
+   const deleteRead=hold('getAsset','character-0');
+   await motion.getByRole('button',{name:'林间旅人：编辑、导出或删除',exact:true}).click();
+   await motion.getByRole('menuitem',{name:'删除',exact:true}).click();const deleteRoute=await deleteRead;
+   assert.equal(await motion.getByRole('button',{name:'林间旅人：正在读取待删除角色…',exact:true}).isDisabled(),true);
+   assert.equal(await currentCard.getAttribute('aria-busy'),'true','delete preparation is not silent');
+   await release(deleteRoute,assetResponse('character-0'));
+   const deleteTitle='删除「林间旅人」？', deleteDialog=motion.getByRole('dialog',{name:deleteTitle,exact:true});await deleteDialog.waitFor();
+   const layerClosed=await deleteDialog.evaluate(async dialog=>{
+    const layer=dialog.parentElement;
+    dialog.querySelector('button[aria-label="关闭"]').click();
+    await Promise.resolve();
+    return !dialog.isConnected&&!layer.isConnected;
+   });
+   assert.equal(layerClosed,true,'closing removes the confirmation and its overlay immediately');
+
+   const startRead=hold('createSession');await currentCard.click();const startRoute=await startRead;
+   assert.equal(await currentCard.getAttribute('aria-busy'),'true');
+   assert.equal(await currentCard.evaluate(card=>getComputedStyle(card).opacity),'1','the current character stays highlighted while starting chat');
+   assert.equal(await motion.locator('.airp-character-card').filter({hasNotText:'林间旅人'}).evaluateAll(cards=>cards.every(card=>card.disabled&&Number(getComputedStyle(card).opacity)<1)),true,'only sibling characters become dimmed');
+   await release(startRoute,failure('聊天暂时无法创建。'));
+   await motion.getByRole('button',{name:'查看原因',exact:true}).click();
+   const failedStartDialog=motion.getByRole('dialog',{name:'提示详情',exact:true});
+   await failedStartDialog.getByText('聊天暂时无法创建。',{exact:true}).waitFor();
+   await failedStartDialog.getByRole('button',{name:'关闭',exact:true}).first().click();
+   await motion.locator('.airp-modal[aria-label="提示详情"]').waitFor({state:'detached'});
+   assert.equal(await currentCard.isEnabled(),true,'chat failure restores the original character card');
+
+   await motion.getByRole('button',{name:'批量管理',exact:true}).click();
+   await motion.getByRole('button',{name:'选择 林间旅人',exact:true}).click();
+   const exportRead=Promise.withResolvers();
+   await motion.route('**/api/airp/export-many',route=>{held.add(route);exportRead.resolve(route);});
+   await motion.getByRole('button',{name:'导出 JSON',exact:true}).click();const exportRoute=await exportRead.promise;
+   assert.deepEqual(exportRoute.request().postDataJSON(),{kind:'character',format:'json',ids:['character-0']});
+   assert.equal(await motion.getByRole('button',{name:'导出中…',exact:true}).isDisabled(),true,'batch export stays busy for the real download promise');
+   await release(exportRoute,failure('导出暂不可用。'));
+   await motion.getByRole('button',{name:'查看原因',exact:true}).click();
+   const failedExportDialog=motion.getByRole('dialog',{name:'提示详情',exact:true});
+   await failedExportDialog.getByText('导出暂不可用。',{exact:true}).waitFor();
+   await failedExportDialog.getByRole('button',{name:'关闭',exact:true}).first().click();
+   await motion.locator('.airp-modal[aria-label="提示详情"]').waitFor({state:'detached'});
+   assert.equal(await motion.getByRole('button',{name:'取消选择 林间旅人',exact:true}).getAttribute('aria-pressed'),'true','failed export retains selection and original cards');
+   assert.equal(await motion.getByRole('button',{name:'导出 JSON',exact:true}).isEnabled(),true);
+   assert.deepEqual(motionErrors,[]);
+  }finally{
+   for(const route of held)await route.abort('failed').catch(()=>{});
+   await motion.close();
+  }
+ }
  const page=await browser.newPage({viewport:{width:1280,height:900}});const errors=[];page.on('pageerror',e=>errors.push(e.message));
  await page.goto('http://127.0.0.1:'+server.address().port);await page.waitForFunction(()=>window.renderRoute);
  await page.evaluate(()=>window.renderRoute('opening-probe'));
@@ -277,6 +445,20 @@ try{
  await worldbookRecords.getByRole('searchbox',{name:'搜索世界书记录'}).waitFor();
  assert.equal(await worldbookRecords.getByText(/发送警告|本次发送包含/).count(),0);
  assert.equal(await worldbookRecords.getByRole('searchbox',{name:'搜索消息'}).count(),0);
+ await worldbookRecords.getByRole('button',{name:/城市与地理/}).click();
+ const copyButton=worldbookRecords.getByRole('button',{name:'复制原文',exact:true});
+ await touch.context().grantPermissions(['clipboard-read','clipboard-write']);
+ await touch.evaluate(()=>{
+  window.originalCopy=navigator.clipboard.writeText.bind(navigator.clipboard);
+  navigator.clipboard.writeText=async text=>{await new Promise(resolve=>window.releaseCopy=resolve);await window.originalCopy(text);};
+ });
+ await copyButton.click();
+ const copying=worldbookRecords.getByRole('button',{name:'正在复制…',exact:true});
+ await copying.waitFor();assert.equal(await copying.isDisabled(),true);assert.equal(await copying.getAttribute('aria-busy'),'true');
+ await touch.evaluate(()=>window.releaseCopy());
+ await worldbookRecords.getByRole('button',{name:'已复制',exact:true}).waitFor();
+ assert.equal(await touch.evaluate(()=>navigator.clipboard.readText()),'激活的正文','copy success appears only after the original text reaches the clipboard');
+ await touch.evaluate(()=>navigator.clipboard.writeText=window.originalCopy);
  await worldbookRecords.getByRole('button',{name:'关闭',exact:true}).click();
 
  const sentRecords=await openPanel('发送记录');
@@ -289,15 +471,48 @@ try{
  await sendWarnings.click();
  assert.equal(await sentRecords.getByText(sendWarning,{exact:true}).count(),1);
  assert.equal(await sentRecords.getByText(compatibilityWarning,{exact:true}).count(),1);
+ const messageHeader=sentRecords.locator('.airp-record-message [data-disclosure-row]').first();
+ await messageHeader.click();
+ const messageDetail=sentRecords.getByRole('region',{name:'第 1 条消息原文',exact:true});
+ await messageDetail.waitFor();
+ const retainedMessage=await messageDetail.elementHandle();
+ let finishRefresh;attemptWait=new Promise(resolve=>finishRefresh=resolve);
+ await sentRecords.getByRole('button',{name:'刷新记录',exact:true}).click();
+ await sentRecords.locator('button[aria-busy="true"]').waitFor();
+ assert.equal(await retainedMessage.evaluate(element=>element.isConnected),true,'refreshing does not unmount the expanded message');
+ assert.equal(await messageDetail.isVisible(),true,'refreshing keeps the last successful content visible');
+ finishRefresh();attemptWait=null;
+ await touch.waitForFunction(()=>document.querySelector('.airp-record-toolbar button[aria-busy="false"]'));
+ assert.equal(await retainedMessage.evaluate(element=>element.isConnected),true,'refreshing the same attempt retains its details');
+ const messageExit=await messageHeader.evaluate(async header=>{
+  header.click();await new Promise(requestAnimationFrame);
+  const inner=header.closest('li').querySelector('.airp-collapsible-inner');
+  return {inert:inner.inert,retained:inner.textContent.includes('发送的正文')};
+ });
+ assert.equal(messageExit.inert,true);assert.equal(messageExit.retained,true,'message details remain mounted during their closing transition');
+ await messageHeader.click();await messageDetail.waitFor();
  await sentRecords.getByText('下一次预览',{exact:true}).click();
+ let finishPreview;previewWait=new Promise(resolve=>finishPreview=resolve);
  await sentRecords.getByRole('button',{name:'预览当前草稿'}).click();
+ await sentRecords.locator('.airp-record-preview button[aria-busy="true"]').waitFor();
+ await sentRecords.getByRole('status',{name:'正在生成发送预览',exact:true}).waitFor();
+ finishPreview();previewWait=null;
  const previewWarnings=sentRecords.getByRole('button',{name:'预览警告（1）',exact:true});
  await previewWarnings.waitFor();
  assert.equal(await previewWarnings.getAttribute('aria-expanded'),'false');
  await previewWarnings.click();
  assert.equal(await sentRecords.getByText(previewWarning,{exact:true}).count(),1);
  assert.equal(await sentRecords.getByText(previewDisclaimer,{exact:true}).count(),0);
+ await sendWarnings.waitFor({state:'hidden'});
  assert.equal(await sendWarnings.isVisible(),false,'preview does not repeat previous sends');
+ let finishRepreview;previewWait=new Promise(resolve=>finishRepreview=resolve);
+ const retainedPreview=await sentRecords.locator('.airp-record-preview-result').elementHandle();
+ await sentRecords.getByRole('button',{name:'重新预览',exact:true}).click();
+ await sentRecords.locator('.airp-record-preview button[aria-busy="true"]').waitFor();
+ assert.equal(await retainedPreview.evaluate(element=>element.isConnected),true,'an in-flight preview refresh retains the previous result');
+ assert.equal(await sentRecords.getByRole('status',{name:'正在生成发送预览',exact:true}).count(),0,'preview refresh does not replace results with a skeleton');
+ finishRepreview();previewWait=null;
+ await sentRecords.getByRole('button',{name:'重新预览',exact:true}).waitFor();
  await sentRecords.getByRole('button',{name:'关闭',exact:true}).click();
 
  await more.click();

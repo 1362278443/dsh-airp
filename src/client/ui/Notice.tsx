@@ -8,26 +8,30 @@ import {
   Toast,
 } from '@deepseek-ai/dsh-client-ui-primitives';
 import type { Controller } from '../core/controller.js';
+import { Collapsible } from './Collapsible.js';
 import { formatUserError } from './error-copy.js';
 
 export function NoticeDetails({ details, initialOpen = false }: { details: readonly string[]; initialOpen?: boolean }) {
   const [open, setOpen] = useState(initialOpen);
   if (!details.length) return null;
   return (
-    <DisclosureRow
-      icon={<IconChevronDownOutlineRegular size={16} />}
-      title="提示详情"
-      open={open}
-      expandable
-      expandOnRowClick
-      onToggle={() => setOpen(!open)}
-    >
-      <ul className="airp-notice-details">
-        {details.map((detail, index) => (
-          <li key={index}>{detail}</li>
-        ))}
-      </ul>
-    </DisclosureRow>
+    <>
+      <DisclosureRow
+        icon={<IconChevronDownOutlineRegular size={16} />}
+        title="提示详情"
+        open={open}
+        expandable
+        expandOnRowClick
+        onToggle={() => setOpen(!open)}
+      />
+      <Collapsible open={open}>
+        <ul className="airp-notice-details">
+          {details.map((detail, index) => (
+            <li key={index}>{detail}</li>
+          ))}
+        </ul>
+      </Collapsible>
+    </>
   );
 }
 export function ConversationNoticeHost({
@@ -103,6 +107,7 @@ export function FailureNotice({
   reload?: () => void;
 }) {
   const [detail, setDetail] = useState('');
+  const [detailOpen, setDetailOpen] = useState(false);
   const [history, setHistory] = useState<readonly string[]>([]);
   useEffect(() => {
     if (error) setHistory(previous => (previous.includes(error) ? previous : [...previous, error]));
@@ -129,6 +134,7 @@ export function FailureNotice({
               label: '查看原因',
               onClick: () => {
                 setDetail(error);
+                setDetailOpen(true);
                 clear();
               },
             },
@@ -148,13 +154,13 @@ export function FailureNotice({
         />
       )}
       <Modal
-        open={!!detail}
+        open={detailOpen}
         title="提示详情"
         closeLabel="关闭"
-        onClose={() => setDetail('')}
+        onClose={() => setDetailOpen(false)}
         className="airp-modal airp-modal-sm"
         contentClassName="airp-modal-content"
-        footer={<Button onClick={() => setDetail('')}>关闭</Button>}
+        footer={<Button onClick={() => setDetailOpen(false)}>关闭</Button>}
       >
         {detail && (() => {
           const formatted = formatUserError(detail);

@@ -38,11 +38,16 @@ document.getElementById('vars').textContent = window.boot.score;
 document.body.style.minHeight = '200px';
 </script></body></html>`;
 const text = `Before **bold**\n\n<style>.probe{color:rgb(0,0,255)}</style><div class="probe"><a href="#outside">fragment link</a> <code>example</code></div>\n\n\`\`\`\`html\n${authored}\n\`\`\`\`\n\nAfter`;
+const delayedFloor = '```html\n<!doctype html><html><body><div id="fixed" style="position:fixed;inset:0">历史楼层</div></body></html>\n```';
 const source = `
-import React from 'react';
+import React, {useSyncExternalStore} from 'react';
 import { createRoot } from 'react-dom/client';
 import { MessageContent } from '${resolve('src/client/chat/MessageContent.tsx')}';
 import { configureMessageRuntime, handleFrameRequest, registerFrameEvents } from '${resolve('src/client/chat/message-runtime-controller.ts')}';
+import { MessageActions } from '${resolve('src/client/chat/MessageActions.tsx')}';
+import { ReplyGenerationButton } from '${resolve('src/client/chat/ReplyGenerationButton.tsx')}';
+import { styles } from '${resolve('src/client/styles.ts')}';
+const motionStyle = document.createElement('style'); motionStyle.textContent = styles; document.head.append(motionStyle);
 const candidate = {id:'candidate',text:'raw',stateAfter:{values:{score:4}},worldInfoTiming:{}};
 let snapshot = {
   sessionId:'chat', revision:1, globalsRevision:1,
@@ -52,7 +57,8 @@ let snapshot = {
   variables:{score:9}, globals:{}, worldbooks:[], characterData:{}, presetData:{},
 };
 window.historyReads = 0;
-window.fetch = async () => { window.historyReads++; return Response.json({ok:true,value:{snapshot}}); };
+const {promise:historyReady,resolve:releaseHistory} = Promise.withResolvers(); window.releaseHistory = releaseHistory;
+window.fetch = async () => { window.historyReads++; await historyReady; return Response.json({ok:true,value:{snapshot}}); };
 const controller = { snapshot: () => ({current:{session:{id:'chat',revision:snapshot.revision},globalsRevision:snapshot.globalsRevision,runtime:snapshot}}) };
 const observer = {sessionId:'chat',messageId:'message',part:0,token:'host'};
 configureMessageRuntime(controller, {
@@ -71,6 +77,14 @@ function render() {
     sessionId:'chat', messageId:'message', candidateId:snapshot.messages[0].activeCandidateId, snapshot,
   }));
 }
+window.renderDelayedFloor = hasSnapshot => {
+  root.render(React.createElement(MessageContent, {
+    controller, text:${JSON.stringify(delayedFloor)},
+    labels:{code:{copyLabel:'Copy',copiedLabel:'Copied'},footnotes:'Footnotes'},
+    sessionId:'chat', messageId:'message', candidateId:snapshot.messages[0].activeCandidateId,
+    snapshot:hasSnapshot ? snapshot : undefined,
+  }));
+};
 window.cloneSnapshot = () => { snapshot = structuredClone(snapshot); render(); };
 window.editHistory = message => {
   snapshot = {...snapshot,revision:snapshot.revision+1,messages:[{...snapshot.messages[0],message}]};
@@ -83,7 +97,50 @@ window.switchCandidate = () => {
   };
   render();
 };
-render();`;
+render();
+const gestureCandidates = [{id:'first',text:'First response'},{id:'second',text:'Second response'},{id:'third',text:'Third response'}];
+let gestureState = {running:false,settingsBusy:false,messageBusy:false,current:{session:{id:'gesture',revision:1,activeAttemptId:null},messages:[{id:'gesture-message',role:'assistant',selectedCandidateId:'first',candidates:gestureCandidates}]}};
+const gestureListeners = new Set();
+const publishGesture = state => { gestureState = state; gestureListeners.forEach(listener => listener()); };
+window.choiceCalls = 0;
+window.interactiveClicks = 0;
+window.gestureNotices = [];
+const gestureController = {
+  snapshot: () => gestureState,
+  subscribe: listener => { gestureListeners.add(listener); return () => gestureListeners.delete(listener); },
+  notify: message => window.gestureNotices.push(message),
+  selectVariant: input => { window.choiceCalls++; const {promise,resolve,reject} = Promise.withResolvers();
+    window.settleChoice = success => {
+      window.settleChoice = null;
+      if (!success) { reject(new Error('Choice failed')); return; }
+      const current = gestureState.current;
+      publishGesture({...gestureState,current:{...current,session:{...current.session,revision:current.session.revision+1},messages:[{...current.messages[0],selectedCandidateId:input.variantId}]}});
+      resolve(gestureState.current);
+    };
+    return promise;
+  },
+  regenerate: () => {
+    publishGesture({...gestureState,running:true});
+    const {promise,resolve} = Promise.withResolvers();
+    window.settleGeneration = () => { publishGesture({...gestureState,running:false}); resolve(); };
+    return promise;
+  },
+};
+window.bumpGestureRevision = () => publishGesture({...gestureState,current:{...gestureState.current,session:{...gestureState.current.session,revision:gestureState.current.session.revision+1}}});
+const gestureContext = {sessions:{binding:()=>({ctx:{}})},conversation:{input:{for:()=>({state:{getSnapshot:()=>({draft:'draft'})}})}}};
+const interactiveDocument = '<button onclick="this.textContent=String(++window.clicks)">Interactive page</button><script>window.clicks=0</script>';
+function GestureProbe() {
+  const state = useSyncExternalStore(gestureController.subscribe,gestureController.snapshot);
+  const message = state.current.messages[0];
+  return React.createElement(React.Fragment,null,
+    React.createElement(MessageActions,{controller:gestureController,sessionId:'gesture',message,nativeRunning:false},
+      React.createElement('p',{id:'swipe-text'},gestureCandidates.find(candidate=>candidate.id===message.selectedCandidateId).text),
+      React.createElement('button',{id:'swipe-control',onClick:()=>window.interactiveClicks++},'Message control'),
+      React.createElement('iframe',{title:'Swipe interactive page',sandbox:'allow-scripts',srcDoc:interactiveDocument,style:{display:'block',height:50,width:300}})),
+    React.createElement(ReplyGenerationButton,{controller:gestureController,sessionId:'gesture',ctx:gestureContext,action:'regenerate',disabled:false}));
+}
+const gestureHost = document.createElement('section'); gestureHost.id='gesture-root'; document.body.append(gestureHost);
+createRoot(gestureHost).render(React.createElement(GestureProbe));`;
 const bundle = await build({
   stdin: { contents: source, loader: 'jsx', resolveDir: process.cwd() },
   bundle: true, write: false, format: 'iife', platform: 'browser', jsx: 'automatic',
@@ -91,7 +148,7 @@ const bundle = await build({
   plugins: [{ name: 'native-markdown-fixture', setup(builder) {
     builder.onResolve({ filter: /^@deepseek-ai\/dsh-client-ui-primitives$/ }, () => ({ path: 'primitives', namespace: 'fixture' }));
     builder.onLoad({ filter: /.*/, namespace: 'fixture' }, () => ({
-      contents: 'import React from "react";export const MarkdownText=({text})=>React.createElement("p",{"data-native-markdown":true},text);',
+      contents: 'import React from "react";export const MarkdownText=({text})=>React.createElement("p",{"data-native-markdown":true},text);export const StateDot=({state})=>React.createElement("span",{"data-state":state,"aria-hidden":true});export const DisclosureRow=({title,open,onToggle})=>React.createElement("button",{"aria-expanded":open,onClick:onToggle},title);export const Button=({children,icon,variant,size,...props})=>React.createElement("button",props,icon,children);export const Tooltip=({children})=>children;export const Modal=()=>null;const Icon=()=>React.createElement("span",{"aria-hidden":true});export {Icon as IconChevronDownOutlineRegular,Icon as IconBranchOutlineRegular,Icon as IconEditOutlineRegular,Icon as IconChevronLeftOutlineRegular,Icon as IconChevronRightOutlineRegular,Icon as IconPlusOutlineRegular,Icon as IconRefreshOutlineRegular};',
       loader: 'js', resolveDir: process.cwd(),
     }));
   } }],
@@ -102,6 +159,8 @@ const themeCss = `
   body[data-fixture-theme] { --dsw-alias-link: rgb(166, 77, 180); --ds-font-family-code: Consolas, monospace; }
   body[data-fixture-theme] #root { color: rgb(50, 60, 70); font-family: Verdana, sans-serif; }
   body[data-ds-dark-theme] #root { background: linear-gradient(90deg, #303040, #25404a); color: rgb(205, 206, 207); }
+  body[data-fixture-glass] #root { color-scheme: light; }
+  body[data-fixture-glass] #root iframe { color-scheme: inherit !important; }
 `;
 const server = createServer((request, response) => {
   if (request.url === '/app.js') {
@@ -150,10 +209,13 @@ try {
     };
   });
   await page.goto(origin, { waitUntil: 'domcontentloaded' });
-  await page.waitForSelector('iframe');
-  const iframe = page.locator('iframe');
-  const frame = page.frameLocator('iframe');
-  const view = page.frames().find(item => item.parentFrame() === page.mainFrame());
+  await page.getByRole('status', { name: '正在读取页面消息' }).waitFor();
+  assert.equal(await page.locator('#root iframe').count(), 0, 'history is read before executing the authored page');
+  await page.evaluate(() => window.releaseHistory());
+  await page.waitForSelector('#root iframe', { state: 'attached' });
+  const iframe = page.locator('#root iframe');
+  const frame = page.frameLocator('#root iframe');
+  const view = await iframe.elementHandle().then(element => element.contentFrame());
   const traffic = type => view.evaluate(type => window.airpTraffic.filter(entry => entry.type === type), type);
   const sampleFrameSurface = async () => {
     const { x, y, width } = await iframe.boundingBox();
@@ -165,13 +227,43 @@ try {
     return visible.equals(hidden);
   };
   await view.waitForFunction(() => window.earlyEvent && window.earlyRpc);
+  assert.equal(await page.getByText('正在加载页面…', { exact: true }).count(), 0, 'initializing a frame only shows its placeholder');
+  assert.ok(await iframe.evaluate(node => node.getBoundingClientRect().height) >= 32, 'initializing frames retain a height placeholder');
+  assert.equal(await iframe.evaluate(node => getComputedStyle(node).opacity), '0', 'ready alone does not reveal a page before its first height');
   assert.deepEqual(await view.evaluate(() => window.boot), {
     state: 'loading', message: 'canonical raw', score: 4, libraries: ['function', 'function', 'function'],
   });
   assert.deepEqual(await view.evaluate(() => window.earlyRpc), ['draft', false]);
   assert.deepEqual(await view.evaluate(() => window.earlyEvent), ['early', false]);
+  await iframe.evaluate(element => {
+    const viewport = element.parentElement;
+    const following = viewport.parentElement.nextElementSibling;
+    const start = following.getBoundingClientRect().top;
+    window.frameReveal = new Promise(resolve => {
+      const observer = new MutationObserver(() => {
+        if (!viewport.hasAttribute('data-ready')) return;
+        observer.disconnect();
+        const animations = [...viewport.getAnimations(), ...element.getAnimations()];
+        for (const animation of animations) {
+          animation.pause();
+          animation.currentTime = Number(animation.effect.getTiming().duration) / 2;
+        }
+        const middle = following.getBoundingClientRect().top;
+        const opacity = Number(getComputedStyle(element).opacity);
+        const iframeHeight = element.getBoundingClientRect().height;
+        for (const animation of animations) animation.finish();
+        resolve({ start, middle, end: following.getBoundingClientRect().top, opacity, iframeHeight });
+      });
+      observer.observe(viewport, { attributeFilter: ['data-ready'] });
+    });
+  });
   releaseDeferred();
   await view.waitForLoadState('load');
+  const reveal = await page.evaluate(() => window.frameReveal);
+  assert.ok(reveal.start < reveal.middle && reveal.middle < reveal.end, 'following prose slides into place as the HTML is revealed');
+  assert.ok(reveal.opacity > 0 && reveal.opacity < 1, 'the HTML fades in without painting a new surface');
+  assert.equal(reveal.iframeHeight, 200, 'the iframe itself uses its measured height throughout the outer transition');
+  await page.waitForFunction(() => getComputedStyle(document.querySelector('#root iframe')).opacity === '1');
   assert.deepEqual(await traffic('airp:snapshot'), [], 'initial ready and load must not resend embedded history');
   assert.equal((await traffic('airp:theme')).length, 1);
   assert.equal((await traffic('airp:viewport')).length, 1);
@@ -207,7 +299,18 @@ try {
   assert.ok(!(await sampleFrameSurface()), 'the card may still paint its own background');
   await view.evaluate(() => document.documentElement.classList.remove('card-surface'));
   await frame.locator('#grow').click();
-  await page.waitForFunction(() => document.querySelector('iframe').getBoundingClientRect().height >= 300);
+  const measuredHeights = await page.evaluate(async () => {
+    const heights = [];
+    for (let index = 0; index < 15; index++) {
+      const {promise,resolve} = Promise.withResolvers();
+      requestAnimationFrame(resolve);
+      await promise;
+      heights.push(document.querySelector('#root iframe').getBoundingClientRect().height);
+    }
+    return heights;
+  });
+  assert.ok(new Set(measuredHeights).size <= 2, 'iframe height changes immediately, rather than feeding animated viewport sizes back to its ResizeObserver');
+  await page.waitForFunction(() => document.querySelector('#root iframe').parentElement.getBoundingClientRect().height >= 300);
   assert.equal(await view.evaluate(() => window.counter), 2);
   assert.deepEqual(await traffic('airp:snapshot'), [], 'equal snapshots, host theme and viewport do not send history');
   assert.equal((await traffic('airp:theme')).length, 3);
@@ -234,6 +337,118 @@ try {
   await page.evaluate(() => window.switchCandidate());
   await frame.locator('#vars').filter({ hasText: '7' }).waitFor();
   assert.equal(await frame.locator('#counter').evaluate(() => window.counter), 1);
+  await frame.locator('#vars').evaluate(() => dispatchEvent(new ErrorEvent('error', { message: 'Runtime probe' })));
+  const runtimeError = page.getByRole('button', { name: '页面运行出现问题', exact: true });
+  await runtimeError.click();
+  await page.getByText('Runtime probe', { exact: true }).waitFor();
+  await runtimeError.click();
+  await page.getByText('Runtime probe', { exact: true }).waitFor({ state: 'hidden' });
+  await page.waitForFunction(() => getComputedStyle(document.querySelector('#root iframe')).opacity === '1');
+  await page.evaluate(() => { document.body.dataset.fixtureGlass = ''; });
+  await settle(page);
+  const glassTransparent = await sampleFrameSurface();
+  await page.evaluate(() => window.renderDelayedFloor(false));
+  await settle(page);
+  const nativeFallback = await page.locator('#root [data-native-markdown]').count();
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await page.evaluate(() => window.renderDelayedFloor(true));
+  await frame.locator('#fixed').waitFor({ state: 'attached' });
+  await settle(page);
+  const floor = await iframe.evaluate(element => ({ visibility: getComputedStyle(element).visibility, busy: element.getAttribute('aria-hidden') === 'true' }));
+  assert.deepEqual({ glassTransparent, nativeFallback, floor }, {
+    glassTransparent: true, nativeFallback: 0, floor: { visibility: 'visible', busy: false },
+  }, 'transparent nested themes and out-of-flow HTML remain visible without falling back to native Markdown');
+  assert.deepEqual(await iframe.evaluate(element => [element.parentElement, element].map(node => getComputedStyle(node).transitionDuration)),
+    ['0s', '0s'], 'the frame does not slide or fade with reduced motion');
+  await page.emulateMedia({ reducedMotion: 'no-preference' });
+
+  const swipeText = page.locator('#swipe-text');
+  const swipeHost = page.locator('#gesture-root .airp-message-content');
+  const pointer = (target, type, x, y = 100) => target.dispatchEvent(type, {
+    pointerId: 9, pointerType: 'touch', isPrimary: true, button: 0, clientX: x, clientY: y,
+  });
+  const baseX = await swipeHost.evaluate(node => node.getBoundingClientRect().x);
+  const resetPosition = () => page.waitForFunction(x => Math.abs(document.querySelector('#gesture-root .airp-message-content').getBoundingClientRect().x - x) < 0.1, baseX);
+  await pointer(swipeText, 'pointerdown', 100);
+  await pointer(swipeText, 'pointermove', 220);
+  await settle(page);
+  const boundaryOffset = await swipeHost.evaluate(node => node.getBoundingClientRect().x) - baseX;
+  assert.ok(boundaryOffset > 0 && boundaryOffset < 18, 'out-of-range candidates provide resistance without wrapping');
+  await pointer(swipeText, 'pointercancel', 220);
+  await resetPosition();
+  await pointer(swipeText, 'pointerdown', 300);
+  await pointer(swipeText, 'pointermove', 180);
+  await settle(page);
+  const firstOffset = baseX - await swipeHost.evaluate(node => node.getBoundingClientRect().x);
+  await pointer(swipeText, 'pointermove', 120);
+  await settle(page);
+  const nextOffset = baseX - await swipeHost.evaluate(node => node.getBoundingClientRect().x);
+  assert.ok(firstOffset > boundaryOffset && nextOffset > firstOffset && nextOffset < 180, 'content follows the gesture with bounded damping');
+  await pointer(swipeText, 'pointerup', 120);
+  await page.waitForFunction(() => !!window.settleChoice);
+  assert.equal(await swipeText.textContent(), 'First response', 'pending selection retains the original text');
+  await page.locator('#gesture-root').getByRole('status').waitFor();
+  await page.evaluate(() => window.settleChoice(false));
+  await page.locator('#gesture-root').getByRole('status').waitFor({ state: 'hidden' });
+  await resetPosition();
+  assert.equal(await swipeText.textContent(), 'First response', 'failed selection returns to the unchanged message');
+  await pointer(swipeText, 'pointerdown', 300);
+  await pointer(swipeText, 'pointerup', 180);
+  await page.waitForFunction(() => !!window.settleChoice);
+  await page.evaluate(() => window.settleChoice(true));
+  await swipeText.filter({ hasText: 'Second response' }).waitFor();
+  await resetPosition();
+  const committedCalls = await page.evaluate(() => window.choiceCalls);
+  await pointer(swipeText, 'pointerdown', 300);
+  await pointer(swipeText, 'pointermove', 304, 140);
+  await pointer(swipeText, 'pointermove', 180, 140);
+  await pointer(swipeText, 'pointerup', 180, 140);
+  assert.equal(await page.evaluate(() => window.choiceCalls), committedCalls, 'a vertical scroll cannot become a swipe later');
+  await swipeText.evaluate(node => { const range = document.createRange(); range.selectNodeContents(node); getSelection().removeAllRanges(); getSelection().addRange(range); });
+  await pointer(swipeText, 'pointerdown', 300);
+  await pointer(swipeText, 'pointermove', 180);
+  await pointer(swipeText, 'pointerup', 180);
+  assert.equal(await page.evaluate(() => window.choiceCalls), committedCalls, 'text selection keeps control of the drag');
+  await page.evaluate(() => getSelection().removeAllRanges());
+  const control = page.locator('#swipe-control');
+  await pointer(control, 'pointerdown', 300);
+  await pointer(control, 'pointermove', 180);
+  await pointer(control, 'pointerup', 180);
+  await control.click();
+  assert.equal(await page.evaluate(() => window.interactiveClicks), 1);
+  assert.equal(await page.evaluate(() => window.choiceCalls), committedCalls, 'interactive controls never begin candidate selection');
+  await page.frameLocator('#gesture-root iframe').getByRole('button', { name: 'Interactive page' }).click();
+  assert.equal(await page.frameLocator('#gesture-root iframe').getByRole('button', { name: '1', exact: true }).count(), 1, 'iframe actions retain their own script state');
+  assert.equal(await swipeHost.evaluate(node => node.getBoundingClientRect().x), baseX, 'iframe clicks do not move the message');
+  await pointer(swipeText, 'pointerdown', 300);
+  await pointer(swipeText, 'pointermove', 180);
+  await page.evaluate(() => window.bumpGestureRevision());
+  await pointer(swipeText, 'pointerup', 180);
+  await resetPosition();
+  assert.equal(await page.evaluate(() => window.choiceCalls), committedCalls, 'a revision change invalidates a gesture');
+  await pointer(swipeText, 'pointerdown', 300);
+  await page.waitForTimeout(620);
+  await pointer(swipeText, 'pointermove', 180);
+  await pointer(swipeText, 'pointerup', 180);
+  assert.equal(await page.evaluate(() => window.choiceCalls), committedCalls, 'long presses are reserved for selection');
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await settle(page);
+  await pointer(swipeText, 'pointerdown', 300);
+  await pointer(swipeText, 'pointermove', 180);
+  await settle(page);
+  assert.equal(await swipeHost.evaluate(node => node.getBoundingClientRect().x), baseX, 'reduced motion removes tracking displacement');
+  await pointer(swipeText, 'pointerup', 180);
+  await page.waitForFunction(() => !!window.settleChoice);
+  await page.evaluate(() => window.settleChoice(false));
+  await page.locator('#gesture-root').getByRole('status').waitFor({ state: 'hidden' });
+  assert.equal(await swipeHost.evaluate(node => node.getBoundingClientRect().x), baseX, 'reduced motion removes cancellation rebound');
+  await page.getByRole('button', { name: '重新生成', exact: true }).click();
+  const generation = page.getByRole('button', { name: '正在生成回复…', exact: true });
+  await generation.waitFor();
+  assert.equal(await generation.isDisabled(), true, 'generation feedback follows the controller running state');
+  assert.equal(await generation.getAttribute('aria-busy'), 'true');
+  await page.evaluate(() => window.settleGeneration());
+  await page.getByRole('button', { name: '重新生成', exact: true }).waitFor();
   assert.deepEqual(errors, []);
   console.log('Browser rendering: theme inheritance and transparent canvas, authored styling, synchronous boot, early RPC/events, isolated CSS, dynamic height, retained state, reload, navigation and candidate switch passed.');
 } finally {

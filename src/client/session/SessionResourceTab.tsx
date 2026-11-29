@@ -7,6 +7,7 @@ import {
   IconAgentPresetOutlineRegular,
   IconGlobeOutlineRegular,
   Switch,
+  StateDot,
   Tag,
 } from '@deepseek-ai/dsh-client-ui-primitives';
 import type { AssetData, JsonObject } from '../../shared/core/model.js';
@@ -115,6 +116,7 @@ function ResourcePanel({
     if (controller.snapshot().current?.session.id === sessionId) await controller.select(sessionId, false);
   };
   const editable = !locked && !draft?.saving;
+  const editorOpening = state.catalogViews[kind].opening;
   const message = error || assetsError || draft?.error;
 
   return (
@@ -137,7 +139,9 @@ function ResourcePanel({
               else run(() => controller.changeGlobalPreset(next));
             }}
           />
-          {id && <Button size="sm" variant="outline" disabled={draft?.saving} onClick={() => run(() => openEditor(id))}>完整编辑</Button>}
+          {id && <Button size="sm" variant="outline" disabled={draft?.saving || editorOpening} aria-busy={editorOpening}
+            icon={editorOpening ? <StateDot state="ongoing" size={14} /> : undefined}
+            onClick={() => run(() => openEditor(id))}>{editorOpening ? '正在打开…' : '完整编辑'}</Button>}
         </div>
         {kind === 'worldbook' && id && (
           <div className="airp-session-resource-attachment">
@@ -171,8 +175,12 @@ function ResourcePanel({
       </div>
       {draft && (
         <footer className="airp-session-resource-footer">
-          <span role="status">{draft.saving ? '保存中…' : draft.dirty ? '未保存' : '已保存'} · 修改共享资源</span>
-          <Button size="sm" variant="primary" disabled={!editable || !draft.dirty} onClick={() => run(() => save(draft))}>保存</Button>
+          <span role="status" className="airp-editor-footer-status">
+            <StateDot state={draft.saving ? 'ongoing' : draft.dirty ? 'warning' : 'done'} size={draft.saving ? 14 : 8} />
+            {draft.saving ? '保存中…' : draft.dirty ? '未保存' : '已保存'} · 修改共享资源
+          </span>
+          <Button size="sm" variant="primary" disabled={!editable || !draft.dirty} aria-busy={draft.saving}
+            onClick={() => run(() => save(draft))}>{draft.saving ? '保存中…' : '保存'}</Button>
         </footer>
       )}
     </aside>

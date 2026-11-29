@@ -17,7 +17,7 @@ import { Collapsible } from '../ui/Collapsible.js';
 import { HelpTip } from '../ui/HelpTip.js';
 import { NoticeBar } from '../ui/NoticeBar.js';
 import { EditorFooter, useDirtyGuard, type SaveStatus } from '../ui/EditorFooter.js';
-import { formatUserError, type UserError } from '../ui/error-copy.js';
+import { formatUserError } from '../ui/error-copy.js';
 
 const POSITION_OPTIONS: readonly SelectOption[] = [
   { value: '0', label: '角色描述前' },
@@ -35,7 +35,6 @@ const ROLE_OPTIONS: readonly SelectOption[] = [
 
 export function PersonaManager({ controller, close }: { controller: ResourceController; close: () => void }) {
   const state = useSyncExternalStore(controller.subscribe, controller.snapshot),
-    [error, setError] = useState<UserError | null>(null),
     [injectionOpen, setInjectionOpen] = useState(false),
     [savedKey, setSavedKey] = useState<string | null>(null);
   const key = state.catalogViews.persona.editingKey,
@@ -98,11 +97,8 @@ export function PersonaManager({ controller, close }: { controller: ResourceCont
           ) : undefined
         }
       >
-        {error && (
-          <NoticeBar tone="error" message={error.message} detail={error.detail} onDismiss={() => setError(null)} />
-        )}
         {draft ? (
-          <fieldset className="airp-resource-fieldset airp-persona-form" disabled={draft.saving}>
+          <fieldset key={draft.key} className="airp-resource-fieldset airp-persona-form" disabled={draft.saving}>
             <div className="airp-persona-header">
               <Button
                 className="airp-resource-back"
@@ -277,7 +273,9 @@ export function PersonaManager({ controller, close }: { controller: ResourceCont
             <ResourceCatalog
               kind="persona"
               controller={controller}
-              onOpen={id => void controller.open('persona', id).catch(reason => setError(formatUserError(reason)))}
+              onOpen={id => {
+                void controller.open('persona', id).catch(() => {});
+              }}
             />
           </div>
         )}

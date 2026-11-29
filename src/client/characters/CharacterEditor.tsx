@@ -1,6 +1,6 @@
-import { useCallback, useRef, useState, type SetStateAction } from 'react';
+import { useCallback, useEffect, useRef, useState, type SetStateAction } from 'react';
 import { Button, Checkbox, IconCloseOutlineRegular, Input, Modal, Pill } from '@deepseek-ai/dsh-client-ui-primitives';
-import type { Asset, AssetData, JsonObject, JsonValue } from '../../shared/core/model.js';
+import type { Asset, AssetData, AssetSummary, JsonObject, JsonValue } from '../../shared/core/model.js';
 import type { CharacterVariablePreview } from '../../shared/core/protocol.js';
 import { rpc } from '../core/api.js';
 import { saveCover, toPng } from './cover.js';
@@ -14,6 +14,7 @@ import { CharacterVariableSource } from './CharacterVariableSource.js';
 import { SelectMenu, type SelectOption } from '../ui/SelectMenu.js';
 import { HelpTip } from '../ui/HelpTip.js';
 import { Collapsible } from '../ui/Collapsible.js';
+import { LoadingSkeleton } from '../ui/LoadingSkeleton.js';
 import { NoticeBar } from '../ui/NoticeBar.js';
 import { EditorFooter, useDirtyGuard, type SaveStatus } from '../ui/EditorFooter.js';
 import { formatUserError, type UserError } from '../ui/error-copy.js';
@@ -97,54 +98,57 @@ function cardOf(data: AssetData): { card: JsonObject; nested: boolean } {
 
 const list = (value: JsonValue | undefined): JsonValue[] => (Array.isArray(value) ? value : []);
 
-export function CharacterEditor({
-  asset,
-  close,
-  saved,
-}: {
-  asset: Asset | null;
-  close: () => void;
-  saved: () => Promise<void>;
-}) {
-  const [currentAsset, setCurrentAsset] = useState<Asset | null>(asset);
-  const [data, setDataState] = useState<AssetData>(() => {
-    const draft: AssetData = asset
-      ? structuredClone({ data: asset.data, bindings: asset.bindings })
-      : {
+function createDraft(asset: Asset | null): AssetData {
+  const draft: AssetData = asset
+    ? structuredClone({ data: asset.data, bindings: asset.bindings })
+    : {
+        data: {
+          spec: 'chara_card_v2',
+          spec_version: '2.0',
           data: {
-            spec: 'chara_card_v2',
-            spec_version: '2.0',
-            data: {
-              name: '',
-              description: '',
-              personality: '',
-              scenario: '',
-              first_mes: '',
-              mes_example: '',
-              system_prompt: '',
-              post_history_instructions: '',
-              alternate_greetings: [],
-              tags: [],
-              creator: '',
-              character_version: '',
-              extensions: {},
-            },
+            name: '',
+            description: '',
+            personality: '',
+            scenario: '',
+            first_mes: '',
+            mes_example: '',
+            system_prompt: '',
+            post_history_instructions: '',
+            alternate_greetings: [],
+            tags: [],
+            creator: '',
+            character_version: '',
+            extensions: {},
           },
-          bindings: {
-            primaryWorldbookId: null,
-            auxiliaryWorldbookIds: [],
-            personaWorldbookId: null,
-            selectedOrder: null,
-            unresolved: [],
-          },
-        };
-    try {
-      draft.data = prepareCharacterDraft(draft.data);
-    } catch {
-      /* Supplied invalid associations remain visible to save validation. */
-    }
-    return draft;
-  });
+        },
+        bindings: {
+          primaryWorldbookId: null,
+          auxiliaryWorldbookIds: [],
+          personaWorldbookId: null,
+          selectedOrder: null,
+          unresolved: [],
+        },
+      };
+  try {
+    draft.data = prepareCharacterDraft(draft.data);
+  } catch {
+    /* Supplied invalid associations remain visible to save validation. */
+  }
+  return draft;
+}
+
+type CharacterEditorProps = (
+  | { asset: Asset | null; character?: never }
+  | { asset?: never; character: Pick<AssetSummary, 'id' | 'name'> }
+) & { close: () => void; saved: () => Promise<void> };
+
+export function CharacterEditor({ asset, character, close, saved }: CharacterEditorProps) {
+  const [currentAsset, setCurrentAsset] = useState<Asset | null>(asset ?? null);
+  const [data, setDataState] = useState(() => createDraft(asset ?? null));
+  const [loadError, setLoadError] = useState<UserError | null>(null);
+  const [loadAttempt, setLoadAttempt] = useState(0);
+  const characterId = character?.id;
+  const ready = !characterId || currentAsset !== null;
   const [section, setSection] = useState('profile');
   const [variablesVisited, setVariablesVisited] = useState(false);
   const [source, setSource] = useState<CharacterVariablePreview['sources'][number]>();
@@ -159,6 +163,21 @@ export function CharacterEditor({
     savedDataVersion = useRef(0),
     coverVersion = useRef(0),
     savedCoverVersion = useRef(0);
+  useEffect(() => {
+    if (!characterId || ready) return;
+    const request = new AbortController();
+    void rpc('getAsset', { kind: 'character', id: characterId }, request.signal)
+      .then(loaded => {
+        if (request.signal.aborted) return;
+        latestData.current = createDraft(loaded);
+        setDataState(latestData.current);
+        setCurrentAsset(loaded);
+      })
+      .catch(reason => {
+        if (!request.signal.aborted) setLoadError(formatUserError(reason, '无法读取角色，请重试。'));
+      });
+    return () => request.abort();
+  }, [characterId, loadAttempt, ready]);
   const setData = useCallback((next: SetStateAction<AssetData>) => {
     const previous = latestData.current,
       value = typeof next === 'function' ? next(previous) : next;
@@ -264,7 +283,8 @@ export function CharacterEditor({
   const { guard, dialog: confirmDialog } = useDirtyGuard(dirty, saving);
   const dismiss = () => guard(close);
   const current = sections.find(item => item.id === section);
-  const panelTitle = currentAsset ? `编辑「${name.trim() || currentAsset.name}」` : '新建角色';
+  const panelTitle = currentAsset ? `编辑「${name.trim() || currentAsset.name}」`
+    : character ? `编辑「${character.name}」` : '新建角色';
   return (
     <>
       <Modal
@@ -275,7 +295,7 @@ export function CharacterEditor({
         className="airp-modal airp-editor airp-editor-panel"
         contentClassName="airp-modal-content airp-character-editor-content"
         backdropBlur={false}
-        footer={
+        footer={ready ? (
           <EditorFooter
             status={saveStatus}
             canSave={canSave}
@@ -283,8 +303,22 @@ export function CharacterEditor({
             onSave={() => void save()}
             extra={treeDirty ? <span className="airp-editor-status">请先完成当前行编辑</span> : undefined}
           />
-        }
+        ) : undefined}
       >
+      {!ready ? (
+        <div className="airp-editor-fields">
+          {loadError ? (
+            <NoticeBar
+              tone="error"
+              {...loadError}
+              action={{ label: '重试', onClick: () => {
+                setLoadError(null);
+                setLoadAttempt(attempt => attempt + 1);
+              } }}
+            />
+          ) : <LoadingSkeleton variant="form" rows={4} label="正在读取角色内容" />}
+        </div>
+      ) : (
       <div className="airp-editor-body">
         <nav className="airp-editor-nav" aria-label="编辑分区">
           <div className="airp-editor-navlist">
@@ -321,7 +355,7 @@ export function CharacterEditor({
               />
             )}
             {current && (
-              <div key={section} className="airp-panel-enter">
+              <div key={section}>
                 {section === 'profile' && (
                   <div className="airp-profile-identity">
                     {currentAsset && <CoverField asset={currentAsset} cover={cover} change={setCover} />}
@@ -357,7 +391,7 @@ export function CharacterEditor({
               </div>
             )}
             {section === 'greeting' && (
-              <div key="greeting" className="airp-panel-enter">
+              <div key="greeting">
                 <CharacterOpenings
                   data={data.data}
                   change={changeCard}
@@ -371,7 +405,7 @@ export function CharacterEditor({
               </div>
             )}
             {variablesVisited && (
-              <div hidden={section !== 'variables'} className={section === 'variables' ? 'airp-panel-enter' : undefined}>
+              <div hidden={section !== 'variables'}>
                 <CharacterVariables
                   data={data.data}
                   change={changeCard}
@@ -384,7 +418,7 @@ export function CharacterEditor({
               </div>
             )}
             {section === 'details' && (
-              <div key="details" className="airp-panel-enter">
+              <div key="details">
                 <DetailsSection
                   card={card}
                   tags={tags}
@@ -395,18 +429,19 @@ export function CharacterEditor({
               </div>
             )}
             {section === 'statusBar' && (
-              <div key="statusBar" className="airp-panel-enter airp-editor-section-fill">
+              <div key="statusBar" className="airp-editor-section-fill">
                 <CharacterStatusBarEditor data={data.data} change={changeCard} />
               </div>
             )}
             {section === 'worldbook' && (
-              <div key="worldbook" className="airp-panel-enter">
+              <div key="worldbook">
                 <BindingEditor bindings={data.bindings} change={bindings => setData(old => ({ ...old, bindings }))} />
               </div>
             )}
           </div>
         </div>
       </div>
+      )}
       </Modal>
       {source && (
         <CharacterVariableSource source={source} close={() => setSource(undefined)} saved={previewState.refresh} />

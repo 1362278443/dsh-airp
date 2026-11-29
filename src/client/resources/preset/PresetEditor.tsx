@@ -206,15 +206,15 @@ export function PresetEditor({
         label="预设分区"
       >
         {screen.section === 'formats' ? (
-          <div className="airp-panel-enter">
+          <div>
             <PresetFormatEditor data={data} change={change} />
           </div>
         ) : screen.section === 'extensions' ? (
-          <div className="airp-panel-enter">
+          <div>
             <PresetExtensionsEditor data={editable} selectedOrder={selected} change={change} />
           </div>
         ) : (
-          <div className="airp-panel-enter">
+          <div>
             <div className="airp-preset-controls">
               <div className="airp-preset-list-heading">
                 <SegmentedControl

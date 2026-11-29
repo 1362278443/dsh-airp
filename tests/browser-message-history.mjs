@@ -1,7 +1,7 @@
 import { build } from 'esbuild';
 import { chromium } from '@playwright/test';
 import { createServer } from 'node:http';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { randomUUID } from 'node:crypto';
@@ -37,12 +37,28 @@ window.cloneFrameIdentity=()=>{identity={...identity};flushSync(render);};
 window.editFrame=()=>{renderedText=${JSON.stringify(editedHtml)};flushSync(render);};
 window.updateCurrent=async()=>{const value=await(await fetch('/bump')).json();controller.update({current:value});};
 window.scrollTo(0,document.body.scrollHeight);observeNativeMessageHistory(document.getElementById('older'),controller,id,${JSON.stringify(firstId)},0);document.getElementById('loaded').textContent=String(controller.snapshot().current.messages.length);window.ready=true;`;
-const bundle = await build({ stdin: { contents: source, loader: 'jsx', resolveDir: process.cwd() }, bundle: true, write: false, format: 'esm', platform: 'browser', jsx: 'automatic' });
+const native = await readFile(resolve('node_modules/@deepseek-ai/dsh-client-ui-primitives/lib/index.js'), 'utf8');
+const controls = (native.split('//#region lib/types/RiskConfirmation.js')[0] +
+  native.match(/\/\/#region lib\/types\/Toast.js[\s\S]*?\/\/#endregion/)[0])
+  .split('\n').filter(line => !line.startsWith('import ') ||
+    /from ["'](react(?:\/jsx-runtime)?|react-dom|clsx|@deepseek-ai\/dsh-util-workspace-path)["']|from ["']\.\/.*\.module\.css["']/.test(line)).join('\n');
+const exports = native.match(/export \{([^}]+)\};/s)[1].split(',').map(name => name.trim())
+  .filter(name => new RegExp('^(?:var|function|class|const) ' + name + '[ (={]', 'm').test(controls));
+const bundle = await build({ stdin: { contents: source, loader: 'jsx', resolveDir: process.cwd() }, bundle: true,
+  write: false, outdir: join(root, 'browser'), loader: { '.css': 'local-css' }, format: 'esm', platform: 'browser', jsx: 'automatic',
+  define: { 'process.env.NODE_ENV': '"production"' }, plugins: [{ name: 'installed-native-controls', setup(builder) {
+    builder.onLoad({ filter: /dsh-client-ui-primitives\/lib\/index\.js$/ }, () => ({
+      contents: controls + '\nexport {' + exports.join(',') + '};', loader: 'js',
+      resolveDir: resolve('node_modules/@deepseek-ai/dsh-client-ui-primitives/lib'),
+    }));
+  } }],
+});
 let pageReads = 0, historyReads = 0, holdNext = false, held = null;const variableAcks=[];
 const json = (res, value) => { res.setHeader('Content-Type', 'application/json'); res.end(JSON.stringify(value)); };
 const server = createServer(async (req, res) => {
  try {
-  if (req.url === '/app.js') { res.setHeader('Content-Type', 'application/javascript'); res.end(bundle.outputFiles[0].text); return; }
+  if (req.url === '/app.js') { res.setHeader('Content-Type', 'application/javascript'); res.end(bundle.outputFiles.find(file => file.path.endsWith('.js')).text); return; }
+  if (req.url === '/app.css') { res.setHeader('Content-Type', 'text/css'); res.end(bundle.outputFiles.find(file => file.path.endsWith('.css')).text); return; }
   if (req.url === '/hold') { holdNext = true; json(res, {}); return; }
   if (req.url === '/held') { json(res, { held: !!held }); return; }
   if (req.url === '/release') { if (held) { json(held.res, held.value); held = null; } json(res, {}); return; }
@@ -63,7 +79,7 @@ const server = createServer(async (req, res) => {
    if (request.method === 'getChatMessages' && holdNext) { holdNext = false; held = { res, value: response }; return; }
    json(res, response); return;
   }
-  res.setHeader('Content-Type', 'text/html'); res.end('<html><body><div id="older" style="height:100px">older row</div><div style="height:2400px"></div><div id="loaded"></div><div id="frame"></div><script type="module" src="/app.js"></script></body></html>');
+  res.setHeader('Content-Type', 'text/html'); res.end('<html><head><link rel="stylesheet" href="/app.css"></head><body><div id="older" style="height:100px">older row</div><div style="height:2400px"></div><div id="loaded"></div><div id="frame"></div><script type="module" src="/app.js"></script></body></html>');
  } catch (error) { json(res, { ok: false, error: { code: 'invalid-request', message: error.message } }); }
 });
 await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));

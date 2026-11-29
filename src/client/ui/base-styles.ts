@@ -119,15 +119,15 @@ export const baseStyles = `
   cursor: pointer;
   transition:
     border-color var(--airp-dur-fast) var(--airp-ease-out),
-    background var(--airp-dur-fast) var(--airp-ease-out),
-    transform var(--airp-dur-fast) var(--airp-ease-out);
-}
-.airp-character-card:active:not(:disabled) {
-  transform: scale(0.988);
+    background var(--airp-dur-fast) var(--airp-ease-out);
 }
 .airp-character-card:disabled {
   cursor: wait;
   opacity: 0.5;
+}
+.airp-character-card[data-opening]:disabled {
+  opacity: 1;
+  border-color: var(--dsw-alias-state-business-primary);
 }
 .airp-character-card:hover:not(:disabled) {
   border-color: var(--dsw-alias-border-l4);
@@ -180,10 +180,16 @@ export const baseStyles = `
   height: 100%;
   object-fit: cover;
   object-position: center 25%;
-  transition: transform var(--airp-dur-glide) var(--airp-ease-out);
+  opacity: 0;
 }
-.airp-character-card:hover:not(:disabled) .airp-character-cover > img {
-  transform: scale(1.02);
+.airp-character-cover > img[data-loaded] {
+  opacity: 1;
+}
+.airp-character-cover > img + .airp-character-monogram {
+  pointer-events: none;
+}
+.airp-character-cover > img[data-loaded] + .airp-character-monogram {
+  visibility: hidden;
 }
 .airp-character-monogram {
   display: flex;

@@ -3,6 +3,7 @@ import {
   useCallback,
   useContext,
   useEffect,
+  useLayoutEffect,
   useRef,
   type AriaRole,
   type PointerEvent as ReactPointerEvent,
@@ -32,11 +33,13 @@ export interface SortableListProps {
 
 interface ActiveDrag {
   rowKey: string;
-  fromIndex: number;
+  resetKey: string;
   pointerId: number;
   handle: HTMLButtonElement;
   sourceEl: HTMLElement;
   scrollEl: HTMLElement | null;
+  rows: HTMLElement[];
+  rowsDirty: boolean;
   startX: number;
   startY: number;
   pointerX: number;
@@ -46,9 +49,17 @@ interface ActiveDrag {
   active: boolean;
   targetKey: string;
   side: 'before' | 'after';
-  frame: number;
   ghost: HTMLDivElement | null;
   line: HTMLDivElement | null;
+}
+
+interface DroppingGhost {
+  ghost: HTMLDivElement;
+  sourceEl: HTMLElement;
+  pointerId: number;
+  fromX: number;
+  fromY: number;
+  startedAt: number | null;
 }
 
 function findScrollParent(node: HTMLElement | null): HTMLElement | null {
@@ -61,13 +72,12 @@ function findScrollParent(node: HTMLElement | null): HTMLElement | null {
   return document.scrollingElement instanceof HTMLElement ? document.scrollingElement : null;
 }
 
-function createGhost(source: HTMLElement, x: number, y: number): HTMLDivElement {
-  const rect = source.getBoundingClientRect();
-  const style = getComputedStyle(source);
+function createGhost(source: HTMLElement, rect: DOMRect, style: CSSStyleDeclaration, x: number, y: number): HTMLDivElement {
   const ghost = document.createElement('div');
   ghost.className = 'airp-drag-ghost';
   ghost.setAttribute('data-airp', '');
   ghost.setAttribute('aria-hidden', 'true');
+  ghost.inert = true;
   const clone = source.cloneNode(true) as HTMLElement;
   clone.removeAttribute('data-row-key');
   clone.removeAttribute('data-dragging');
@@ -80,7 +90,7 @@ function createGhost(source: HTMLElement, x: number, y: number): HTMLDivElement 
     maxHeight: `${Math.min(rect.height, 96)}px`,
     font: style.font,
     color: style.color,
-    transform: `translate3d(${Math.round(x)}px, ${Math.round(y)}px, 0) scale(1.01)`,
+    transform: `translate3d(${x}px, ${y}px, 0)`,
   });
   ghost.append(clone);
   document.body.append(ghost);
@@ -109,108 +119,188 @@ export function SortableList({
 }: SortableListProps) {
   const hostRef = useRef<HTMLDivElement>(null);
   const dragRef = useRef<ActiveDrag | null>(null);
+  const dropRef = useRef<DroppingGhost | null>(null);
+  const frameRef = useRef(0);
+  const focusRef = useRef<HTMLElement | null>(null);
   const latest = useRef({ rowKeys, onReorder });
   latest.current = { rowKeys, onReorder };
 
-  const syncVisuals = useCallback((cur: ActiveDrag) => {
+  const syncVisuals = useCallback((cur: ActiveDrag, autoScroll: boolean) => {
     const container = hostRef.current;
-    if (!container || !cur.active) return;
-    if (cur.ghost) {
-      const x = Math.round(cur.pointerX - cur.offsetX);
-      const y = Math.round(cur.pointerY - cur.offsetY);
-      cur.ghost.style.transform = `translate3d(${x}px, ${y}px, 0) scale(1.01)`;
+    if (!container) return;
+    if (!cur.active && Math.hypot(cur.pointerX - cur.startX, cur.pointerY - cur.startY) < 4) return;
+
+    // Cache membership, but read current geometry each frame: disclosure changes,
+    // native row glides and scrolling can all move rows without a React render.
+    if (cur.rowsDirty) {
+      cur.rows = [...container.querySelectorAll<HTMLElement>(':scope > [data-row-key], :scope > * > [data-row-key]')]
+        .filter(el => el.closest('.airp-sortable-host') === container);
+      cur.rowsDirty = false;
     }
-    const rows = [
-      ...container.querySelectorAll<HTMLElement>(':scope > [data-row-key], :scope > * > [data-row-key]'),
-    ].filter(el => el.closest('.airp-sortable-host') === container);
-    if (!rows.length) return;
-    let hit = rows[rows.length - 1]!;
+    if (!cur.rows.length) return;
+    let scrollTop = 0;
+    let scrollDelta = 0;
+    if (autoScroll && cur.scrollEl) {
+      const bounds = cur.scrollEl === document.scrollingElement
+        ? { top: 0, bottom: window.innerHeight }
+        : cur.scrollEl.getBoundingClientRect();
+      scrollTop = cur.scrollEl.scrollTop;
+      const maxScroll = Math.max(0, cur.scrollEl.scrollHeight - cur.scrollEl.clientHeight);
+      const edge = 48;
+      let step = 0;
+      if (cur.pointerY < bounds.top + edge) {
+        step = -Math.ceil(14 * Math.min(1, (bounds.top + edge - cur.pointerY) / edge));
+      } else if (cur.pointerY > bounds.bottom - edge) {
+        step = Math.ceil(14 * Math.min(1, (cur.pointerY - (bounds.bottom - edge)) / edge));
+      }
+      scrollDelta = Math.max(0, Math.min(maxScroll, scrollTop + step)) - scrollTop;
+    }
+
+    let hit = cur.rows[0]!;
+    let box = hit.getBoundingClientRect();
     let side: 'before' | 'after' = 'after';
-    for (const row of rows) {
-      const box = row.getBoundingClientRect();
-      if (cur.pointerY < box.bottom) {
-        hit = row;
-        side = cur.pointerY < box.top + box.height / 2 ? 'before' : 'after';
+    for (let index = 0; index < cur.rows.length; index++) {
+      hit = cur.rows[index]!;
+      if (index !== 0) box = hit.getBoundingClientRect();
+      if (cur.pointerY < box.bottom - scrollDelta) {
+        side = cur.pointerY < box.top + box.height / 2 - scrollDelta ? 'before' : 'after';
         break;
       }
+    }
+    const sourceRect = cur.active ? null : cur.sourceEl.getBoundingClientRect();
+    const sourceStyle = cur.active ? null : getComputedStyle(cur.sourceEl);
+    // Finish all layout reads before creating or positioning either overlay.
+    const x = cur.pointerX - cur.offsetX;
+    const y = cur.pointerY - cur.offsetY;
+    if (!cur.active && sourceRect && sourceStyle) {
+      cur.active = true;
+      cur.ghost = createGhost(cur.sourceEl, sourceRect, sourceStyle, x, y);
+      cur.line = createDropLine();
+      cur.sourceEl.setAttribute('data-dragging', 'true');
+      document.documentElement.classList.add('airp-dragging-active');
     }
     const key = hit.dataset.rowKey;
     if (key) {
       cur.targetKey = key;
       cur.side = side;
     }
+    if (cur.ghost) cur.ghost.style.transform = `translate3d(${x}px, ${y}px, 0)`;
     if (cur.line) {
-      const box = hit.getBoundingClientRect();
-      cur.line.style.left = `${box.left}px`;
-      cur.line.style.width = `${box.width}px`;
-      cur.line.style.top = `${side === 'before' ? box.top : box.bottom}px`;
+      const width = `${box.width}px`;
+      if (cur.line.style.width !== width) cur.line.style.width = width;
+      cur.line.style.transform = `translate3d(${box.left}px, ${(side === 'before' ? box.top : box.bottom) - scrollDelta - 1}px, 0)`;
     }
+    // Project the hit test and line into the impending scroll, avoiding a
+    // write/read layout flush and a one-frame lag at the scrolling edge.
+    if (scrollDelta && cur.scrollEl) cur.scrollEl.scrollTop = scrollTop + scrollDelta;
   }, []);
 
-  const cleanup = useCallback(
-    (commit: boolean) => {
-      const state = dragRef.current;
-      if (!state) return;
-      if (commit && state.active) syncVisuals(state);
-      dragRef.current = null;
-      cancelAnimationFrame(state.frame);
-      state.sourceEl.removeAttribute('data-dragging');
-      state.ghost?.remove();
-      state.line?.remove();
-      document.documentElement.classList.remove('airp-dragging-active');
-      if (state.handle.hasPointerCapture(state.pointerId)) {
-        try {
-          state.handle.releasePointerCapture(state.pointerId);
-        } catch {
-          /* Capture may already be released on blur/cancel. */
+  const tick = useCallback(function frame(time: number) {
+    frameRef.current = 0;
+    const cur = dragRef.current;
+    const drop = dropRef.current;
+    if (cur) {
+      syncVisuals(cur, true);
+    } else if (drop) {
+      if (!drop.sourceEl.isConnected || window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+        drop.ghost.remove();
+        dropRef.current = null;
+      } else {
+        const box = drop.sourceEl.getBoundingClientRect();
+        drop.startedAt ??= time;
+        const progress = Math.min(1, (time - drop.startedAt) / 140);
+        const eased = 1 - (1 - progress) ** 3;
+        const x = drop.fromX + (box.left - drop.fromX) * eased;
+        const y = drop.fromY + (box.top - drop.fromY) * eased;
+        drop.ghost.style.transform = `translate3d(${x}px, ${y}px, 0)`;
+        drop.ghost.style.scale = `${1.01 - 0.01 * eased}`;
+        drop.ghost.style.opacity = `${0.96 * (1 - eased)}`;
+        if (progress === 1) {
+          drop.ghost.remove();
+          dropRef.current = null;
         }
       }
-      if (!commit || !state.active) return;
-      const keys = latest.current.rowKeys;
-      const from = keys.indexOf(state.rowKey);
-      const target = keys.indexOf(state.targetKey);
-      if (from < 0 || target < 0) return;
-      const rawSlot = state.side === 'before' ? target : target + 1;
-      const to = from < rawSlot ? rawSlot - 1 : rawSlot;
-      if (to !== from) latest.current.onReorder(from, to);
-    },
-    [syncVisuals],
-  );
+    }
+    if (dragRef.current || dropRef.current) frameRef.current = requestAnimationFrame(frame);
+  }, [syncVisuals]);
 
-  const movePointerDrag = useCallback(
-    (pointerId: number, clientX: number, clientY: number) => {
-      const state = dragRef.current;
-      if (!state || pointerId !== state.pointerId) return;
-      state.pointerX = clientX;
-      state.pointerY = clientY;
-      if (!state.active && Math.hypot(clientX - state.startX, clientY - state.startY) >= 4) {
-        state.active = true;
-        state.sourceEl.setAttribute('data-dragging', 'true');
-        state.ghost = createGhost(state.sourceEl, state.pointerX - state.offsetX, state.pointerY - state.offsetY);
-        state.line = createDropLine();
-        document.documentElement.classList.add('airp-dragging-active');
+  const cleanup = useCallback((commit: boolean) => {
+    focusRef.current = null;
+    cancelAnimationFrame(frameRef.current);
+    frameRef.current = 0;
+    dropRef.current?.ghost.remove();
+    dropRef.current = null;
+    const state = dragRef.current;
+    if (!state) return;
+    // Pointerup may arrive before the queued frame. Resolve its final coordinates
+    // synchronously, without adding another auto-scroll step.
+    if (commit) syncVisuals(state, false);
+    dragRef.current = null;
+    state.sourceEl.removeAttribute('data-dragging');
+    state.line?.remove();
+    document.documentElement.classList.remove('airp-dragging-active');
+    if (state.handle.hasPointerCapture(state.pointerId)) {
+      try {
+        state.handle.releasePointerCapture(state.pointerId);
+      } catch {
+        /* Capture may already be released on blur/cancel. */
       }
-      if (state.active) syncVisuals(state);
-    },
-    [syncVisuals],
-  );
+    }
+    const keys = latest.current.rowKeys;
+    const from = keys.indexOf(state.rowKey);
+    const target = keys.indexOf(state.targetKey);
+    if (!commit || !state.active || from < 0 || target < 0) {
+      state.ghost?.remove();
+      return;
+    }
+    const rawSlot = state.side === 'before' ? target : target + 1;
+    const to = from < rawSlot ? rawSlot - 1 : rawSlot;
+    if (state.ghost && !window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+      dropRef.current = {
+        ghost: state.ghost,
+        sourceEl: state.sourceEl,
+        pointerId: state.pointerId,
+        fromX: state.pointerX - state.offsetX,
+        fromY: state.pointerY - state.offsetY,
+        startedAt: null,
+      };
+      frameRef.current = requestAnimationFrame(tick);
+    } else {
+      state.ghost?.remove();
+    }
+    if (to !== from) {
+      const focused = document.activeElement;
+      focusRef.current = focused instanceof HTMLElement && state.sourceEl.contains(focused) ? focused : null;
+      latest.current.onReorder(from, to);
+    }
+  }, [syncVisuals, tick]);
 
-  const finishPointerDrag = useCallback(
-    (pointerId: number, commit: boolean) => {
-      if (dragRef.current?.pointerId === pointerId) cleanup(commit);
-    },
-    [cleanup],
-  );
+  const movePointerDrag = useCallback((pointerId: number, clientX: number, clientY: number) => {
+    const state = dragRef.current;
+    if (!state || pointerId !== state.pointerId) return;
+    state.pointerX = clientX;
+    state.pointerY = clientY;
+  }, []);
+
+  const finishPointerDrag = useCallback((pointerId: number, commit: boolean) => {
+    if (dragRef.current?.pointerId === pointerId || (!commit && dropRef.current?.pointerId === pointerId)) cleanup(commit);
+  }, [cleanup]);
 
   useEffect(() => {
     const onMove = (event: PointerEvent) => movePointerDrag(event.pointerId, event.clientX, event.clientY);
-    const onUp = (event: PointerEvent) => finishPointerDrag(event.pointerId, true);
+    const onUp = (event: PointerEvent) => {
+      movePointerDrag(event.pointerId, event.clientX, event.clientY);
+      finishPointerDrag(event.pointerId, true);
+    };
     const onCancel = (event: PointerEvent) => finishPointerDrag(event.pointerId, false);
     const onBlur = () => cleanup(false);
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape' && dragRef.current) {
+      if (event.key !== 'Escape') return;
+      if (dragRef.current) {
         event.preventDefault();
         event.stopPropagation();
+        cleanup(false);
+      } else if (dropRef.current) {
         cleanup(false);
       }
     };
@@ -230,15 +320,26 @@ export function SortableList({
     };
   }, [cleanup, movePointerDrag, finishPointerDrag]);
 
+  useLayoutEffect(() => {
+    const focused = focusRef.current;
+    focusRef.current = null;
+    if (focused?.isConnected && document.activeElement === document.body) focused.focus({ preventScroll: true });
+    const state = dragRef.current;
+    if (!state) {
+      if (disabled) cleanup(false);
+      return;
+    }
+    if (disabled || resetKey !== state.resetKey || !rowKeys.includes(state.rowKey)) cleanup(false);
+    else state.rowsDirty = true;
+  });
+
   const startPointerDrag = useCallback(
     (rowKey: string, handle: HTMLButtonElement, event: ReactPointerEvent<HTMLButtonElement>) => {
       if (disabled || event.button !== 0) return;
       const container = hostRef.current;
       if (!container) return;
       const sourceEl = handle.closest<HTMLElement>('[data-row-key]');
-      if (!sourceEl || !container.contains(sourceEl)) return;
-      const fromIndex = latest.current.rowKeys.indexOf(rowKey);
-      if (fromIndex < 0) return;
+      if (!sourceEl || !container.contains(sourceEl) || !latest.current.rowKeys.includes(rowKey)) return;
 
       cleanup(false);
       event.preventDefault();
@@ -249,14 +350,15 @@ export function SortableList({
       }
 
       const rect = sourceEl.getBoundingClientRect();
-      const scrollEl = findScrollParent(container);
-      const state: ActiveDrag = {
+      dragRef.current = {
         rowKey,
-        fromIndex,
+        resetKey,
         pointerId: event.pointerId,
         handle,
         sourceEl,
-        scrollEl,
+        scrollEl: findScrollParent(container),
+        rows: [],
+        rowsDirty: true,
         startX: event.clientX,
         startY: event.clientY,
         pointerX: event.clientX,
@@ -266,38 +368,12 @@ export function SortableList({
         active: false,
         targetKey: rowKey,
         side: 'before',
-        frame: 0,
         ghost: null,
         line: null,
       };
-      dragRef.current = state;
-
-      const tick = () => {
-        const cur = dragRef.current;
-        if (!cur) return;
-        if (cur.active && cur.scrollEl) {
-          const bounds =
-            cur.scrollEl === document.scrollingElement
-              ? { top: 0, bottom: window.innerHeight }
-              : cur.scrollEl.getBoundingClientRect();
-          const edge = 48;
-          let scrolled = false;
-          if (cur.pointerY < bounds.top + edge) {
-            const ratio = Math.min(1, (bounds.top + edge - cur.pointerY) / edge);
-            cur.scrollEl.scrollTop -= Math.ceil(14 * ratio);
-            scrolled = true;
-          } else if (cur.pointerY > bounds.bottom - edge) {
-            const ratio = Math.min(1, (cur.pointerY - (bounds.bottom - edge)) / edge);
-            cur.scrollEl.scrollTop += Math.ceil(14 * ratio);
-            scrolled = true;
-          }
-          if (scrolled) syncVisuals(cur);
-        }
-        cur.frame = requestAnimationFrame(tick);
-      };
-      state.frame = requestAnimationFrame(tick);
+      frameRef.current = requestAnimationFrame(tick);
     },
-    [disabled, cleanup, syncVisuals],
+    [disabled, resetKey, cleanup, tick],
   );
 
   return (
@@ -341,7 +417,10 @@ export function DragHandle({
         if (!isDisabled) ctx?.startPointerDrag(rowKey, event.currentTarget, event);
       }}
       onPointerMove={event => ctx?.movePointerDrag(event.pointerId, event.clientX, event.clientY)}
-      onPointerUp={event => ctx?.finishPointerDrag(event.pointerId, true)}
+      onPointerUp={event => {
+        ctx?.movePointerDrag(event.pointerId, event.clientX, event.clientY);
+        ctx?.finishPointerDrag(event.pointerId, true);
+      }}
       onPointerCancel={event => ctx?.finishPointerDrag(event.pointerId, false)}
     >
       <IconDragHandleOutlineRegular size={16} />

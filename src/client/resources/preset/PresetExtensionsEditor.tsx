@@ -152,7 +152,7 @@ export function PresetExtensionsEditor({
           </button>
         ))}
       </nav>
-      <div className="airp-preset-extension-main airp-panel-enter" key={feature}>
+      <div className="airp-preset-extension-main" key={feature}>
         {feature === 'request' || feature === 'output' ? (
           (() => {
             const definition = definitions[feature],

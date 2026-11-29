@@ -12,19 +12,27 @@ import {
   sameHistory,
   variableChanges,
 } from './message-runtime-controller.js';
+import { DisclosureRow, IconChevronDownOutlineRegular } from '@deepseek-ai/dsh-client-ui-primitives';
+import { Collapsible } from '../ui/Collapsible.js';
+import { LoadingSkeleton } from '../ui/LoadingSkeleton.js';
+
+function declaredColorScheme(value: string): 'light' | 'dark' | undefined {
+  const schemes = value.split(/\s+/);
+  const light = schemes.includes('light');
+  const dark = schemes.includes('dark');
+  if (light !== dark) return dark ? 'dark' : 'light';
+}
 
 function hostColorScheme(): 'light' | 'dark' {
   const theme = document.documentElement.dataset.theme;
   if (document.body.hasAttribute('data-ds-dark-theme')) return 'dark';
   if (theme === 'dark' || theme === 'light') return theme;
-  const schemes = getComputedStyle(document.body).colorScheme.split(/\s+/);
-  const light = schemes.includes('light');
-  const dark = schemes.includes('dark');
-  if (light !== dark) return dark ? 'dark' : 'light';
-  return matchMedia('(prefers-color-scheme:dark)').matches ? 'dark' : 'light';
+  return declaredColorScheme(getComputedStyle(document.body).colorScheme) ??
+    (matchMedia('(prefers-color-scheme:dark)').matches ? 'dark' : 'light');
 }
 
 const unchanged = (left: unknown, right: unknown) => left === right || JSON.stringify(left) === JSON.stringify(right);
+const initialFrameHeight = 160;
 
 /** Shared sandbox page renderer for message HTML and explicitly configured status HTML. */
 function ReadyMessageFrame({
@@ -34,9 +42,11 @@ function ReadyMessageFrame({
   snapshot,
   controller,
   title = '消息中的交互页面',
+  animate = false,
   transparent = false,
   hideScrollbars = false,
   inheritFont = false,
+  onStatusChange,
 }: {
   text: string;
   identity: FrameIdentity;
@@ -44,16 +54,21 @@ function ReadyMessageFrame({
   snapshot: RuntimeSnapshot;
   controller: Controller;
   title?: string;
+  animate?: boolean;
   transparent?: boolean;
   hideScrollbars?: boolean;
   inheritFont?: boolean;
+  onStatusChange?: (status: 'loading' | 'ready' | 'error') => void;
 }) {
   const ref = useRef<HTMLIFrameElement>(null),
     snapshotRef = useRef(snapshot),
     synchronizeSnapshot = useRef<() => void>(),
-    [height, setHeight] = useState(160),
-    [scheme, setScheme] = useState<'light' | 'dark'>(hostColorScheme),
-    [error, setError] = useState('');
+    [height, setHeight] = useState(initialFrameHeight),
+    [error, setError] = useState(''),
+    [errorOpen, setErrorOpen] = useState(false),
+    [ready, setReady] = useState(false);
+  const statusRef = useRef(onStatusChange);
+  statusRef.current = onStatusChange;
   // Snapshot changes travel through the bridge and preserve the page's JavaScript state.
   const page = useMemo(() => {
     const frameIdentity = { ...identity, token: crypto.randomUUID() };
@@ -71,6 +86,13 @@ function ReadyMessageFrame({
   useLayoutEffect(() => {
     const frame = ref.current!;
     const { identity } = page;
+    let receivedHeight = false;
+    let failed = false;
+    setReady(false);
+    setHeight(initialFrameHeight);
+    setError('');
+    setErrorOpen(false);
+    statusRef.current?.('loading');
     let port: MessagePort | undefined;
     let sentSnapshot = page.initial;
     let sentViewport: number | undefined;
@@ -106,10 +128,18 @@ function ReadyMessageFrame({
       post({ type: 'airp:snapshot', snapshot: next });
     };
     synchronizeSnapshot.current = updateSnapshot;
+    const colorScheme = matchMedia('(prefers-color-scheme:dark)');
     const updateTheme = () => {
+      if (transparent) {
+        const nearest = declaredColorScheme(getComputedStyle(frame.parentElement!).colorScheme);
+        const scheme = nearest ?? hostColorScheme();
+        if (frame.style.colorScheme !== scheme) frame.style.colorScheme = scheme;
+      }
       if (!port) return;
       const style = getComputedStyle(frame);
-      const nextScheme = hostColorScheme();
+      const nextScheme = transparent
+        ? declaredColorScheme(style.colorScheme) ?? (style.colorScheme !== 'normal' && colorScheme.matches ? 'dark' : 'light')
+        : hostColorScheme();
       const theme = {
         type: 'airp:theme',
         dark: nextScheme === 'dark',
@@ -119,7 +149,6 @@ function ReadyMessageFrame({
       };
       if (!unchanged(sentTheme, theme)) {
         sentTheme = theme;
-        setScheme(nextScheme);
         post(theme);
       }
     };
@@ -151,10 +180,18 @@ function ReadyMessageFrame({
         if (data.type === 'airp:close') {
           port = undefined;
           nextPort.close();
-        } else if (data.type === 'airp:height' && Number.isFinite(data.height) && data.height > 0)
-          setHeight(Math.max(32, Math.ceil(data.height)));
-        else if (data.type === 'airp:error') setError(String(data.message));
-        else if (data.type === 'airp:request') {
+        } else if (data.type === 'airp:height' && Number.isFinite(data.height) && data.height >= 0) {
+          setHeight(data.height === 0 ? initialFrameHeight : Math.max(32, Math.ceil(data.height)));
+          if (!receivedHeight) {
+            receivedHeight = true;
+            setReady(true);
+            if (!failed) statusRef.current?.('ready');
+          }
+        } else if (data.type === 'airp:error') {
+          failed = true;
+          setError(String(data.message));
+          statusRef.current?.('error');
+        } else if (data.type === 'airp:request') {
           const reply = (result: Record<string, unknown>) => {
             if (port === nextPort) post({ type: 'airp:result', requestId: data.requestId, ...result });
           };
@@ -182,8 +219,8 @@ function ReadyMessageFrame({
     const observer = new MutationObserver(updateTheme);
     observer.observe(document.documentElement, { attributes: true });
     observer.observe(document.body, { attributes: true });
-    const colorScheme = matchMedia('(prefers-color-scheme:dark)');
     colorScheme.addEventListener('change', updateTheme);
+    updateTheme();
     return () => {
       removeEventListener('resize', updateViewport);
       removeEventListener('message', connect);
@@ -201,25 +238,41 @@ function ReadyMessageFrame({
   }, [snapshot]);
   return (
     <div data-airp-frame>
-      <iframe
-        ref={ref}
-        title={title}
-        sandbox="allow-scripts allow-forms allow-modals allow-downloads"
-        srcDoc={page.srcDoc}
-        style={{
-          width: '100%',
-          height,
-          border: 0,
-          display: 'block',
-          background: transparent ? 'transparent' : undefined,
-          colorScheme: transparent ? scheme : 'normal',
-        }}
-      />
+      <div
+        className="airp-frame-viewport"
+        data-ready={ready || undefined}
+        data-animate={animate || undefined}
+        style={animate ? { height } : undefined}
+      >
+        {!ready && (
+          <div className="airp-frame-loading">
+            <LoadingSkeleton variant="form" rows={2} label="正在初始化交互页面" />
+          </div>
+        )}
+        <iframe
+          ref={ref}
+          title={title}
+          className="airp-frame-document"
+          aria-hidden={!ready}
+          tabIndex={ready ? undefined : -1}
+          sandbox="allow-scripts allow-forms allow-modals allow-downloads"
+          srcDoc={page.srcDoc}
+          style={{
+            width: '100%',
+            height,
+            border: 0,
+            display: 'block',
+            background: transparent ? 'transparent' : undefined,
+            colorScheme: transparent ? undefined : 'normal',
+          }}
+        />
+      </div>
       {error && (
-        <details className="airp-message-render-error">
-          <summary>页面运行出现问题</summary>
-          <pre>{error}</pre>
-        </details>
+        <div className="airp-message-render-error">
+          <DisclosureRow icon={<IconChevronDownOutlineRegular size={14} />} title="页面运行出现问题"
+            open={errorOpen} expandable expandOnRowClick onToggle={() => setErrorOpen(value => !value)} />
+          <Collapsible open={errorOpen}><pre>{error}</pre></Collapsible>
+        </div>
       )}
     </div>
   );
@@ -232,9 +285,11 @@ export function MessageFrame(props: {
   snapshot: RuntimeSnapshot;
   controller: Controller;
   title?: string;
+  animate?: boolean;
   transparent?: boolean;
   hideScrollbars?: boolean;
   inheritFont?: boolean;
+  onStatusChange?: (status: 'loading' | 'ready' | 'error') => void;
 }) {
   const { controller, identity, snapshot, text } = props;
   const identityKey = JSON.stringify([
@@ -251,6 +306,12 @@ export function MessageFrame(props: {
     snapshot: RuntimeSnapshot;
   } | null>(null);
   const [error, setError] = useState('');
+  const statusRef = useRef(props.onStatusChange);
+  statusRef.current = props.onStatusChange;
+  useLayoutEffect(() => {
+    setError('');
+    statusRef.current?.('loading');
+  }, [controller, identityKey, text]);
   useEffect(() => {
     let active = true;
     getFrameHistory(controller, snapshot).then(
@@ -261,17 +322,24 @@ export function MessageFrame(props: {
         }
       },
       reason => {
-        if (active) setError(reason instanceof Error ? reason.message : String(reason));
+        if (active) {
+          setError(reason instanceof Error ? reason.message : String(reason));
+          statusRef.current?.('error');
+        }
       },
     );
     return () => {
       active = false;
     };
   }, [controller, snapshot, identityKey, text]);
+  const failure = error && <p role="alert">页面消息读取失败：{error}</p>;
   if (!history || history.controller !== controller || history.identityKey !== identityKey)
-    return error ? <p role="alert">页面消息读取失败：{error}</p> : <p role="status">正在加载页面…</p>;
+    return failure || <LoadingSkeleton variant="form" rows={2} label="正在读取页面消息" />;
   // Body changes replace the document only together with validated current history.
   return (
-    <ReadyMessageFrame key={identityKey} {...props} identityKey={identityKey} text={history.text} snapshot={history.snapshot} />
+    <>
+      <ReadyMessageFrame key={identityKey} {...props} identityKey={identityKey} text={history.text} snapshot={history.snapshot} />
+      {failure}
+    </>
   );
 }

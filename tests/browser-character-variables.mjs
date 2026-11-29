@@ -33,6 +33,7 @@ export const Menu=({open,items,onSelect,anchor})=>React.createElement('span',{},
 export const MenuSurface=React.forwardRef(({children,className,style},ref)=>React.createElement('div',{ref,className,style},children));
 export const MenuItemButton=({current,disabled,onSelect,children})=>React.createElement('button',{type:'button',role:'menuitem',disabled,'aria-current':current||undefined,onClick:onSelect},children);
 export const useDismissOnOutsidePointer=()=>{};
+export const MENU_TRANSITION_MS={enter:40,dismiss:80,replace:10,prepare:20};
 export const AnimatedRows=({children,className,role,label})=>React.createElement('div',{className,role,'aria-label':label},children);
 export const Tooltip=({children})=>children;
 export const Modal=({children,className,contentClassName,title,footer,closeLabel,onClose,headless})=>React.createElement('div',{role:'dialog','aria-label':title,className,style:{height:'calc(100vh - 24px)',margin:'12px auto',display:'flex',flexDirection:'column'}},headless?children:React.createElement(React.Fragment,{},React.createElement('div',{className:contentClassName,style:{display:'flex',flexDirection:'column'}},React.createElement('div',{},React.createElement('h2',{},title),React.createElement('button',{type:'button','aria-label':closeLabel,onClick:onClose},'×')),React.createElement('div',{style:{display:'flex',flexDirection:'column'}},children)),footer&&React.createElement('div',{style:{display:'flex',alignItems:'center',gap:8}},footer)));
@@ -167,7 +168,9 @@ try {
  assert.equal(await page.getByLabel('必填', { exact: true }).isChecked(), true, 'rename preserves required membership');
  await page.getByRole('button', { name: '字段 hp', exact: true }).click(); await page.getByRole('button', { name: '删除字段', exact: true }).click(); assert.equal(await page.getByLabel('初值 stats.hp', { exact: true }).count(), 0, 'delete removes the complete cached value, not only its definition');
  await page.getByRole('button', { name: '字段 stats', exact: true }).click();
- await page.locator('.airp-workspace-collection-value summary').filter({ hasText: '编辑 JSON' }).click(); const objectDraft = page.getByLabel('初值 stats JSON', { exact: true }); await objectDraft.fill('{broken'); await page.getByRole('button', { name: '应用初值 stats', exact: true }).click(); await page.getByRole('alert').waitFor();
+ const jsonDisclosure = page.getByRole('button', { name: '编辑 JSON stats', exact: true }); await jsonDisclosure.click(); const objectDraft = page.getByLabel('初值 stats JSON', { exact: true }); await objectDraft.fill('{broken');
+ await jsonDisclosure.click(); assert.equal(await objectDraft.evaluate(element => element.closest('.airp-collapsible-inner').inert), true, 'closed JSON editors stop accepting focus immediately');
+ await jsonDisclosure.click(); assert.equal(await objectDraft.inputValue(), '{broken', 'collapsing and reopening preserves the collection draft'); await page.getByRole('button', { name: '应用初值 stats', exact: true }).click(); await page.getByRole('alert').waitFor();
  await page.getByRole('button', { name: '字段 mood', exact: true }).click(); await pickSelectByIndex('初值 mood', 1);
  await page.getByRole('button', { name: '字段 stats', exact: true }).click(); await objectDraft.fill('{"memo":"via JSON"}'); await page.getByRole('button', { name: '应用初值 stats', exact: true }).click(); await page.getByRole('alert').filter({ hasText: '初值草稿已变化' }).waitFor();
  await page.getByRole('button', { name: '字段 memo', exact: true }).click(); assert.equal(await page.getByLabel('初值 stats.memo', { exact: true }).inputValue(), 'own note', 'stale collection drafts cannot overwrite a newer completed edit');

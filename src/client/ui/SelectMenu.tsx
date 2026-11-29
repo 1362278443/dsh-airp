@@ -62,6 +62,7 @@ export function SelectMenu({
   const triggerRef = useRef<HTMLButtonElement>(null);
   const surfaceRef = useRef<HTMLDivElement>(null);
   const useSearchSurface = searchable ?? options.length > 8;
+  const expanded = open && !disabled;
 
   const selected = useMemo(() => options.find(option => option.value === value), [options, value]);
   const filtered = useMemo(() => {
@@ -74,11 +75,10 @@ export function SelectMenu({
     );
   }, [options, query]);
 
-  useDismissOnOutsidePointer(rootRef, useSearchSurface && open, setOpen, surfaceRef);
+  useDismissOnOutsidePointer(rootRef, useSearchSurface && expanded, setOpen, surfaceRef);
 
   const closeAndFocus = () => {
     setOpen(false);
-    setQuery('');
     triggerRef.current?.focus({ preventScroll: true });
   };
 
@@ -88,7 +88,7 @@ export function SelectMenu({
   };
 
   useLayoutEffect(() => {
-    if (!useSearchSurface || !open) return;
+    if (!useSearchSurface || !expanded) return;
     const update = () => {
       const trigger = triggerRef.current;
       if (!trigger) return;
@@ -116,10 +116,10 @@ export function SelectMenu({
       window.removeEventListener('resize', update);
       window.removeEventListener('scroll', update, true);
     };
-  }, [useSearchSurface, open, align]);
+  }, [useSearchSurface, expanded, align]);
 
   useEffect(() => {
-    if (!useSearchSurface || !open) return;
+    if (!useSearchSurface || !expanded) return;
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === 'Escape') {
         event.preventDefault();
@@ -129,11 +129,11 @@ export function SelectMenu({
     };
     document.addEventListener('keydown', onKeyDown, true);
     return () => document.removeEventListener('keydown', onKeyDown, true);
-  }, [useSearchSurface, open]);
+  }, [useSearchSurface, expanded]);
 
   useEffect(() => {
-    if (!open) setQuery('');
-  }, [open]);
+    if (!expanded) setQuery('');
+  }, [expanded]);
 
   const trigger = (
     <button
@@ -142,13 +142,16 @@ export function SelectMenu({
       role="combobox"
       aria-label={ariaLabel}
       aria-haspopup="menu"
-      aria-expanded={open}
+      aria-expanded={expanded}
       data-value={value}
       data-size={size}
       disabled={disabled}
       className={`airp-select-trigger${selected ? '' : ' is-placeholder'}${className ? ` ${className}` : ''}`}
       onClick={() => {
-        if (!disabled) setOpen(prev => !prev);
+        if (!disabled) {
+          if (!expanded) setQuery('');
+          setOpen(!expanded);
+        }
       }}
     >
       <span className="airp-select-label">{selected ? selected.label : placeholder}</span>
@@ -159,7 +162,7 @@ export function SelectMenu({
   if (!useSearchSurface) {
     return (
       <Menu
-        open={open}
+        open={expanded}
         onClose={() => setOpen(false)}
         items={options.map(option => ({
           id: option.value,
@@ -184,7 +187,7 @@ export function SelectMenu({
   return (
     <span ref={rootRef} className="airp-select-wrap">
       {trigger}
-      {open &&
+      {expanded &&
         box &&
         createPortal(
           <MenuSurface
@@ -192,7 +195,6 @@ export function SelectMenu({
             data-airp=""
             role="menu"
             aria-label={ariaLabel}
-            phase="enter"
             compact={size === 'sm'}
             className="airp-select-surface"
             onClick={event => event.stopPropagation()}

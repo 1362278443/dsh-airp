@@ -15,6 +15,7 @@ import type { AssetSummary } from '../../shared/core/model.js';
 import type { SessionWorldbook, WorldbookSource } from '../../shared/core/protocol.js';
 import { PageEmpty, PageSearch } from '../ui/PageLayout.js';
 import { NoticeBar } from '../ui/NoticeBar.js';
+import { Collapsible } from '../ui/Collapsible.js';
 import { formatUserError } from '../ui/error-copy.js';
 const labels: Record<WorldbookSource, string> = {
   session: '本局附加',
@@ -46,16 +47,19 @@ export type ResourceChoiceProps = Common &
 function InheritedSources({ sources }: { sources: WorldbookSource[] }) {
   const [open, setOpen] = useState(false);
   return (
-    <DisclosureRow
-      icon={<IconChevronDownOutlineRegular size={14} />}
-      title="继承来源"
-      open={open}
-      expandable
-      expandOnRowClick
-      onToggle={() => setOpen(!open)}
-    >
-      <small>取消本局附加后，仍由{sources.map(source => labels[source]).join('、')}纳入。</small>
-    </DisclosureRow>
+    <>
+      <DisclosureRow
+        icon={<IconChevronDownOutlineRegular size={14} />}
+        title="继承来源"
+        open={open}
+        expandable
+        expandOnRowClick
+        onToggle={() => setOpen(!open)}
+      />
+      <Collapsible open={open}>
+        <small>取消本局附加后，仍由{sources.map(source => labels[source]).join('、')}纳入。</small>
+      </Collapsible>
+    </>
   );
 }
 export function ResourceChoice(props: ResourceChoiceProps) {

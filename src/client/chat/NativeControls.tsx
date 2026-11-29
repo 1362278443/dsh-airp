@@ -109,16 +109,15 @@ export function NativeSessionActions({ controller, sessionId, useInput, useSessi
       >
         <SessionMenuItems ctx={ctx} controller={controller} sessionId={sessionId} sessionPanelRequests={sessionPanelRequests} onDismiss={() => setMenu(false)} />
       </Menu>
-      <Modal
-        open={panel !== null}
-        title={panel ? sessionPanelTitles[panel] : ''}
+      {panel !== null && <Modal
+        open
+        title={sessionPanelTitles[panel]}
         closeLabel="关闭"
         onClose={closePanel}
         className="airp-modal airp-modal-xl airp-session-modal"
         contentClassName="airp-modal-content airp-session-modal-content"
       >
-        {panel && (
-          current ? (
+        {current ? (
             <SessionPanel key={`${sessionId}:${panel}`} kind={panel} state={scoped} controller={controller}
               draft={draft} onEditState={onEditState} />
           ) : state.error ? (
@@ -126,8 +125,8 @@ export function NativeSessionActions({ controller, sessionId, useInput, useSessi
           ) : (
             <LoadingSkeleton variant="form" rows={3} label={`正在加载${sessionPanelTitles[panel]}`} />
           )
-        )}
-      </Modal>
+        }
+      </Modal>}
       <ConfirmModal
         request={
           discard
@@ -259,11 +258,8 @@ export function NativeStoryDock({ controller, ctx, sessionId, useSession, openWo
     if (forked || !current || (projectedIds.size && !previewRows?.length)) lastPreview.current = null;
     else if (!projectedIds.size && !nativeRunning && !accepted) lastPreview.current = current;
   }, [forked, projectedIds, previewRows?.length, current, nativeRunning, accepted]);
-  if (!owned) return null;
-  if (!current)
-    return (
+  const loading = !current && owned ? (
       <div data-airp className="airp-dock-loading">
-        <ConversationNoticeHost controller={controller} sessionId={sessionId} />
         {state.error ? (
           <Button size="sm" variant="outline" onClick={() => void controller.select(sessionId)}>
             重新加载
@@ -275,17 +271,27 @@ export function NativeStoryDock({ controller, ctx, sessionId, useSession, openWo
           </span>
         )}
       </div>
-    );
+    ) : null;
   const scoped = { ...state, current, running: state.running || nativeRunning || !!current?.session.activeAttemptId };
-  const messages = current.messages;
-  const canRegenerate = messages.length > 0 && Boolean(current.session.characterId);
-  const canCandidate = messages.at(-1)?.role === 'assistant' && Boolean(current.session.characterId);
+  const messages = current?.messages ?? [];
+  const canRegenerate = messages.length > 0 && Boolean(current?.session.characterId);
+  const canCandidate = messages.at(-1)?.role === 'assistant' && Boolean(current?.session.characterId);
   const dockBusy = scoped.running || state.settingsBusy || state.messageBusy;
   return (
+    <>
+      {owned && <ConversationNoticeHost controller={controller} sessionId={sessionId} />}
+      {owned && (current ? (
     <section data-airp className="airp-native-dock" aria-label="角色聊天操作">
-      {preparing && <span role="status" className="airp-editor-footer-status">已发送，正在准备回复…</span>}
+      {preparing && (
+        <span role="status" className="airp-editor-footer-status">
+          <StateDot state="ongoing" size={14} />
+          <span>已发送，正在准备回复…</span>
+        </span>
+      )}
       {current.hasMore && (
-        <Button size="sm" variant="ghost" disabled={state.loading} onClick={() => void controller.loadOlder()}>
+        <Button size="sm" variant="ghost" disabled={state.loading} aria-busy={state.loading}
+          icon={state.loading ? <StateDot state="ongoing" size={14} /> : undefined}
+          onClick={() => void controller.loadOlder()}>
           {state.loading ? '正在加载…' : '加载更早消息'}
         </Button>
       )}
@@ -385,7 +391,8 @@ export function NativeStoryDock({ controller, ctx, sessionId, useSession, openWo
           )}
         </div>
       )}
-      <ConversationNoticeHost controller={controller} sessionId={sessionId} />
     </section>
+      ) : loading)}
+    </>
   );
 }

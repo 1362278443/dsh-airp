@@ -9,7 +9,7 @@ const bundle = await build({
   define: { __AIRP_FRAME_LIBRARIES__: JSON.stringify(libs) },
   plugins: [{ name: 'native-input-fixture', setup(builder) {
     builder.onResolve({ filter: /^@deepseek-ai\/dsh-client-ui-primitives$/ }, () => ({ path: 'primitives', namespace: 'fixture' }));
-    builder.onLoad({ filter: /.*/, namespace: 'fixture' }, () => ({ contents: 'import React from "react";export const Input=props=>React.createElement("input",props);export const Tag=({tone,className,children})=>React.createElement("span",{className,"data-tone":tone},children);export const StateDot=({state,className})=>React.createElement("span",{className,"data-state":state,"aria-hidden":"true"});', loader: 'js', resolveDir: process.cwd() }));
+    builder.onLoad({ filter: /.*/, namespace: 'fixture' }, () => ({ contents: 'import React from "react";export const Input=props=>React.createElement("input",props);export const Tag=({tone,className,children})=>React.createElement("span",{className,"data-tone":tone},children);export const StateDot=({state,className})=>React.createElement("span",{className,"data-state":state,"aria-hidden":"true"});export const DisclosureRow=({title,open,onToggle})=>React.createElement("button",{"aria-expanded":open,onClick:onToggle},title);export const IconChevronDownOutlineRegular=()=>React.createElement("span",{"aria-hidden":true});export const IconRefreshOutlineRegular=IconChevronDownOutlineRegular;', loader: 'js', resolveDir: process.cwd() }));
   } }],
 });
 const server = createServer((req, res) => {
@@ -31,16 +31,26 @@ try {
   await page.evaluate(() => window.configured());
   const toggle = page.getByRole('button', { name: '角色状态', exact: true });
   assert.equal(await page.locator('iframe').count(), 0, 'status does not execute before first opening');
+  await page.evaluate(() => window.delayStatusHistory());
   await toggle.click();
   const sidebar = page.getByRole('complementary');
   await sidebar.getByRole('heading', { name: '航班状态' }).waitFor();
   assert.equal(await sidebar.evaluate(node => getComputedStyle(node).backgroundColor), 'rgba(0, 0, 0, 0)', 'status contents leave the native sidebar surface visible');
   const frame = sidebar.frameLocator('iframe');
+  const refresh = sidebar.getByRole('button', { name: '刷新状态栏', exact: true });
+  await sidebar.getByRole('status', { name: '正在读取页面消息' }).waitFor();
+  assert.equal(await sidebar.getByText(/正在加载角色状态|正在加载页面/).count(), 0, 'loading does not insert duplicate status text');
+  assert.equal(await refresh.isDisabled(), true, 'refresh remains busy while history is being read');
+  assert.equal(await refresh.getAttribute('aria-busy'), 'true');
+  assert.equal(await sidebar.locator('iframe').count(), 0, 'unread history does not start authored scripts');
+  await page.evaluate(() => window.releaseStatusHistory());
   await frame.locator('#score').filter({ hasText: '9' }).waitFor();
   await page.frames().find(candidate => candidate !== page.mainFrame()).waitForFunction(() =>
     getComputedStyle(document.getElementById('default-font')).fontFamily === 'Georgia, sans-serif', undefined, { timeout: 3000 });
   assert.equal(await frame.locator('#authored-font').evaluate(node => getComputedStyle(node).fontFamily), 'monospace');
   assert.equal(await frame.locator('#counter').evaluate(() => window.count), 1, 'empty conversation runs authored HTML');
+  await page.waitForFunction(() => document.querySelector('[data-airp-status-sidebar] button[aria-label="刷新状态栏"]').getAttribute('aria-busy') === 'false');
+  assert.equal(await refresh.isEnabled(), true, 'a real ready and height handshake ends loading');
   await frame.locator('#counter').click();
   await page.waitForFunction(() => document.querySelector('iframe').getBoundingClientRect().height > 1000);
   const scroll = sidebar.locator('.airp-status-sidebar-scroll');
@@ -69,8 +79,21 @@ try {
   await frame.getByRole('button', { name: '查看次数' }).waitFor();
   assert.equal(await frame.locator('#counter').evaluate(() => window.count), 1, 'switching sessions resets script state');
   await frame.locator('#counter').click();
-  await sidebar.getByRole('button', { name: '刷新状态栏' }).click();
+  await page.evaluate(() => window.delayStatusHistory());
+  await refresh.click();
+  await sidebar.getByRole('status', { name: '正在读取页面消息' }).waitFor();
+  assert.equal(await refresh.isDisabled(), true, 'manual refresh stays busy until the replacement frame is ready');
+  await page.evaluate(() => window.releaseStatusHistory());
   await frame.getByRole('button', { name: '查看次数' }).waitFor();
+  await page.waitForFunction(() => document.querySelector('[data-airp-status-sidebar] button[aria-label="刷新状态栏"]').getAttribute('aria-busy') === 'false');
+  assert.equal(await frame.locator('#counter').evaluate(() => window.count), 1, 'explicit refresh restarts the authored page once');
+  await page.evaluate(() => window.failNextStatusHistory());
+  await refresh.click();
+  await sidebar.getByRole('alert').waitFor();
+  assert.equal(await refresh.isEnabled(), true, 'history failure ends loading and allows retry');
+  await refresh.click();
+  await frame.getByRole('button', { name: '查看次数' }).waitFor();
+  await page.waitForFunction(() => document.querySelector('[data-airp-status-sidebar] button[aria-label="刷新状态栏"]').getAttribute('aria-busy') === 'false');
   await page.evaluate(() => window.switchCharacter());
   await sidebar.getByRole('heading', { name: '另一角色状态' }).waitFor();
   await frame.locator('#other').waitFor();

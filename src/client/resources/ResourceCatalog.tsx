@@ -13,11 +13,12 @@ import {
   IconAgentPresetOutlineRegular,
   IconUsersOutlineRegular,
   IconChevronRightOutlineRegular,
+  StateDot,
 } from '@deepseek-ai/dsh-client-ui-primitives';
 import type { AssetSummary } from '../../shared/core/model.js';
 import { API_PATHS } from '../../shared/core/protocol.js';
 import { rpc, importFile } from '../core/api.js';
-import type { CatalogResult, ResourceController } from './resource-controller.js';
+import type { CatalogResult, CatalogScreen, ResourceController } from './resource-controller.js';
 import type { ManagedKind } from './resource-edit.js';
 import { ResourceField, ResourcePagination } from './ResourceControls.js';
 import { PageEmpty, PageSearch, PageToolbar } from '../ui/PageLayout.js';
@@ -72,6 +73,14 @@ export function ResourceCatalog({
     page = Math.min(view.page, pages - 1);
   const pageAssets = matches.slice(page * view.pageSize, (page + 1) * view.pageSize);
   const locked = busy || deleteMany;
+  const controlsLocked = locked || view.opening;
+  const operationLabel = {
+    import: '正在导入…',
+    duplicate: '正在复制…',
+    export: '正在导出…',
+    delete: '正在删除…',
+    rename: '正在保存名称…',
+  };
   function select(items: AssetSummary[], toggle = false) {
     if (locked) return;
     const selected = new Map(view.selected);
@@ -113,7 +122,7 @@ export function ResourceCatalog({
     }
   }
   async function bulk(operation: 'duplicate' | 'export' | 'delete') {
-    if (!view.selected.size || !controller.beginCatalogOperation(kind)) return;
+    if (!view.selected.size || !controller.beginCatalogOperation(kind, operation)) return;
     const items = [...view.selected.values()],
       selected = new Map(view.selected),
       failures: CatalogResult['failures'] = [];
@@ -144,8 +153,12 @@ export function ResourceCatalog({
       setDeleteMany(false);
     }
   }
-  const run = async (operation: () => Promise<unknown>) => {
-    if (!controller.beginCatalogOperation(kind)) return;
+  const run = async (
+    operation: () => Promise<unknown>,
+    label: CatalogScreen['operation'],
+    assetId: string | null = null,
+  ) => {
+    if (!controller.beginCatalogOperation(kind, label, assetId)) return;
     let error = '';
     try {
       await operation();
@@ -157,23 +170,23 @@ export function ResourceCatalog({
     }
   };
   function action(action: string, asset: AssetSummary) {
-    if (locked) return;
+    if (controlsLocked) return;
     setMenu(null);
     setError('');
     if (action === 'rename') {
       setRename(asset);
       setName(asset.name);
     }
-    if (action === 'duplicate') void run(() => rpc('duplicateAsset', { kind, id: asset.id }));
+    if (action === 'duplicate') void run(() => rpc('duplicateAsset', { kind, id: asset.id }), 'duplicate', asset.id);
     if (action === 'delete') setDeleting(asset);
-    if (action === 'export') void run(() => download([asset], false));
+    if (action === 'export') void run(() => download([asset], false), 'export', asset.id);
   }
   return (
     <>
       <PageToolbar
         search={
           <PageSearch
-            disabled={locked}
+            disabled={controlsLocked}
             label={`搜索${resourceLabels[kind]}`}
             placeholder={`搜索${resourceLabels[kind]}名称`}
             value={view.query}
@@ -189,7 +202,7 @@ export function ResourceCatalog({
             <Button
               variant="outline"
               icon={<IconChecklistOutlineRegular size={16} />}
-              disabled={locked}
+              disabled={controlsLocked}
               onClick={() => {
                 controller.setCatalogScreen(kind, { managing: !view.managing, selected: new Map() });
                 setResults(null);
@@ -200,19 +213,19 @@ export function ResourceCatalog({
             </Button>
             <Button
               variant="outline"
-              icon={<IconPlusOutlineRegular size={16} />}
-              disabled={locked}
+              icon={busy && view.operation === 'import' ? <StateDot state="ongoing" size={16} /> : <IconPlusOutlineRegular size={16} />}
+              disabled={controlsLocked}
               onClick={() => input.current?.click()}
             >
-              导入
+              {busy && view.operation === 'import' ? '导入中…' : '导入'}
             </Button>
             <Button
               variant="primary"
-              icon={<IconPlusOutlineRegular size={16} />}
-              disabled={locked}
+              icon={view.opening && view.openingId === null ? <StateDot state="ongoing" size={16} /> : <IconPlusOutlineRegular size={16} />}
+              disabled={controlsLocked}
               onClick={() => onOpen()}
             >
-              新建{resourceLabels[kind]}
+              {view.opening && view.openingId === null ? '正在新建…' : `新建${resourceLabels[kind]}`}
             </Button>
             <input
               hidden
@@ -223,11 +236,12 @@ export function ResourceCatalog({
                 const file = event.target.files?.[0] ?? null;
                 event.target.value = '';
                 if (file)
-                  void run(() =>
-                    importFile(
+                  void run(
+                    () => importFile(
                       { kind, format: file.name.toLowerCase().endsWith('.png') ? 'png' : 'json', filename: file.name },
                       file,
                     ),
+                    'import',
                   );
               }}
             />
@@ -240,31 +254,31 @@ export function ResourceCatalog({
             已选 {view.selected.size} 个{resourceLabels[kind]}
           </span>
           <div className="airp-batch-actions">
-            <Button size="sm" variant="outline" disabled={locked || !pageAssets.length} onClick={() => select(pageAssets)}>
+            <Button size="sm" variant="outline" disabled={controlsLocked || !pageAssets.length} onClick={() => select(pageAssets)}>
               全选本页
             </Button>
-            <Button size="sm" variant="outline" disabled={locked || !matches.length} onClick={() => select(matches)}>
+            <Button size="sm" variant="outline" disabled={controlsLocked || !matches.length} onClick={() => select(matches)}>
               选择全部（{matches.length}）
             </Button>
             <Button
               size="sm"
               variant="ghost"
-              disabled={locked || !view.selected.size}
+              disabled={controlsLocked || !view.selected.size}
               onClick={() => controller.setCatalogScreen(kind, { selected: new Map() })}
             >
               清空
             </Button>
-            <Button size="sm" variant="outline" disabled={locked || !view.selected.size} onClick={() => void bulk('duplicate')}>
-              复制
+            <Button size="sm" variant="outline" icon={busy && view.operation === 'duplicate' ? <StateDot state="ongoing" size={14} /> : undefined} disabled={controlsLocked || !view.selected.size} onClick={() => void bulk('duplicate')}>
+              {busy && view.operation === 'duplicate' ? '复制中…' : '复制'}
             </Button>
-            <Button size="sm" variant="outline" disabled={locked || !view.selected.size} onClick={() => void bulk('export')}>
-              导出 ZIP
+            <Button size="sm" variant="outline" icon={busy && view.operation === 'export' ? <StateDot state="ongoing" size={14} /> : undefined} disabled={controlsLocked || !view.selected.size} onClick={() => void bulk('export')}>
+              {busy && view.operation === 'export' ? '导出中…' : '导出 ZIP'}
             </Button>
             <Button
               size="sm"
               variant="outline"
               className="airp-danger-action"
-              disabled={locked || !view.selected.size}
+              disabled={controlsLocked || !view.selected.size}
               onClick={() => setDeleteMany(true)}
             >
               删除
@@ -272,6 +286,12 @@ export function ResourceCatalog({
           </div>
         </div>
       </Collapsible>
+      {busy && (
+        <div className="airp-editor-footer-status" role="status" aria-live="polite">
+          <StateDot state="ongoing" size={14} />
+          <span>{view.operation ? operationLabel[view.operation] : '正在执行操作…'}</span>
+        </div>
+      )}
       {results && (
         <NoticeBar
           tone={results.failures.length ? 'error' : 'info'}
@@ -296,7 +316,7 @@ export function ResourceCatalog({
         );
       })()}
       <div
-        className="airp-resource-scroll airp-panel-enter"
+        className="airp-resource-scroll"
         ref={scroll}
         onScroll={event => controller.setCatalogScreen(kind, { scrollTop: event.currentTarget.scrollTop })}
       >
@@ -325,7 +345,7 @@ export function ResourceCatalog({
         {!assets ? (
           <LoadingSkeleton variant="list" rows={5} label={`正在加载${resourceLabels[kind]}`} />
         ) : (
-          <>
+          <div>
             <div className="airp-catalog-caption">
               <span>{`${matches.length} 个${resourceLabels[kind]}`}</span>
               <span>按名称排序</span>
@@ -345,7 +365,7 @@ export function ResourceCatalog({
                 resetKey={`${kind}:${view.query}:${page}:${view.pageSize}`}
               >
                 {pageAssets.map(asset => (
-                  <div className="airp-catalog-row" role="listitem" data-row-key={asset.id} key={asset.id}>
+                  <div className="airp-catalog-row" role="listitem" aria-busy={view.openingId === asset.id || (busy && view.operationAssetId === asset.id)} data-row-key={asset.id} key={asset.id}>
                     {view.managing && (
                       <Checkbox
                         className="airp-catalog-select airp-visually-hidden-label"
@@ -358,14 +378,14 @@ export function ResourceCatalog({
                     <button
                       className="airp-catalog-open"
                       aria-pressed={view.managing ? view.selected.has(asset.id) : undefined}
-                      disabled={locked}
+                      disabled={locked || (view.opening && view.openingId === asset.id)}
                       onClick={() => (view.managing ? select([asset], true) : onOpen(asset.id))}
                     >
                       <span className="airp-resource-icon">
                         <Icon size={20} />
                       </span>
                       <span className="airp-catalog-name">{asset.name}</span>
-                      {!view.managing && <IconChevronRightOutlineRegular size={16} />}
+                      {!view.managing && (view.opening && view.openingId === asset.id ? <StateDot state="ongoing" size={16} /> : <IconChevronRightOutlineRegular size={16} />)}
                     </button>
                     {!view.managing && (
                       <Menu
@@ -377,8 +397,8 @@ export function ResourceCatalog({
                           <Button
                             size="sm"
                             aria-label={`${asset.name}：更多操作`}
-                            disabled={locked}
-                            icon={<IconEllipsisOutlineRegular size={16} />}
+                            disabled={controlsLocked}
+                            icon={busy && view.operationAssetId === asset.id ? <StateDot state="ongoing" size={16} /> : <IconEllipsisOutlineRegular size={16} />}
                             onClick={() => setMenu(menu === asset.id ? null : asset.id)}
                           />
                         }
@@ -396,10 +416,10 @@ export function ResourceCatalog({
                 ))}
               </AnimatedRows>
             )}
-          </>
+          </div>
         )}
       </div>
-      <fieldset disabled={locked} className="airp-catalog-pagination">
+      <fieldset disabled={controlsLocked} className="airp-catalog-pagination">
         <ResourcePagination
           page={page}
           pages={pages}
@@ -426,6 +446,7 @@ export function ResourceCatalog({
             <Button
               variant="primary"
               disabled={busy || !name.trim()}
+              icon={busy ? <StateDot state="ongoing" size={14} /> : undefined}
               onClick={() =>
                 void run(async () => {
                   const asset = await rpc('getAsset', { kind, id: rename.id });
@@ -438,10 +459,10 @@ export function ResourceCatalog({
                     data: { data: asset.data, bindings: asset.bindings },
                   });
                   setRename(null);
-                })
+                }, 'rename', rename.id)
               }
             >
-              保存
+              {busy ? '保存中…' : '保存'}
             </Button>
           }
         >
@@ -471,14 +492,15 @@ export function ResourceCatalog({
                 variant="primary"
                 className="airp-danger-action"
                 disabled={busy}
+                icon={busy ? <StateDot state="ongoing" size={14} /> : undefined}
                 onClick={() =>
                   void run(async () => {
                     await controller.deleteResource(kind, deleting);
                     setDeleting(null);
-                  })
+                  }, 'delete', deleting.id)
                 }
               >
-                删除
+                {busy ? '删除中…' : '删除'}
               </Button>
             </>
           }
@@ -506,7 +528,7 @@ export function ResourceCatalog({
               <Button variant="ghost" disabled={busy} onClick={() => setDeleteMany(false)}>
                 取消
               </Button>
-              <Button variant="primary" className="airp-danger-action" disabled={busy} onClick={() => void bulk('delete')}>
+              <Button variant="primary" className="airp-danger-action" icon={busy ? <StateDot state="ongoing" size={14} /> : undefined} disabled={busy} onClick={() => void bulk('delete')}>
                 {busy ? '删除中…' : `删除 ${view.selected.size} 项`}
               </Button>
             </>

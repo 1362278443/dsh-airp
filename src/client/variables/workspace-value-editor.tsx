@@ -1,8 +1,9 @@
 import { useEffect, useMemo, useState } from 'react';
-import { Button, Input } from '@deepseek-ai/dsh-client-ui-primitives';
+import { Button, DisclosureRow, IconChevronDownOutlineRegular, Input } from '@deepseek-ai/dsh-client-ui-primitives';
 import type { JsonValue } from '../../shared/core/model.js';
 import { SelectMenu } from '../ui/SelectMenu.js';
 import { NoticeBar } from '../ui/NoticeBar.js';
+import { Collapsible } from '../ui/Collapsible.js';
 import { formatUserError } from '../ui/error-copy.js';
 import type { VariableOperation } from '../../shared/variables/variables.js';
 import { formatVariablePath } from '../../shared/variables/variable-path.js';
@@ -69,6 +70,7 @@ function EditableValue({ field, disabled, revision, apply, report }: Props) {
   const [draft, setDraft] = useState({ baseline: canonical, text: canonical, revision }),
     [error, setError] = useState(''),
     [busy, setBusy] = useState(false);
+  const [jsonOpen, setJsonOpen] = useState(false);
   const clean = draft.text === draft.baseline || draft.text === canonical;
   if (draft.baseline !== canonical && clean) setDraft({ baseline: canonical, text: canonical, revision });
   const text = draft.baseline !== canonical && clean ? canonical : draft.text,
@@ -213,8 +215,16 @@ function EditableValue({ field, disabled, revision, apply, report }: Props) {
                 </Button>
               )}
             </div>
-            <details>
-              <summary aria-label={`编辑 JSON ${name}`}>编辑 JSON</summary>
+            <DisclosureRow
+              className="airp-workspace-json-disclosure"
+              icon={<IconChevronDownOutlineRegular size={14} />}
+              title={`编辑 JSON ${name}`}
+              open={jsonOpen}
+              expandable
+              expandOnRowClick
+              onToggle={() => setJsonOpen(open => !open)}
+            />
+            <Collapsible open={jsonOpen} keepMounted>
               <textarea
                 aria-label={`初值 ${name} JSON`}
                 value={text}
@@ -243,7 +253,7 @@ function EditableValue({ field, disabled, revision, apply, report }: Props) {
                   取消
                 </Button>
               </div>
-            </details>
+            </Collapsible>
           </div>
           {actions}
         </>

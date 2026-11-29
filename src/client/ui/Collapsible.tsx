@@ -1,4 +1,5 @@
-import { useEffect, useLayoutEffect, useRef, type ReactNode } from 'react';
+import { useLayoutEffect, useRef, type ReactNode } from 'react';
+import { useExitPresence } from './motion.js';
 
 export interface CollapsibleProps {
   open: boolean;
@@ -11,7 +12,8 @@ export interface CollapsibleProps {
 /** Smooth CSS grid-row expand/collapse wrapper; `keepMounted` preserves iframe/DOM state while marking hidden content `inert`. */
 export function Collapsible({ open, keepMounted = false, className = '', id, children }: CollapsibleProps) {
   const innerRef = useRef<HTMLDivElement>(null);
-  const mounted = keepMounted || open;
+  const present = useExitPresence(open);
+  const mounted = keepMounted || present;
 
   useLayoutEffect(() => {
     const el = innerRef.current;
@@ -19,11 +21,6 @@ export function Collapsible({ open, keepMounted = false, className = '', id, chi
     el.inert = !open;
   }, [open, mounted]);
 
-  useEffect(() => {
-    const el = innerRef.current;
-    if (!el) return;
-    el.inert = !open;
-  }, [open]);
 
   return (
     <div id={id} className={`airp-collapsible${className ? ` ${className}` : ''}`} data-open={open ? 'true' : 'false'}>

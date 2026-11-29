@@ -1,5 +1,6 @@
 import { useId, useState } from 'react';
 import { Button, DisclosureRow, IconChevronDownOutlineRegular, IconCloseOutlineRegular } from '@deepseek-ai/dsh-client-ui-primitives';
+import { Collapsible } from './Collapsible.js';
 
 export interface NoticeBarProps {
   tone: 'error' | 'warning' | 'info';
@@ -50,13 +51,14 @@ export function NoticeBar({ tone, message, detail, action, onDismiss, className 
             expandable
             expandOnRowClick
             onToggle={() => setOpen(v => !v)}
-          >
+          />
+          <Collapsible open={open}>
             <ul className="airp-notice-details">
               {details.map((line, index) => (
                 <li key={index}>{line}</li>
               ))}
             </ul>
-          </DisclosureRow>
+          </Collapsible>
         </div>
       )}
     </div>

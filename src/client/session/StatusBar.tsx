@@ -1,4 +1,6 @@
-import { useMemo, useState, useSyncExternalStore } from 'react';
+import { useCallback, useMemo, useState, useSyncExternalStore } from 'react';
+import { IconRefreshOutlineRegular, StateDot } from '@deepseek-ai/dsh-client-ui-primitives';
+import { LoadingSkeleton } from '../ui/LoadingSkeleton.js';
 import type { Context } from '@deepseek-ai/cordis';
 import type { Controller } from '../core/controller.js';
 import type { RuntimeSnapshot } from '../../shared/core/message-runtime.js';
@@ -58,7 +60,14 @@ function StatusBarSidebarFrame({
   status: CharacterStatusBar;
 }) {
   const [reloadNonce, setReloadNonce] = useState(0);
+  const [refreshSnapshot, setRefreshSnapshot] = useState<{ source: RuntimeSnapshot; value: RuntimeSnapshot } | null>(null);
+  const frameSnapshot = refreshSnapshot?.source === snapshot ? refreshSnapshot.value : snapshot;
   const identity = useStatusFrameIdentity(sessionId, snapshot);
+  const [frameState, setFrameState] = useState<{ identity: typeof identity; status: 'loading' | 'ready' | 'error' } | null>(null);
+  const frameStatus = frameState?.identity === identity ? frameState.status : 'loading';
+  const onFrameStatus = useCallback((status: 'loading' | 'ready' | 'error') => {
+    setFrameState({ identity, status });
+  }, [identity]);
   const title = status.title.trim() || '角色状态';
   const characterName =
     typeof snapshot.characterData.name === 'string'
@@ -80,9 +89,15 @@ function StatusBarSidebarFrame({
           className="airp-status-sidebar-action"
           aria-label="刷新状态栏"
           title="重新加载状态栏"
-          onClick={() => setReloadNonce(value => value + 1)}
+          aria-busy={frameStatus === 'loading'}
+          disabled={frameStatus === 'loading'}
+          onClick={() => {
+            setFrameState({ identity, status: 'loading' });
+            setRefreshSnapshot({ source: snapshot, value: { ...snapshot } });
+            setReloadNonce(value => value + 1);
+          }}
         >
-          ↻
+          {frameStatus === 'loading' ? <StateDot state="ongoing" size={14} /> : <IconRefreshOutlineRegular size={14} />}
         </button>
       </header>
       <div className="airp-status-sidebar-scroll">
@@ -92,11 +107,12 @@ function StatusBarSidebarFrame({
             controller={controller}
             text={status.html}
             identity={identity}
-            snapshot={snapshot}
+            snapshot={frameSnapshot}
             title={title}
             transparent
             hideScrollbars
             inheritFont
+            onStatusChange={onFrameStatus}
           />
         </section>
       </div>
@@ -124,7 +140,8 @@ export function StatusBarSidebarTab({
   if (!current || !current.runtime) {
     return (
       <div data-airp data-airp-status-sidebar className="airp-status-sidebar-empty">
-        <p>正在加载角色状态…</p>
+        {state.error ? <p role="alert">角色状态读取失败：{state.error}</p> :
+          <LoadingSkeleton variant="form" rows={3} label="正在加载角色状态" />}
       </div>
     );
   }

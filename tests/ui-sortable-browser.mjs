@@ -37,7 +37,9 @@ import { SortableList, DragHandle } from './src/client/ui/SortableList.tsx';
 
 function App() {
   const [items, setItems] = useState(['A', 'B', 'C', 'D']);
+  const [longItems, setLongItems] = useState(() => Array.from({ length: 32 }, (_, index) => 'long-' + index));
   const [disabled, setDisabled] = useState(false);
+  const [mounted, setMounted] = useState(true);
   const [moves, setMoves] = useState<string[]>([]);
   const reorder = (from: number, to: number) => {
     setMoves(prev => [...prev, from + '->' + to]);
@@ -51,16 +53,33 @@ function App() {
   return (
     <div data-airp style={{ padding: 24, maxWidth: 420 }}>
       <button type="button" onClick={() => setDisabled(v => !v)}>{disabled ? 'enable' : 'disable'}</button>
-      <SortableList rowKeys={items} resetKey="list" disabled={disabled} onReorder={reorder}>
+      <button type="button" onClick={() => setMounted(v => !v)}>{mounted ? 'hide list' : 'show list'}</button>
+      {mounted && <SortableList rowKeys={items} resetKey="list" disabled={disabled} onReorder={reorder}>
         {items.map(key => (
           <div key={key} data-row-key={key} className="airp-sortable-item" style={{ display: 'flex', alignItems: 'center', gap: 10, height: 48, padding: '0 12px', marginBottom: 8, border: '0.5px solid #ddd', borderRadius: 8, background: '#fff' }}>
             <DragHandle rowKey={key} disabled={disabled} label={'拖动 ' + key} />
             <span>Item {key}</span>
           </div>
         ))}
-      </SortableList>
+      </SortableList>}
       <div data-order>{items.join(',')}</div>
       <div data-moves>{moves.join(';')}</div>
+      <div data-long-scroll style={{ height: 200, overflowY: 'auto', marginTop: 20 }}>
+        <SortableList rowKeys={longItems} resetKey="long-list" disabled={disabled} onReorder={(from, to) => setLongItems(prev => {
+          const next = [...prev];
+          const [moved] = next.splice(from, 1);
+          next.splice(to, 0, moved);
+          return next;
+        })}>
+          {longItems.map(key => (
+            <div key={key} data-row-key={key} style={{ display: 'flex', alignItems: 'center', height: 48, marginBottom: 8 }}>
+              <DragHandle rowKey={key} label={'拖动 ' + key} />
+              <span>{key}</span>
+            </div>
+          ))}
+        </SortableList>
+      </div>
+      <div data-long-order>{longItems.join(',')}</div>
     </div>
   );
 }
@@ -113,6 +132,13 @@ try {
   page.on('pageerror', e => errors.push(e.message));
   await page.goto('http://127.0.0.1:' + server.address().port);
 
+  const waitForDragCleanup = async () => {
+    await page.locator('.airp-drag-ghost').waitFor({ state: 'detached' });
+    await page.locator('.airp-drop-line').waitFor({ state: 'detached' });
+    assert.equal(await page.locator('[data-dragging="true"]').count(), 0);
+    assert.equal(await page.locator('html.airp-dragging-active').count(), 0);
+  };
+
   const handleA = page.getByRole('button', { name: '拖动 A' });
   const rowC = page.locator('[data-row-key="C"]');
   const aBox = await handleA.boundingBox();
@@ -127,6 +153,7 @@ try {
   assert.equal(await page.locator('[data-order]').textContent(), 'A,B,C,D');
 
   // 2. Drag A below C shows ghost + drop-line + source dragging attr, then reorders cleanly.
+  await handleA.focus();
   await page.mouse.move(aBox.x + aBox.width / 2, aBox.y + aBox.height / 2);
   await page.mouse.down();
   await page.mouse.move(aBox.x + aBox.width / 2, cBox.y + cBox.height - 4, { steps: 8 });
@@ -135,10 +162,18 @@ try {
   assert.equal(await page.locator('.airp-drag-ghost').getAttribute('data-airp'), '', 'drag ghost carries data-airp');
   assert.equal(await page.locator('.airp-drop-line').getAttribute('data-airp'), '', 'drop line carries data-airp');
   assert.equal(await page.locator('[data-row-key="A"]').getAttribute('data-dragging'), 'true');
+  assert.equal(await page.locator('.airp-drag-ghost').evaluate(el => el.inert), true, 'the preview cannot receive focus or interaction');
+  await page.waitForFunction(() => {
+    const line = document.querySelector('.airp-drop-line')?.getBoundingClientRect();
+    const row = document.querySelector('[data-row-key="C"]')?.getBoundingClientRect();
+    return line && row && Math.abs(line.left - row.left) < 1 && Math.abs(line.top - (row.bottom - 1)) < 1;
+  });
   await page.mouse.up();
-  assert.equal(await page.locator('.airp-drag-ghost').count(), 0);
   assert.equal(await page.locator('.airp-drop-line').count(), 0);
+  assert.equal(await page.locator('[data-row-key="A"]').getAttribute('data-dragging'), null);
+  await waitForDragCleanup();
   assert.equal(await page.locator('[data-order]').textContent(), 'B,C,A,D');
+  assert.equal(await handleA.evaluate(el => document.activeElement === el), true, 'reordering preserves the focused handle');
 
   // 2b. Pressing Escape while dragging cancels drag AND stops propagation so parent modals stay open.
   const dHandle = page.getByRole('button', { name: '拖动 D' });
@@ -181,8 +216,98 @@ try {
   await page.getByRole('button', { name: 'disable' }).click();
   assert.equal(await bHandle.isDisabled(), true);
 
+  await page.mouse.move(bBox.x + bBox.width / 2, bBox.y + bBox.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(bBox.x + bBox.width / 2, dBox.y + dBox.height - 4, { steps: 6 });
+  await page.mouse.up();
+  await waitForDragCleanup();
+  assert.equal(await page.locator('[data-order]').textContent(), 'B,C,A,D');
+  await page.getByRole('button', { name: 'enable', exact: true }).click();
+
+  // 6. Auto-scroll runs while the pointer is stationary, then drops at the
+  // current scrolled geometry rather than stale coordinates from pointermove.
+  const longHandle = page.getByRole('button', { name: '拖动 long-0', exact: true });
+  await longHandle.scrollIntoViewIfNeeded();
+  const longHandleBox = await longHandle.boundingBox();
+  const scrollBox = await page.locator('[data-long-scroll]').boundingBox();
+  const dragX = longHandleBox.x + longHandleBox.width / 2;
+  await page.mouse.move(dragX, longHandleBox.y + longHandleBox.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(dragX, scrollBox.y + scrollBox.height - 8, { steps: 5 });
+  await page.waitForFunction(() => document.querySelector('[data-long-scroll]').scrollTop > 280);
+  await page.mouse.move(dragX, scrollBox.y + scrollBox.height / 2);
+  await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  const landing = await page.locator('[data-long-scroll]').evaluate(el => {
+    const bounds = el.getBoundingClientRect();
+    const center = bounds.top + bounds.height / 2;
+    const row = [...el.querySelectorAll('[data-row-key]')].find(row => row.getBoundingClientRect().bottom > center);
+    const box = row.getBoundingClientRect();
+    return { index: Number(row.dataset.rowKey.slice(5)), y: box.top + box.height * 0.75 };
+  });
+  await page.mouse.move(dragX, landing.y);
+  await page.mouse.up();
+  await waitForDragCleanup();
+  const expectedLongOrder = Array.from({ length: 32 }, (_, index) => 'long-' + index);
+  expectedLongOrder.splice(0, 1);
+  expectedLongOrder.splice(landing.index, 0, 'long-0');
+  assert.equal(await page.locator('[data-long-order]').textContent(), expectedLongOrder.join(','));
+
+  // 7. Pointer cancellation releases capture and never commits a reorder.
+  await bHandle.scrollIntoViewIfNeeded();
+  const cancelBox = await bHandle.boundingBox();
+  const cancelTarget = await page.locator('[data-row-key="D"]').boundingBox();
+  await page.evaluate(() => window.addEventListener('pointerdown', event => { window.__dragPointerId = event.pointerId; }, { once: true }));
+  await page.mouse.move(cancelBox.x + cancelBox.width / 2, cancelBox.y + cancelBox.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(cancelBox.x + cancelBox.width / 2, cancelTarget.y + cancelTarget.height - 4, { steps: 5 });
+  await page.locator('.airp-drag-ghost').waitFor();
+  await page.evaluate(() => window.dispatchEvent(new PointerEvent('pointercancel', { pointerId: window.__dragPointerId })));
+  await page.mouse.up();
+  await waitForDragCleanup();
+  assert.equal(await bHandle.evaluate(el => el.hasPointerCapture(window.__dragPointerId)), false);
+  assert.equal(await page.locator('[data-order]').textContent(), 'B,C,A,D');
+
+  // 8. Reduced motion drops immediately, including a final move and release
+  // that need not have a rendering frame between them.
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  const rapidBox = await dHandle.boundingBox();
+  const rapidTarget = await page.locator('[data-row-key="B"]').boundingBox();
+  await page.mouse.move(rapidBox.x + rapidBox.width / 2, rapidBox.y + rapidBox.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(rapidBox.x + rapidBox.width / 2, rapidTarget.y + 4);
+  await page.mouse.up();
+  assert.equal(await page.locator('.airp-drag-ghost').count(), 0);
+  await waitForDragCleanup();
+  assert.equal(await page.locator('[data-order]').textContent(), 'D,B,C,A');
+  await page.emulateMedia({ reducedMotion: 'no-preference' });
+
+  // 9. Unmounting a dragging list removes its frame, capture and overlays.
+  const unmountBox = await dHandle.boundingBox();
+  const unmountTarget = await page.locator('[data-row-key="A"]').boundingBox();
+  await page.mouse.move(unmountBox.x + unmountBox.width / 2, unmountBox.y + unmountBox.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(unmountBox.x + unmountBox.width / 2, unmountTarget.y + unmountTarget.height - 4, { steps: 5 });
+  await page.locator('.airp-drag-ghost').waitFor();
+  await page.getByRole('button', { name: 'hide list', exact: true }).evaluate(el => el.click());
+  await page.mouse.up();
+  await waitForDragCleanup();
+  assert.equal(await page.locator('[data-order]').textContent(), 'D,B,C,A');
+
+  // 10. Unmounting during the drop return also removes the inert preview.
+  await page.getByRole('button', { name: 'show list', exact: true }).click();
+  const dropHandle = page.getByRole('button', { name: '拖动 A' });
+  const dropHandleBox = await dropHandle.boundingBox();
+  const dropTargetBox = await page.locator('[data-row-key="D"]').boundingBox();
+  await page.mouse.move(dropHandleBox.x + dropHandleBox.width / 2, dropHandleBox.y + dropHandleBox.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(dropHandleBox.x + dropHandleBox.width / 2, dropTargetBox.y + 4, { steps: 5 });
+  await page.locator('.airp-drag-ghost').waitFor();
+  await page.mouse.up();
+  await page.getByRole('button', { name: 'hide list', exact: true }).evaluate(el => el.click());
+  await waitForDragCleanup();
+  assert.equal(await page.locator('[data-order]').textContent(), 'A,D,B,C');
   assert.deepEqual(errors, []);
-  console.log('SortableList browser checks passed: tap threshold, ghost+drop-line reorder, blur cleanup, pointer-only (no keyboard mode), disabled guard.');
+  console.log('SortableList browser checks passed: tap threshold, inert preview and line position, reorder, Escape/blur/pointercancel/unmount cleanup, auto-scroll landing, pointer-only input, disabled guard, reduced motion.');
 } finally {
   await browser.close();
   await new Promise(resolve => server.close(resolve));

@@ -3,6 +3,7 @@ import { MarkdownText } from '@deepseek-ai/dsh-client-ui-primitives';
 import type { ComponentProps } from 'react';
 import type { Controller } from '../core/controller.js';
 import type { RuntimeSnapshot } from '../../shared/core/message-runtime.js';
+import { LoadingSkeleton } from '../ui/LoadingSkeleton.js';
 import { splitMessageContent } from './message-parts.js';
 import { renderMessageHtml, messageBaseCss } from './message-html.js';
 import { MessageFrame } from './MessageFrame.js';
@@ -35,13 +36,14 @@ function ContentFrame({ part, text, ...props }: MessageContentProps & { part: nu
     }),
     [props.sessionId, props.messageId, props.candidateId, part],
   );
-  if (!props.snapshot) return <MarkdownText text={text} labels={props.labels} />;
+  if (!props.snapshot) return <LoadingSkeleton variant="form" rows={2} label="正在读取页面消息" />;
   return (
     <MessageFrame
       controller={props.controller}
       text={text}
       identity={identity}
       snapshot={props.snapshot}
+      animate
       transparent
       inheritFont
     />

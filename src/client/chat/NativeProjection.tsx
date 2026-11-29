@@ -1,5 +1,5 @@
 import { UserMessageBubble } from '@deepseek-ai/dsh-client-ui-primitives';
-import { cloneElement, useCallback, useEffect, useRef, useSyncExternalStore } from 'react';
+import { cloneElement, useCallback, useEffect, useMemo, useRef, useSyncExternalStore } from 'react';
 import type { ComponentType, ReactNode } from 'react';
 import type { Context } from '@deepseek-ai/cordis';
 import type { SessionEventLike, SessionEventSource } from '@deepseek-ai/dsh-api-session-controller/client';
@@ -8,10 +8,12 @@ import type { AssistantBlock, ConversationNodeDefinition } from '@deepseek-ai/ds
 import type { StoredEntry } from '@deepseek-ai/dsh-client-ui-slots';
 import type { MessageId } from '@deepseek-ai/dsh-llm/brand';
 import type { SessionId } from '@deepseek-ai/dsh-session/types';
+import type { RuntimeSnapshot } from '../../shared/core/message-runtime.js';
 import type { NativeMessageMarker, NativeProjectionRevision } from '../../shared/core/protocol.js';
 import type { Controller } from '../core/controller.js';
 import { NativeMessageContent } from './NativeMessageContent.js';
 import { MessageContent } from './MessageContent.js';
+import { splitMessageContent } from './message-parts.js';
 import { observeNativeMessageHistory } from './native-message-history.js';
 import { composeNativeUserFactory } from './native-content-composer.js';
 import { MessageActions, MessageActionIcons } from './MessageActions.js';
@@ -418,6 +420,11 @@ export function NativeOpeningActions({
   );
 }
 
+function PendingNativeBody({ text, fallback, children }: { text: string; fallback: ReactNode; children: ReactNode }) {
+  const hasFrame = useMemo(() => text.includes('<') && splitMessageContent(text).some(part => part.kind === 'frame'), [text]);
+  return hasFrame ? children : fallback;
+}
+
 function NativeHistoryRow({
   controller,
   marker,
@@ -469,14 +476,17 @@ function CanonicalNode(
   const nativeRunning =
     !!lifecycle && (lifecycle.running || lifecycle.awaitingFirstTurn || lifecycle.pendingSubmissions.length > 0);
   const current = state.current?.session.id === props.sessionId ? state.current : null;
-  const unloaded = (marker: NativeMessageMarker) =>
+  const unloaded = (marker: NativeMessageMarker, content: ReactNode = <Original {...native} />) =>
     current && marker.messagePosition !== undefined ? (
       <NativeHistoryRow controller={controller} marker={marker} beforePosition={current.beforePosition}>
-        <Original {...native} />
+        {content}
       </NativeHistoryRow>
     ) : (
-      <Original {...native} />
+      content
     );
+  const unloadedBody = (marker: NativeMessageMarker, content: ReactNode) => unloaded(marker, (
+    <PendingNativeBody text={marker.text} fallback={<Original {...native} />}>{content}</PendingNativeBody>
+  ));
   if (
     (native.node.kind === 'context' || native.node.kind === 'turn-trigger') &&
     ['dsh-airp-operation', 'dsh-airp-projection'].includes(
@@ -546,8 +556,8 @@ function CanonicalNode(
       if (markers.some(marker => marker.status === 'streaming' && marker.targetMessageId === native.node.id))
         return null;
       const message = current?.messages.find(message => message.id === marker.messageId);
-      if (!message && marker.status === 'settled' && !marker.deleted) return unloaded(marker);
-      const display = current?.display.find(item => item.messageId === marker.messageId);
+      if (marker.status !== 'settled' || (!message && marker.deleted)) return <Original {...native} />;
+      const display = message ? current?.display.find(item => item.messageId === marker.messageId) : undefined;
       const blocks: AssistantBlock[] = [];
       const reasoning = display?.reasoning ?? marker.reasoning;
       if (reasoning) blocks.push({ kind: 'reasoning', text: reasoning });
@@ -560,9 +570,21 @@ function CanonicalNode(
           data: { ...data, blocks, ...(data.finalNode ? { finalNode: { ...data.finalNode, blocks } } : {}) },
         },
       };
+      const body = (
+        <NativeMessageContent
+          Original={Original}
+          controller={controller}
+          sessionId={props.sessionId}
+          messageId={marker.messageId}
+          candidateId={message?.role === 'assistant' ? message.selectedCandidateId : marker.messageId}
+          snapshot={message ? current?.runtime : undefined}
+          native={rendered}
+        />
+      );
+      if (!message) return unloadedBody(marker, body);
       const Renderer = userRenderer();
       const opening =
-        message && Renderer && !marker.nativeMessageIds?.length && native.node.location.kind === 'session';
+        Renderer && !marker.nativeMessageIds?.length && native.node.location.kind === 'session';
       const actions = opening ? (
         <NativeOpeningActions
           ctx={ctx}
@@ -573,7 +595,7 @@ function CanonicalNode(
           t={native.t}
         />
       ) : null;
-      return message && marker.status === 'settled' ? (
+      return (
         <>
           <MessageActions
             controller={controller}
@@ -581,20 +603,10 @@ function CanonicalNode(
             message={message}
             nativeRunning={nativeRunning}
           >
-            <NativeMessageContent
-              Original={Original}
-              controller={controller}
-              sessionId={props.sessionId}
-              messageId={message.id}
-              candidateId={message.role === 'assistant' ? message.selectedCandidateId : message.id}
-              snapshot={current?.runtime}
-              native={rendered}
-            />
+            {body}
           </MessageActions>
           {actions && <div className="airp-opening-actions">{actions}</div>}
         </>
-      ) : (
-        <Original {...native} />
       );
     }
     const data = native.node.data;
@@ -622,21 +634,54 @@ function CanonicalNode(
       (marker.messageId === native.node.id || marker.nativeMessageIds?.includes(native.node.id)),
   );
   if (marker?.deleted) return null;
-  const message = marker && current?.messages.find(message => message.id === marker.messageId);
-  if (!message) return marker ? unloaded(marker) : <Original {...native} />;
-  const text = current?.display.find(item => item.messageId === marker.messageId)?.text ?? marker.text;
-  const node = { ...native.node, data: { ...native.node.data, content: [{ type: 'text' as const, text }] } };
-  const bubble = nativeUserBubble(Original, { ...native, node });
+  if (!marker) return <Original {...native} />;
+  const message = current?.messages.find(message => message.id === marker.messageId);
+  const display = message ? current?.display.find(item => item.messageId === marker.messageId) : undefined;
+  const text = display?.text ?? marker.text;
+  const node = message
+    ? { ...native.node, data: { ...native.node.data, content: [{ type: 'text' as const, text }] } }
+    : native.node;
+  const body = (
+    <ProjectedUserMessage
+      Original={Original}
+      native={{ ...native, node }}
+      controller={controller}
+      ctx={ctx}
+      messageId={marker.messageId}
+      message={message}
+      text={text}
+      snapshot={message ? current?.runtime : undefined}
+      nativeRunning={nativeRunning}
+    />
+  );
+  return message ? body : unloadedBody(marker, body);
+}
+
+function ProjectedUserMessage({
+  Original, native, controller, ctx, messageId, message, text, snapshot, nativeRunning,
+}: {
+  Original: ComponentType<ChatNodeViewProps>;
+  native: ChatNodeViewProps;
+  controller: Controller;
+  ctx: Context;
+  messageId: string;
+  message?: Message;
+  text: string;
+  snapshot?: RuntimeSnapshot;
+  nativeRunning: boolean;
+}) {
+  const { sessionId } = native;
+  const bubble = nativeUserBubble(Original, native);
   const richText = (
     <UserMessageBubble data-message-bubble="" data-text-interaction-source="">
       <MessageContent
         text={text}
         labels={{ code: { copyLabel: '复制', copiedLabel: '已复制' }, footnotes: '脚注' }}
         controller={controller}
-        sessionId={props.sessionId}
-        messageId={message.id}
-        candidateId={message.role === 'assistant' ? message.selectedCandidateId : message.id}
-        snapshot={current?.runtime}
+        sessionId={sessionId}
+        messageId={messageId}
+        candidateId={messageId}
+        snapshot={snapshot}
       />
     </UserMessageBubble>
   );
@@ -645,23 +690,26 @@ function CanonicalNode(
     richText,
   ) as typeof native.renderFactorySlot;
   const actions = bubble.props.actions;
-  return (
-    <MessageActions controller={controller} sessionId={props.sessionId} message={message} nativeRunning={nativeRunning}>
-      {cloneElement(bubble, {
-        ...{ renderFactorySlot: richFactory },
-        actions: () =>
+  const body = cloneElement(bubble, {
+    ...{ renderFactorySlot: richFactory },
+    actions: message
+      ? () =>
           insertNativeActions(
             actions(messageText(message)),
             <MessageActionIcons
               controller={controller}
-              sessionId={props.sessionId}
+              sessionId={sessionId}
               message={message}
               nativeRunning={nativeRunning}
               ctx={ctx}
-              onRestoreDraft={value => restoreComposerDraft(ctx, props.sessionId, value)}
+              onRestoreDraft={value => restoreComposerDraft(ctx, sessionId, value)}
             />,
-          ),
-      })}
+          )
+      : actions,
+  });
+  return message ? (
+    <MessageActions controller={controller} sessionId={sessionId} message={message} nativeRunning={nativeRunning}>
+      {body}
     </MessageActions>
-  );
+  ) : body;
 }

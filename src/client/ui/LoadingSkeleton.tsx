@@ -8,7 +8,7 @@ export interface LoadingSkeletonProps {
 export function LoadingSkeleton({ variant, rows = variant === 'cards' ? 6 : 4, label = '加载中' }: LoadingSkeletonProps) {
   const items = Array.from({ length: rows }, (_, index) => index);
   return (
-    <div className={`airp-skeleton airp-skeleton--${variant}`} role="status" aria-label={label} aria-busy="true">
+    <div data-airp className={`airp-skeleton airp-skeleton--${variant}`} role="status" aria-label={label} aria-busy="true">
       {variant === 'cards'
         ? items.map(index => (
             <div key={index} className="airp-skeleton-card">
