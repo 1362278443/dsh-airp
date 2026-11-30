@@ -5,14 +5,24 @@ import type {
   GenerationReceipt,
   ImportRequest,
   ImportResult,
+  KnownMessage,
   NativeMessageMarker,
   RpcOperations,
   RpcOperation,
   SessionView,
 } from '../../shared/core/protocol.js';
 import type { ApiError, JsonObject } from '../../shared/core/model.js';
-import { knownSessionMessages, SESSION_WINDOW_HEADER, unpackSessionWindow, usesSessionWindow } from '../../shared/core/session-window.js';
-import type { SessionWindow } from '../../shared/core/session-window.js';
+import {
+  knownDisplayHashes,
+  knownMessageCandidates,
+  knownSessionBase,
+  knownSessionMessages,
+  SESSION_WINDOW_VERSION,
+  SESSION_WINDOW_HEADER,
+  type SessionWindow,
+  unpackSessionWindow,
+  usesSessionWindow,
+} from '../../shared/core/session-window.js';
 import { SnapshotWireCache } from '../../shared/core/snapshot-wire.js';
 import type {
   VariableFullRead,
@@ -257,22 +267,33 @@ export async function rpc<K extends RpcOperation>(
 ): Promise<RpcOperations[K]['result']> {
   const sessionWindow = usesSessionWindow(op);
   const cache = sessionWindow || op === 'messageRuntime' || op === 'getRuntimeHistoryPage' ? snapshotFields.capture() : undefined;
+  const baseMeta = sessionWindow && base ? knownSessionBase(base) : undefined;
+  const messageEdit = op === 'editMessage' || op === 'selectVariant';
+  let cacheMessages: KnownMessage[] | undefined;
+  if (sessionWindow && base) {
+    if (baseMeta && messageEdit && 'messageId' in input && typeof input.messageId === 'string') {
+      cacheMessages = knownMessageCandidates(base, input.messageId);
+    } else if (!baseMeta || op !== 'updateSessionResources') {
+      cacheMessages = knownSessionMessages(base);
+    }
+  }
   const snapshotCache = cache && {
-    hashes: [...cache.keys()],
-    ...(sessionWindow && op !== 'getSession' && base ? { messages: knownSessionMessages(base) } : {}),
+    hashes: baseMeta && base && messageEdit
+      ? knownDisplayHashes(base, cache) : [...cache.keys()],
+    ...(baseMeta ? { base: baseMeta } : {}),
+    ...(cacheMessages?.length ? { messages: cacheMessages } : {}),
   };
   const packed = await responseValue<unknown>(
     await fetch(API_PATHS.rpc, {
       method: 'POST',
       credentials: 'same-origin',
-      headers: { 'Content-Type': 'application/json', ...(sessionWindow ? { [SESSION_WINDOW_HEADER]: '1' } : {}) },
+      headers: { 'Content-Type': 'application/json', ...(sessionWindow ? { [SESSION_WINDOW_HEADER]: SESSION_WINDOW_VERSION } : {}) },
       body: JSON.stringify({ op, ...input, ...(snapshotCache ? { snapshotCache } : {}) }),
       signal,
     }),
   );
   const value = cache ? snapshotFields.unpack(packed, cache) : packed;
-  const result = (sessionWindow && (value as SessionWindow).format === 'airp-session-window-1'
-    ? unpackSessionWindow(value as SessionWindow, base) : value) as RpcOperations[K]['result'];
+  const result = (sessionWindow ? unpackSessionWindow(value as SessionWindow, base) : value) as RpcOperations[K]['result'];
   if ((op === 'variables.update' || op === 'variables.replace') && (result as VariableWrite).succeeded.length) {
     const query = input as RpcOperations['variables.update']['request'];
     for (const listener of variableRefreshListeners) {

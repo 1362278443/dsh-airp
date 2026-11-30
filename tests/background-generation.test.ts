@@ -6,7 +6,7 @@ import { Routes } from '../src/host/bridge/routes.js';
 import { defaultView } from '../src/host/runtime/sessions.js';
 import { nativeGeneration } from './helpers/native-generation.js';
 import type { GenerationStatus, NativeMessageMarker } from '../src/shared/core/protocol.js';
-import { knownSessionMessages, SESSION_WINDOW_HEADER, unpackSessionWindow } from '../src/shared/core/session-window.js';
+import { knownSessionMessages, SESSION_WINDOW_HEADER, SESSION_WINDOW_VERSION, unpackSessionWindow } from '../src/shared/core/session-window.js';
 import { SnapshotWireCache } from '../src/shared/core/snapshot-wire.js';
 
 test('AIRP returns a small receipt before the model finishes; disconnect and duplicate submission do not stop or repeat it', async context => {
@@ -35,7 +35,7 @@ test('AIRP returns a small receipt before the model finishes; disconnect and dup
   fixture.storage.insertMessage(sessionId, { id: messageId, sessionId, position: 1, revision: 1, role: 'assistant', speaker: 'Mira', candidates: [candidate(target, 'original'), candidate(randomUUID(), oldText)], selectedCandidateId: target });
   const attemptId = randomUUID();
   const input = { sessionId, expectedRevision: fixture.storage.getSession(sessionId).revision, requestId: attemptId, action: 'candidate', view: defaultView() };
-  const post = (path: string, body: unknown, signal?: AbortSignal) => handlers.get(`/api/airp/${path}`)!(new Request(`http://fixture.invalid/api/airp/${path}`, { method: 'POST', headers: { [SESSION_WINDOW_HEADER]: '1' }, body: JSON.stringify(body), signal }));
+  const post = (path: string, body: unknown, signal?: AbortSignal) => handlers.get(`/api/airp/${path}`)!(new Request(`http://fixture.invalid/api/airp/${path}`, { method: 'POST', headers: { [SESSION_WINDOW_HEADER]: SESSION_WINDOW_VERSION }, body: JSON.stringify(body), signal }));
   const disconnect = new AbortController();
   const markers = () => fixture.agent.session.snapshotEvents().flatMap(event => {
     if (event.type !== 'user/message' || event.data.source.kind !== 'dsh-airp-projection') return [];
@@ -44,6 +44,16 @@ test('AIRP returns a small receipt before the model finishes; disconnect and dup
     return [JSON.parse(block.text) as NativeMessageMarker];
   });
   try {
+    for (const version of [null, '1']) {
+      const headers = new Headers();
+      if (version !== null) headers.set(SESSION_WINDOW_HEADER, version);
+      const stale = await handlers.get('/api/airp/rpc')!(new Request('http://fixture.invalid/api/airp/rpc', {
+        method: 'POST', headers, body: JSON.stringify({ op: 'editMessage', sessionId, expectedRevision: input.expectedRevision, messageId, text: 'unexpected write' }),
+      }));
+      assert.equal(stale.status, 400);
+      assert.match((await stale.json()).error.message, /会话窗口协议版本不匹配/);
+      assert.equal(fixture.storage.getSession(sessionId).revision, input.expectedRevision);
+    }
     const originalBody = await (await post('rpc', { op: 'getSession', sessionId })).text();
     assert.equal(originalBody.split(oldText).length, 2, 'the old candidate must occur only once in the initial response');
     const original = unpackSessionWindow(JSON.parse(originalBody).value);
@@ -85,7 +95,7 @@ test('AIRP returns a small receipt before the model finishes; disconnect and dup
     const cache = new SnapshotWireCache();
     cache.rememberText(projected.textHash, projected.text);
     const confirmed = cache.capture();
-    const refreshedBody = await (await post('rpc', { op: 'getSession', sessionId, knownMessages, snapshotCache: { hashes: [...confirmed.keys()] } })).text();
+    const refreshedBody = await (await post('rpc', { op: 'getSession', sessionId, snapshotCache: { messages: knownMessages, hashes: [...confirmed.keys()] } })).text();
     assert.ok(Buffer.byteLength(refreshedBody) < 16_384, 'refresh must not retransmit the native output, unchanged history, or host replay data');
     assert.equal(refreshedBody.includes(replyText), false);
     const refreshed = unpackSessionWindow(cache.unpack(JSON.parse(refreshedBody).value, confirmed) as Parameters<typeof unpackSessionWindow>[0], original);

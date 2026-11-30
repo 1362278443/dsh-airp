@@ -22,7 +22,7 @@ import type { SessionListState, SessionSnapshot } from '@deepseek-ai/dsh-api-ses
 import { SessionPanel, sessionPanelTitles, type SessionPanelKind } from '../session/SessionPanel.js';
 import type { SessionEditState } from '../session/session-form-state.js';
 import { NativeOpeningActions, useNativeMarkers, useNativeRevision } from './NativeProjection.js';
-import { matchesNativeProjection } from './projection-sync.js';
+import { syncNativeProjection } from './projection-sync.js';
 import type { SessionView } from '../../shared/core/protocol.js';
 import { BlankSessionSwitchers } from '../session/SessionSwitchers.js';
 import type { Controller } from '../core/controller.js';
@@ -229,12 +229,8 @@ export function NativeStoryDock({ controller, ctx, sessionId, useSession, openWo
       if (revision || markers.some(marker => marker.sessionId === sessionId)) void controller.load();
       return;
     }
-    controller.observeGeneration(sessionId, nativeRunning, markers);
-    const current = controller.snapshot().current;
-    const matches = (view: SessionView) => matchesNativeProjection(view, markers, revision);
-    if (prev?.sessionId === sessionId && prev.owned && current?.session.id === sessionId && matches(current) &&
-      (prev.nativeRunning === nativeRunning || nativeRunning || (revision && !current.session.activeAttemptId))) return;
-    void controller.refreshProjection(sessionId, revision, matches);
+    void syncNativeProjection(controller, sessionId, markers, revision, nativeRunning,
+      prev?.sessionId === sessionId && prev.owned ? prev.nativeRunning : undefined);
   }, [controller, sessionId, owned, markers, revision, nativeRunning]);
   const current = state.current?.session.id === sessionId ? state.current : null;
   const forked = !!current?.session.forkedFrom;

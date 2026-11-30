@@ -18,13 +18,14 @@ import {
   validateImportRequest,
   validateKnownMessages,
   validateRpcRequest,
+  validateSessionWindowBase,
   validateWireHash,
 } from '../../shared/core/protocol.js';
 import { zip } from '../assets/zip.js';
 import { makeCoverThumbnail } from '../assets/thumbnail.js';
 import type { ZipEntry } from '../assets/zip.js';
 import type { SessionView } from '../../shared/core/protocol.js';
-import { packSessionWindow, SESSION_WINDOW_HEADER, usesSessionWindow } from '../../shared/core/session-window.js';
+import { packSessionWindow, SESSION_WINDOW_VERSION, SESSION_WINDOW_HEADER, usesSessionWindow } from '../../shared/core/session-window.js';
 import { packSnapshotFields, SNAPSHOT_WIRE_LIMIT } from '../../shared/core/snapshot-wire.js';
 import { Storage } from '../storage/storage.js';
 import { contentHash } from '../storage/file-json.js';
@@ -102,11 +103,15 @@ export class Routes {
     };
     register('/api/airp/rpc', ['POST'], 'buffered', async request => {
       const { snapshotCache, ...body } = objectValue(await readJson(request));
+      const sessionWindow = typeof body.op === 'string' && usesSessionWindow(body.op);
+      if (sessionWindow && request.headers.get(SESSION_WINDOW_HEADER) !== SESSION_WINDOW_VERSION)
+        throw new ContractError('会话窗口协议版本不匹配，请刷新页面');
       const cache = snapshotCache === undefined ? undefined : objectOf({
         hashes: (value, path) => {
           if (Array.isArray(value) && value.length > SNAPSHOT_WIRE_LIMIT) throw new ContractError('快照缓存超过上限');
           return arrayOf(validateWireHash)(value, path);
         },
+        base: optional(validateSessionWindowBase),
         messages: optional(validateKnownMessages),
       })(snapshotCache);
       const rpc = validateRpcRequest(body);
@@ -304,8 +309,13 @@ export class Routes {
         await this.native.sync(rpc.sessionId, value as SessionView);
       if ((rpc.op === 'saveAsset' || rpc.op === 'renameAsset' || rpc.op === 'deleteAsset') && rpc.kind === 'character')
         await this.native.syncCharacterWorkspaces();
-      const payload = request.headers.get(SESSION_WINDOW_HEADER) === '1' && usesSessionWindow(rpc.op)
-        ? packSessionWindow(value as SessionView, candidate => contentHash(JSON.stringify(candidate)), cache?.messages ?? (rpc.op === 'getSession' ? rpc.knownMessages : undefined))
+      const mutatedMessageId = rpc.op === 'editMessage' || rpc.op === 'selectVariant' ? rpc.messageId : undefined;
+      const payload = sessionWindow
+        ? packSessionWindow(value as SessionView, contentHash, {
+            known: cache?.messages,
+            base: cache?.base,
+            mutatedMessageId,
+          })
         : value;
       const response = Response.json({ ok: true, value: cache ? packSnapshotFields(payload, new Set(cache.hashes), contentHash) : payload }, { headers });
       if (rpc.op === 'getSession' && !signal.aborted) this.sessions.runner?.prewarmTokenizer?.();

@@ -9,6 +9,8 @@ import { randomUUID } from 'node:crypto';
 import assert from 'node:assert/strict';
 register();
 const { Storage } = await import('../src/host/storage/storage.ts'), { AssetService } = await import('../src/host/assets/assets.ts'), { CompatRunner } = await import('../src/host/runtime/compat-runner.ts'), { VariableService } = await import('../src/host/variables/service.ts');
+const { packSessionWindow } = await import('../src/shared/core/session-window.ts');
+const { contentHash } = await import('../src/host/storage/file-json.ts');
 const { variableWriteResponse } = await import('../src/shared/variables/variables.ts');
 const root = await mkdtemp(join(tmpdir(), 'airp-tree-browser-')), storage = await Storage.open(root), runner = new CompatRunner(), assets = new AssetService(storage);
 await assets.ensureDefaults();
@@ -51,7 +53,7 @@ const server = createServer(async (req, res) => {
   if (req.url === '/api/airp/rpc') {
    let body = ''; for await (const bytes of req) body += String(bytes); const input = JSON.parse(body);
    let value;
-   if (input.op === 'getSession' || input.op === 'getMessagesPage') { if (failRefresh) { failRefresh = false; throw Error('fixture history refresh unavailable'); } value = await view(input.beforePosition, input.sessionId); }
+   if (input.op === 'getSession' || input.op === 'getMessagesPage') { if (failRefresh) { failRefresh = false; throw Error('fixture history refresh unavailable'); } value = packSessionWindow(await view(input.beforePosition, input.sessionId), contentHash, { base: input.snapshotCache?.base, known: input.snapshotCache?.messages }); }
    else if (input.op === 'variables.get') value = await service.read({ ...context, sessionId: input.sessionId }, { target: input.target });
    else if (input.op === 'variables.update') { writes.push(structuredClone(input)); value = variableWriteResponse(await service.update({ ...context, sessionId: input.sessionId }, { target: input.target, operations: input.operations, expectedRevision: input.expectedRevision }),input.responseMode); }
    else throw new Error(`unexpected operation ${input.op}`);

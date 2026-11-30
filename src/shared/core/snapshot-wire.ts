@@ -1,3 +1,5 @@
+import { SESSION_WINDOW_FORMAT } from './session-window.js';
+
 type RecordNode = Record<string, unknown>;
 type FieldPath = string[];
 
@@ -78,18 +80,23 @@ export function packSnapshotFields(value: unknown, known: ReadonlySet<string>, h
     stash(['display', String(index), 'text']);
     stash(['display', String(index), 'reasoning']);
   }
-  if (body.format === 'airp-session-window-1' && Array.isArray(body.messages)) {
-    for (const [index, message] of body.messages.entries()) {
-      const path = ['messages', String(index)];
-      if (node(message)?.role === 'user') stash([...path, 'text'], true);
-      const candidates = node(message)?.candidates;
-      if (Array.isArray(candidates)) for (const candidate of candidates.keys()) {
-        stash([...path, 'candidates', String(candidate), 'value', 'text'], true);
-        stash([...path, 'candidates', String(candidate), 'value', 'reasoning'], true);
+  if (body.format === SESSION_WINDOW_FORMAT) {
+    const stashMessageList = (rootPath: FieldPath, list: unknown) => {
+      if (!Array.isArray(list)) return;
+      for (const [index, message] of list.entries()) {
+        const path = [...rootPath, String(index)];
+        if (node(message)?.role === 'user') stash([...path, 'text'], true);
+        const candidates = node(message)?.candidates;
+        if (Array.isArray(candidates)) for (const candidate of candidates.keys()) {
+          stash([...path, 'candidates', String(candidate), 'value', 'text'], true);
+          stash([...path, 'candidates', String(candidate), 'value', 'reasoning'], true);
+        }
       }
-    }
+    };
+    stashMessageList(['messages'], body.messages);
+    stashMessageList(['messagesDelta', 'upserted'], node(body.messagesDelta)?.upserted);
   }
-  if (!body.session) stash(['messages']);
+  if (!body.session && !body.sessionPatch) stash(['messages']);
   return references.length ? { format: FORMAT, body, references, values } satisfies SnapshotPacket : value;
 }
 

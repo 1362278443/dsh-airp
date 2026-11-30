@@ -6,6 +6,7 @@ import test from 'node:test';
 import { pathToFileURL } from 'node:url';
 import { buildSync } from 'esbuild';
 import { Routes } from '../src/host/bridge/routes.js';
+import { SESSION_WINDOW_HEADER, SESSION_WINDOW_VERSION } from '../src/shared/core/session-window.js';
 import type { CompatRunner } from '../src/host/runtime/compat-runner.js';
 import { validateWorkerRequest, workerResponseValidator } from '../src/shared/core/compat.js';
 import type { CompileResult } from '../src/shared/core/compat.js';
@@ -53,13 +54,16 @@ test('getSession responds before warmup, and repeat reads warm only their curren
     return async () => {};
   } } } };
   const routes = new Routes(ctx as never, null as never, null as never, {
-    getSession: () => runner.run('display', null, stamp), runner,
+    getSession: async (id: string) => ({ session: { id, revision: 1, activeAttemptId: null, updatedAt: 1 },
+      variables: { worker: await runner.run('display', null, stamp) }, messages: [], display: [], warnings: [],
+      hasMore: false, beforePosition: null, globalsRevision: 1, globals: {}, worldbooks: [] }), runner,
   } as never, null as never, { close: async () => {} } as never);
   routes.register();
   context.after(() => routes.close());
+  const sessionId = crypto.randomUUID();
   const read = async () => {
     const response = await handlers.get('/api/airp/rpc')!(new Request('http://test/api/airp/rpc', {
-      method: 'POST', body: JSON.stringify({ op: 'getSession', sessionId: crypto.randomUUID() }),
+      method: 'POST', headers: { [SESSION_WINDOW_HEADER]: SESSION_WINDOW_VERSION }, body: JSON.stringify({ op: 'getSession', sessionId }),
     }));
     assert.equal(response.status, 200);
     return response.json();
@@ -68,7 +72,7 @@ test('getSession responds before warmup, and repeat reads warm only their curren
   assert.deepEqual(jobs.map(job => job.op), ['display']);
   await nextTurn();
   assert.deepEqual(jobs.map(job => job.op), ['display', 'warmTokenizer']);
-  assert.equal(await jobs[1].result, first.value);
+  assert.equal(await jobs[1].result, first.value.variables.worker);
   assert.deepEqual(await read(), first);
   await nextTurn();
   assert.deepEqual(jobs.map(job => job.op), ['display', 'warmTokenizer', 'display']);

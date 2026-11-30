@@ -273,6 +273,16 @@ try{
  assert.equal(await page.getByText('开场与已有剧情',{exact:true}).count(),0,'branch history must never render in the opening panel');
  await page.evaluate(()=>window.openingStage('settled'));
  assert.equal(calls.filter(call=>call.op==='nativeOpen').length,1);
+ await page.evaluate(()=>window.renderRoute('recovery-probe'));
+ await page.waitForFunction(()=>window.dockReads===1);
+ await page.evaluate(()=>window.settleDock());
+ const regenerate=page.getByRole('button',{name:'重新生成',exact:true});
+ await regenerate.waitFor();
+ await page.waitForFunction(()=>window.dockReads===2);
+ assert.ok(await regenerate.isEnabled(),'native idle clears a cached attempt even when its terminal revision is missing');
+ await page.evaluate(()=>window.rollbackDock());
+ await page.waitForFunction(()=>window.dockReads>=3);
+ assert.equal(await page.evaluate(()=>window.dockReads),3,'a stale marker for a rolled-back row causes one authoritative read');
  const inspect=async(label, touch=false)=>{
   const result=await page.locator('main').evaluate(main=>{
    const title=main.querySelector('h1'), search=main.querySelector('input[aria-label^="搜索"]'), input=search.parentElement, column=main.querySelector('.airp-page-column');

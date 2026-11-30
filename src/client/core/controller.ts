@@ -1,8 +1,8 @@
 import type { BootstrapResult, GenerationStatus, NativeGenerationSettlement, NativeMessageMarker, NativeProjectionRevision, RpcOperations, SessionView, SessionResourcesPatch } from '../../shared/core/protocol.js';
 import type { BrowserView, GenerationAction, Settings } from '../../shared/core/model.js';
-import { knownSessionMessages } from '../../shared/core/session-window.js';
+import { knownSessionBase } from '../../shared/core/session-window.js';
 import { ApiFailure, generate, rememberNativeMessage, rpc } from './api.js';
-import { mergeSessionView } from '../session/session-form-state.js';
+import { mergeSessionPage, mergeSessionView } from '../session/session-form-state.js';
 import { ConversationNotices } from './conversation-notices.js';
 
 export interface PageState {
@@ -32,8 +32,12 @@ type ReplyOperation = ProjectionPending & {
   recover?: boolean;
   settlement?: NativeGenerationSettlement;
 };
-type SessionRead = { epoch: number; initial: boolean; clearError: boolean; revision?: NativeProjectionRevision; promise: Promise<void> };
-
+type SessionRead = {
+  epoch: number;
+  clearError: boolean;
+  followUp?: { revision?: NativeProjectionRevision; check?: ProjectionCheck; force: boolean };
+  promise: Promise<void>;
+};
 function generationRequestId(): string {
   if (typeof crypto.randomUUID === 'function') return crypto.randomUUID();
   const bytes = crypto.getRandomValues(new Uint8Array(16));
@@ -58,6 +62,14 @@ export class Controller {
   private mutation: ProjectionPending | undefined;
   private sessionRead: SessionRead | undefined;
   private selectionEpoch = 0;
+  private pendingProjection: {
+    id: string;
+    epoch: number;
+    revision?: NativeProjectionRevision;
+    matches: ProjectionCheck;
+    force: boolean;
+    promise: Promise<void>;
+  } | undefined;
   private pendingPage: Promise<void> | undefined;
   private selectedId: string | null = null;
   constructor(
@@ -156,42 +168,83 @@ export class Controller {
       this.update({ messageBusy: false });
     }
   }
-  refreshProjection(id: string, revision: NativeProjectionRevision | null, matches: ProjectionCheck): Promise<void> {
+  refreshProjection(id: string, revision: NativeProjectionRevision | null, matches: ProjectionCheck, force = false): Promise<void> {
     const pending = this.operation ?? this.mutation;
     if (pending?.sessionId === id && pending.epoch === this.selectionEpoch && this.selectedId === id) {
       pending.projectionCheck = matches;
       pending.revision = revision ?? undefined;
       return Promise.resolve();
     }
-    return this.select(id, false, revision ?? undefined);
+    if (this.selectedId !== id || this.state.current?.session.id !== id)
+      return this.select(id, false, revision ?? undefined, matches, force);
+
+    const queued = this.pendingProjection;
+    if (queued?.id === id && queued.epoch === this.selectionEpoch) {
+      queued.revision = revision ?? undefined;
+      queued.matches = matches;
+      queued.force ||= force;
+      return queued.promise;
+    }
+    const entry = { id, epoch: this.selectionEpoch, revision: revision ?? undefined, matches, force, promise: Promise.resolve() };
+    this.pendingProjection = entry;
+    entry.promise = Promise.resolve().then(() => {
+      if (this.pendingProjection !== entry) return;
+      this.pendingProjection = undefined;
+      if (this.selectionEpoch !== entry.epoch || this.selectedId !== id) return;
+      const active = this.operation ?? this.mutation;
+      if (active?.sessionId === id && active.epoch === entry.epoch) {
+        active.projectionCheck = entry.matches;
+        active.revision = entry.revision;
+        return;
+      }
+      const current = this.state.current;
+      if (!this.sessionRead && !entry.force && current && entry.matches(current)) return;
+      return this.select(id, false, entry.revision, entry.matches, entry.force);
+    });
+    return entry.promise;
   }
-  select(id: string, clearError = true, revision?: NativeProjectionRevision): Promise<void> {
+  select(id: string, clearError = true, revision?: NativeProjectionRevision, projectionCheck?: ProjectionCheck, force = false): Promise<void> {
     if (this.operation && this.operation.sessionId !== id) this.detachGeneration();
     const epoch = this.selectedId === id ? this.selectionEpoch : ++this.selectionEpoch;
     const initial = this.state.current?.session.id !== id;
     const pending = this.sessionRead;
-    if (pending?.epoch === epoch && (
-      (initial && pending.initial && !revision && !pending.revision) ||
-      (revision && pending.revision?.sessionRevision === revision.sessionRevision && pending.revision.globalsRevision === revision.globalsRevision)
-    )) {
+    if (pending?.epoch === epoch && (initial || revision || projectionCheck)) {
       pending.clearError ||= clearError;
+      if (revision || projectionCheck) {
+        const prior = pending.followUp;
+        pending.followUp = { revision: revision ?? prior?.revision, check: projectionCheck ?? prior?.check, force: force || !!prior?.force };
+      }
       return pending.promise;
     }
     this.selectedId = id;
     this.notices.select(id);
     if (initial) this.update({ current: null, error: '' });
-    const read = { epoch, initial, revision, clearError, promise: Promise.resolve() };
+    const read: SessionRead = {
+      epoch,
+      clearError,
+      promise: Promise.resolve(),
+    };
     this.sessionRead = read;
     read.promise = this.readSession(id, read);
     return read.promise;
   }
   private async readSession(id: string, read: SessionRead): Promise<void> {
+    let followUp: SessionRead['followUp'];
     try {
       const base = this.state.current?.session.id === id ? this.state.current : undefined;
-      const knownMessages = base ? knownSessionMessages(base) : undefined;
-      const current = await this.request('getSession', { sessionId: id, ...(knownMessages?.length ? { knownMessages } : {}) }, undefined, base);
+      const current = await this.request('getSession', { sessionId: id }, undefined, base);
       if (read.epoch === this.selectionEpoch && current.session.revision >= (this.state.current?.session.revision ?? 0))
         this.update({ current, ...(read.clearError ? { error: '' } : {}) });
+      const latest = this.state.current;
+      if (this.sessionRead === read && read.followUp && read.epoch === this.selectionEpoch && latest?.session.id === id) {
+        const target = read.followUp.revision;
+        const behindRevision = Boolean(
+          target && (latest.session.revision < target.sessionRevision || latest.globalsRevision < target.globalsRevision),
+        );
+        const behindProjection = read.followUp.check && !read.followUp.check(latest);
+        if (behindRevision || behindProjection || read.followUp.force)
+          followUp = read.followUp;
+      }
     } catch (error) {
       if (read.epoch === this.selectionEpoch) {
         const detail = error instanceof Error ? error.message : String(error);
@@ -200,6 +253,29 @@ export class Controller {
       }
     } finally {
       if (this.sessionRead === read) this.sessionRead = undefined;
+    }
+    if (followUp && read.epoch === this.selectionEpoch && this.selectedId === id)
+      await this.select(id, false, followUp.revision, followUp.check);
+  }
+  async refreshLoadedHistory(id: string): Promise<void> {
+    const epoch = this.selectionEpoch;
+    const base = this.state.current;
+    if (base?.session.id !== id) return;
+    let refreshed = await this.request('getSession', { sessionId: id }, undefined, base);
+    let earliest = base.messages[0]?.position ?? Infinity;
+    while (epoch === this.selectionEpoch && this.selectedId === id) {
+      const latest = this.state.current;
+      if (!latest || latest.session.revision > refreshed.session.revision) return;
+      earliest = Math.min(earliest, latest.messages[0]?.position ?? Infinity);
+      const before = refreshed.beforePosition;
+      if (!refreshed.hasMore || before === null || before <= earliest) {
+        this.update({ current: refreshed });
+        return;
+      }
+      const page = await this.request('getMessagesPage', { sessionId: id, beforePosition: before }, undefined, refreshed);
+      if (page.session.revision !== refreshed.session.revision) return;
+      if (page.hasMore && (page.beforePosition === null || page.beforePosition >= before)) throw new Error('聊天历史游标未前进');
+      refreshed = mergeSessionPage(refreshed, page, before);
     }
   }
   async loadOlder(): Promise<void> {
@@ -236,42 +312,24 @@ export class Controller {
     });
   }
   private async readPage(beforePosition: number): Promise<void> {
-    const current = this.state.current,
-      epoch = this.selectionEpoch;
+    let current = this.state.current;
+    const epoch = this.selectionEpoch;
     if (!current) return;
     this.update({ loading: true });
     try {
-      const older = await this.request('getMessagesPage', { sessionId: current.session.id, beforePosition }, undefined, current);
-      const latest = this.state.current;
-      if (epoch !== this.selectionEpoch || !latest || older.session.revision !== latest.session.revision) return;
-      const ids = new Set(latest.messages.map(message => message.id));
-      const messages = [...older.messages.filter(message => !ids.has(message.id)), ...latest.messages].sort(
-        (left, right) => left.position - right.position,
-      );
-      const displayById = new Map([...latest.display, ...older.display].map(message => [message.messageId, message]));
-      const runtimeMessages = older.runtime
-        ? [...older.runtime.messages.filter(message => !ids.has(message.id)), ...(latest.runtime?.messages ?? [])].sort(
-            (left, right) => left.message_id - right.message_id,
-          )
-        : null;
-      const extendsRecentPage = beforePosition === latest.beforePosition;
-      const completeHistory = messages.length > 0 && messages.every((message, index) => message.position === index);
-      this.update({
-        current: {
-          ...latest,
-          messages,
-          display: messages.flatMap(message => {
-            const rendered = displayById.get(message.id);
-            return rendered ? [rendered] : [];
-          }),
-          ...(completeHistory
-            ? { hasMore: false, beforePosition: 0 }
-            : extendsRecentPage
-              ? { hasMore: older.hasMore, beforePosition: older.beforePosition }
-              : {}),
-          runtime: older.runtime && runtimeMessages ? { ...older.runtime, messages: runtimeMessages } : latest.runtime,
-        },
-      });
+      while (current) {
+        const older = await this.request('getMessagesPage', { sessionId: current.session.id, beforePosition }, undefined, current);
+        const latest = this.state.current;
+        if (epoch !== this.selectionEpoch || !latest || older.session.revision !== latest.session.revision) return;
+        const pageBase = knownSessionBase(older), latestBase = knownSessionBase(latest);
+        if (latest !== current && pageBase && latestBase && (pageBase.runtimeHash !== latestBase.runtimeHash ||
+          pageBase.envelopeHash !== latestBase.envelopeHash || pageBase.globalsHash !== latestBase.globalsHash)) {
+          current = latest;
+          continue;
+        }
+        this.update({ current: mergeSessionPage(latest, older, beforePosition) });
+        return;
+      }
     } catch (error) {
       if (epoch === this.selectionEpoch) this.fail(error);
     } finally {
@@ -282,6 +340,7 @@ export class Controller {
     if (this.selectedId !== id) return;
     this.selectedId = null;
     this.selectionEpoch++;
+    if (this.pendingProjection?.id === id) this.pendingProjection = undefined;
     if (this.operation?.sessionId === id) this.detachGeneration();
     this.notices.select(null);
     this.update({ current: null });
@@ -573,6 +632,8 @@ export class Controller {
     this.update({ running: false });
   }
   dispose(): void {
+    this.pendingProjection = undefined;
+    this.selectionEpoch++;
     this.detachGeneration();
     this.notices.select(null);
     this.listeners.clear();

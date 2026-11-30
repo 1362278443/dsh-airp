@@ -227,6 +227,16 @@ def verify_airp(base, log_path=None, offset=0):
         return None
     return probe_airp(base, opener)
 
+def wait_airp_ready(base, log_path, offset, timeout=45):
+    """Plugin routes register after the port opens; retry until AIRP answers or the wait expires."""
+    deadline = time.monotonic() + timeout
+    while True:
+        try:
+            return verify_airp(base, log_path, offset)
+        except OSError:
+            if time.monotonic() >= deadline: raise
+            time.sleep(1)
+
 
 def main():
     if sys.platform != 'linux': raise RuntimeError('此脚本用于当前 Linux DSH Web 环境。')
@@ -265,7 +275,7 @@ def main():
     child, offset = restart_process(info, log_path, home / 'airp' if reset_data or reset_db else None, database_only=reset_db)
     wait_listening(base, child, log_path)
     print('5/5 校验…', flush=True)
-    airp = verify_airp(base, log_path, offset)
+    airp = wait_airp_ready(base, log_path, offset)
     interface = {True: 'AIRP 接口正常', None: 'AIRP 接口未校验（访问需认证或被拒绝）', False: 'AIRP 接口未返回有效的 bootstrap 响应'}[airp]
     print(f'完成：{package.name}，{count} 个安装文件一致，DSH Web PID {child.pid}，端口已就绪，{interface}。', flush=True)
     print(f'启动日志：{log_path}', flush=True)

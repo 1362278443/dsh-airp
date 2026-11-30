@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { Controller } from '../src/client/core/controller.js';
-import { matchesNativeProjection } from '../src/client/chat/projection-sync.js';
+import { matchesNativeProjection, syncNativeProjection } from '../src/client/chat/projection-sync.js';
 import type { NativeMessageMarker } from '../src/shared/core/protocol.js';
 import type { SessionView } from '../src/shared/core/protocol.js';
 import type { rpc } from '../src/client/core/api.js';
@@ -259,4 +259,76 @@ test('a still-needed visible page is requeued after its response is older than t
  assert.deepEqual(calls, [50, 50]);
  assert.equal(controller.snapshot().current?.session.revision, 2);
  assert.equal(controller.snapshot().current?.messages.some(message => message.id === 'message-0'), true);
+});
+
+test('marker and revision updates coalesce into one getSession and an in-flight read does not duplicate when a newer revision arrives', async () => {
+ const first = Promise.withResolvers<SessionView>();
+ let calls = 0;
+ const api = (async (op: string) => {
+  assert.equal(op, 'getSession');
+  return ++calls === 1 ? view('a', 'old', 1) : first.promise;
+ }) as typeof rpc;
+ const controller = new Controller(async id => id, async () => {}, () => false, api);
+ await controller.select('a');
+ const markerRefresh = controller.refreshProjection('a', { type: 'dsh-airp/revision', sessionId: 'a', sessionRevision: 1, globalsRevision: 1 }, cur => cur.session.revision >= 2);
+ const revisionRefresh = controller.refreshProjection('a', { type: 'dsh-airp/revision', sessionId: 'a', sessionRevision: 2, globalsRevision: 1 }, cur => cur.session.revision >= 2);
+ await Promise.resolve();
+ assert.equal(calls, 2, 'back-to-back marker and revision updates must coalesce into a single getSession');
+ const whileInFlight = controller.select('a', false, { type: 'dsh-airp/revision', sessionId: 'a', sessionRevision: 2, globalsRevision: 1 });
+ assert.equal(calls, 2, 'an in-flight getSession must not be duplicated when a revision update arrives');
+ first.resolve(view('a', 'new', 2));
+ await Promise.all([markerRefresh, revisionRefresh, whileInFlight]);
+ assert.equal(calls, 2);
+ assert.equal(controller.snapshot().current?.session.revision, 2);
+});
+
+test('a variable acknowledgement includes pages loaded while its recent window was in flight', async () => {
+ const page = (start: number, revision: number): SessionView => ({ ...view('a', 'preset', revision),
+  messages: Array.from({ length: 50 }, (_, i) => ({ id: `m-${start+i}`, sessionId: 'a', revision: 1, position: start+i,
+   role: 'user', speaker: 'User', text: String(start+i), extra: {} })), beforePosition: start, hasMore: start > 0 });
+ const gate = Promise.withResolvers<SessionView>();
+ let reads = 0, pages = 0;
+ const api = (async (op: string) => op === 'getSession' ? (++reads === 1 ? page(50, 1) : gate.promise) : page(0, ++pages)) as typeof rpc;
+ const controller = new Controller(async id => id, async () => {}, () => false, api);
+ await controller.select('a');
+ const refreshing = controller.refreshLoadedHistory('a');
+ await controller.loadOlder();
+ assert.equal(controller.snapshot().current?.messages.length, 100);
+ gate.resolve(page(50, 2));
+ await refreshing;
+ assert.equal(controller.snapshot().current?.session.revision, 2);
+ assert.equal(controller.snapshot().current?.messages.length, 100);
+ assert.equal(controller.snapshot().current?.hasMore, false);
+ assert.equal(pages, 2);
+});
+
+test('a newer notification during a read gets one follow-up even if its marker remains stale', async () => {
+ const gate = Promise.withResolvers<SessionView>();
+ let reads = 0;
+ const api = (async () => {
+  if (++reads > 3) throw Error('unexpected repeated read');
+  return reads === 2 ? gate.promise : view('a', 'preset', reads);
+ }) as typeof rpc;
+ const controller = new Controller(async id => id, async () => {}, () => false, api);
+ await controller.select('a');
+ const reading = controller.select('a');
+ const newer = controller.refreshProjection('a', { type: 'dsh-airp/revision', sessionId: 'a', sessionRevision: 3, globalsRevision: 1 }, () => false);
+ await Promise.resolve();
+ gate.resolve(view('a', 'preset', 2));
+ await Promise.all([reading, newer]);
+ assert.equal(reads, 3);
+ assert.equal(controller.snapshot().current?.session.revision, 3);
+});
+
+test('coalesced idle notifications retain the read needed to clear a cached attempt', async () => {
+ const running = view('a'); running.session.activeAttemptId = 'attempt';
+ let calls = 0;
+ const api = (async () => ++calls === 1 ? running : view('a', 'preset', 2)) as typeof rpc;
+ const controller = new Controller(async id => id, async () => {}, () => false, api);
+ await controller.select('a');
+ const revision = { type: 'dsh-airp/revision' as const, sessionId: 'a', sessionRevision: 1, globalsRevision: 1 };
+ await Promise.all([syncNativeProjection(controller, 'a', [], revision, false, true),
+  syncNativeProjection(controller, 'a', [], revision, false, false)]);
+ assert.equal(calls, 2);
+ assert.equal(controller.snapshot().current?.session.activeAttemptId, null);
 });

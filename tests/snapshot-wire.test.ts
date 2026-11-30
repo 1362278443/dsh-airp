@@ -48,7 +48,7 @@ test('one native field can supply both rendered and canonical text, but not diff
   const cache = new SnapshotWireCache();
   cache.rememberText(contentHash(JSON.stringify(text)), text);
   const known = cache.capture();
-  const view = { format: 'airp-session-window-1', session: { revision: 2 }, display: [{ text }], messages: [{ role: 'assistant', candidates: [{ value: { text } }] }] };
+  const view = { format: 'airp-session-window-2', session: { revision: 2 }, display: [{ text }], messages: [{ role: 'assistant', candidates: [{ value: { text } }] }] };
   const wire = payload(pack(view, known));
   assert.ok(JSON.stringify(wire).length < 1024);
   assert.deepEqual(cache.unpack(wire, known), view);

@@ -4,7 +4,7 @@ import type { AssistantMessage } from '../../shared/core/model.js';
 import type { SessionView } from '../../shared/core/protocol.js';
 import type { VariableFullRead, VariableOperation, VariableRevision, VariableTarget } from '../../shared/variables/variables.js';
 import type { Controller, PageState } from '../core/controller.js';
-import { getVariables, rpc, updateVariables } from '../core/api.js';
+import { getVariables, updateVariables } from '../core/api.js';
 import type { SessionEditState } from './session-form-state.js';
 import { VariableTree } from '../variables/variable-tree.js';
 import { SelectMenu, type SelectOption } from '../ui/SelectMenu.js';
@@ -12,7 +12,6 @@ import { HelpTip } from '../ui/HelpTip.js';
 import { LoadingSkeleton } from '../ui/LoadingSkeleton.js';
 import { NoticeBar } from '../ui/NoticeBar.js';
 import { formatUserError } from '../ui/error-copy.js';
-
 type Scope = 'global' | 'session' | 'message';
 const labels: Record<Scope, string> = { global: '全局', session: '当前聊天', message: '历史回复' };
 type Props = { state: PageState; controller: Controller; onEditState: (state: SessionEditState) => void };
@@ -20,37 +19,6 @@ export function SessionVariables(props: Props) {
   return props.state.current ? (
     <VariableManager key={props.state.current.session.id} {...props} current={props.state.current} />
   ) : null;
-}
-/** Refresh the loaded history window, so a variable acknowledgement cannot collapse earlier pages. */
-async function refreshLoadedView(sessionId: string, controller: Controller): Promise<SessionView | null> {
-  let refreshed = await rpc('getSession', { sessionId });
-  const earliest = controller.snapshot().current?.messages[0]?.position;
-  if (earliest !== undefined) {
-    while (refreshed.hasMore && refreshed.beforePosition !== null && refreshed.beforePosition > earliest) {
-      const page = await rpc('getMessagesPage', { sessionId, beforePosition: refreshed.beforePosition });
-      if (page.session.revision !== refreshed.session.revision) return null;
-      const ids = new Set(refreshed.messages.map(message => message.id));
-      refreshed = {
-        ...refreshed,
-        messages: [...page.messages.filter(message => !ids.has(message.id)), ...refreshed.messages],
-        display: [...page.display.filter(message => !ids.has(message.messageId)), ...refreshed.display],
-        hasMore: page.hasMore,
-        beforePosition: page.beforePosition,
-        ...(refreshed.runtime && page.runtime
-          ? {
-              runtime: {
-                ...refreshed.runtime,
-                messages: [
-                  ...page.runtime.messages.filter(message => !ids.has(message.id)),
-                  ...refreshed.runtime.messages,
-                ],
-              },
-            }
-          : {}),
-      };
-    }
-  }
-  return refreshed;
 }
 function VariableManager({ state, controller, onEditState, current }: Props & { current: SessionView }) {
   const id = useId(),
@@ -184,9 +152,7 @@ function VariableManager({ state, controller, onEditState, current }: Props & { 
           });
         } else if (result.succeeded.length) {
           try {
-            const refreshed = await refreshLoadedView(sessionId, controller);
-            if (refreshed && controller.snapshot().current?.session.id === sessionId)
-              controller.update({ current: refreshed });
+            await controller.refreshLoadedHistory(sessionId);
           } catch (reason) {
             controller.notify('变量已保存，消息显示未能刷新。', reason, true);
           }

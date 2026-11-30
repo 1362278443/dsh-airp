@@ -155,6 +155,17 @@ export interface KnownCandidate {
   hash: string;
 }
 export type KnownMessage = Pick<Message, 'id' | 'revision'> & { candidates?: KnownCandidate[] };
+export interface SessionWindowBase {
+  sessionId: string;
+  envelopeHash: string;
+  runtimeHash?: string;
+  messagesHash: string;
+  displayHash: string;
+  userStatesHash?: string;
+  variableSourceHash?: string;
+  variablesHash: string;
+  globalsHash: string;
+}
 export interface SessionView {
   session: Session;
   messages: Message[];
@@ -268,7 +279,7 @@ export interface RpcOperations {
   };
   duplicateAsset: { request: { kind: AssetKind; id: string }; result: Asset };
   listSessions: { request: {}; result: SessionSummary[] };
-  getSession: { request: { sessionId: string; knownMessages?: KnownMessage[] }; result: SessionView };
+  getSession: { request: { sessionId: string }; result: SessionView };
   getMessagesPage: { request: { sessionId: string; beforePosition?: number; limit?: number }; result: SessionView };
   nativeOpen: { request: { sessionId: string }; result: { sessionId: string } };
   createSession: {
@@ -449,6 +460,17 @@ export const validateKnownMessages = (value: unknown, path?: string): KnownMessa
     }),
   }))(value, path);
 };
+export const validateSessionWindowBase = objectOf<SessionWindowBase>({
+  sessionId: sessionIdValue,
+  envelopeHash: candidateHash,
+  runtimeHash: optional(candidateHash),
+  messagesHash: candidateHash,
+  displayHash: candidateHash,
+  userStatesHash: optional(candidateHash),
+  variableSourceHash: optional(candidateHash),
+  variablesHash: candidateHash,
+  globalsHash: candidateHash,
+});
 const rpcValidators: { [K in RpcOperation]: Validator<{ op: K } & RpcOperations[K]['request']> } = {
   messageRuntime: objectOf({
     op: literalValue('messageRuntime'),
@@ -499,7 +521,6 @@ const rpcValidators: { [K in RpcOperation]: Validator<{ op: K } & RpcOperations[
   listSessions: objectOf({ op: literalValue('listSessions') }),
   getSession: objectOf({
     op: literalValue('getSession'), sessionId: sessionIdValue,
-    knownMessages: optional(validateKnownMessages),
   }),
   getMessagesPage: objectOf({
     op: literalValue('getMessagesPage'),

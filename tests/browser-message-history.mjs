@@ -9,6 +9,8 @@ import assert from 'node:assert/strict';
 import { Storage } from '../src/host/storage/storage.ts';
 import { AssetService } from '../src/host/assets/assets.ts';
 import { Sessions } from '../src/host/runtime/sessions.ts';
+import { contentHash } from '../src/host/storage/file-json.ts';
+import { packSessionWindow, usesSessionWindow } from '../src/shared/core/session-window.ts';
 import { readRuntimeHistoryPage } from '../src/host/runtime/message-runtime.ts';
 import { CompatRunner } from '../src/host/runtime/compat-runner.ts';
 import { variableWriteResponse } from '../src/shared/variables/variables.ts';
@@ -77,6 +79,7 @@ const server = createServer(async (req, res) => {
     if(op!=='variables.get'){value=variableWriteResponse(value,input.responseMode);variableAcks.push(value);}
    }
    else throw new Error('unexpected fixture operation');
+   if (usesSessionWindow(request.op)) value = packSessionWindow(value, contentHash, { base: request.snapshotCache?.base, known: request.snapshotCache?.messages });
    const response = { ok: true, value };
    if ((request.method === 'getSnapshot' || request.op === 'getRuntimeHistoryPage') && holdNext) { holdNext = false; held = { res, value: response }; return; }
    json(res, response); return;
