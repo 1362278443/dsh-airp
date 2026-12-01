@@ -27,6 +27,7 @@ type ProjectionPending = {
 type ReplyOperation = ProjectionPending & {
   attemptId: string;
   abort: AbortController;
+  admission?: AbortController;
   wake?: () => void;
   nativeActive?: boolean;
   recover?: boolean;
@@ -35,6 +36,7 @@ type ReplyOperation = ProjectionPending & {
 type SessionRead = {
   epoch: number;
   clearError: boolean;
+  abort: AbortController;
   followUp?: { revision?: NativeProjectionRevision; check?: ProjectionCheck; force: boolean };
   promise: Promise<void>;
 };
@@ -61,6 +63,7 @@ export class Controller {
   private operation: ReplyOperation | undefined;
   private mutation: ProjectionPending | undefined;
   private sessionRead: SessionRead | undefined;
+  private bootstrapRead = 0;
   private selectionEpoch = 0;
   private pendingProjection: {
     id: string;
@@ -105,18 +108,36 @@ export class Controller {
     if (current) this.notices.observeWarnings(current.warnings);
   }
   async load(): Promise<void> {
+    const read = ++this.bootstrapRead;
     this.update({ loading: true, error: '' });
     try {
-      this.update({ bootstrap: await rpc('bootstrap', {}) });
-      const id = this.state.current?.session.id;
+      const bootstrap = await this.request('bootstrap', {});
+      if (read !== this.bootstrapRead) return;
+      this.update({ bootstrap });
+      const id = this.selectedId;
       if (id && this.owns(id)) {
         if (this.operation?.sessionId !== id) await this.select(id);
       } else if (id) this.update({ current: null });
     } catch (error) {
-      this.fail(error);
+      if (read === this.bootstrapRead) this.fail(error);
     } finally {
-      this.update({ loading: false });
+      if (read === this.bootstrapRead) this.update({ loading: false });
     }
+  }
+  reconnect(): Promise<void> {
+    const operation = this.operation;
+    if (operation) {
+      operation.nativeActive = undefined;
+      operation.recover = true;
+      operation.admission?.abort();
+      operation.wake?.();
+    }
+    const read = this.sessionRead;
+    if (read?.epoch === this.selectionEpoch) {
+      this.sessionRead = undefined;
+      read.abort.abort();
+    }
+    return this.load();
   }
   owns(id: string): boolean {
     return this.state.bootstrap?.sessions.some(session => session.id === id) ?? false;
@@ -222,6 +243,7 @@ export class Controller {
     const read: SessionRead = {
       epoch,
       clearError,
+      abort: new AbortController(),
       promise: Promise.resolve(),
     };
     this.sessionRead = read;
@@ -232,7 +254,8 @@ export class Controller {
     let followUp: SessionRead['followUp'];
     try {
       const base = this.state.current?.session.id === id ? this.state.current : undefined;
-      const current = await this.request('getSession', { sessionId: id }, undefined, base);
+      const current = await this.request('getSession', { sessionId: id }, read.abort.signal, base);
+      if (read.abort.signal.aborted) return;
       if (read.epoch === this.selectionEpoch && current.session.revision >= (this.state.current?.session.revision ?? 0))
         this.update({ current, ...(read.clearError ? { error: '' } : {}) });
       const latest = this.state.current;
@@ -246,16 +269,17 @@ export class Controller {
           followUp = read.followUp;
       }
     } catch (error) {
-      if (read.epoch === this.selectionEpoch) {
+      if (!read.abort.signal.aborted && read.epoch === this.selectionEpoch && this.sessionRead === read) {
         const detail = error instanceof Error ? error.message : String(error);
-        if (read.clearError || !this.notices.snapshot().details.includes(detail)) this.fail(error);
+        if (read.followUp) followUp = read.followUp;
+        else if (read.clearError || !this.notices.snapshot().details.includes(detail)) this.fail(error);
         else this.update({ error: detail });
       }
     } finally {
       if (this.sessionRead === read) this.sessionRead = undefined;
     }
     if (followUp && read.epoch === this.selectionEpoch && this.selectedId === id)
-      await this.select(id, false, followUp.revision, followUp.check);
+      await this.select(id, read.clearError, followUp.revision, followUp.check);
   }
   async refreshLoadedHistory(id: string): Promise<void> {
     const epoch = this.selectionEpoch;
@@ -493,6 +517,7 @@ export class Controller {
     const terminal = markers.find(marker => marker.sessionId === sessionId && marker.attemptId === operation.attemptId && marker.deleted);
     if (terminal?.settlement) {
       operation.settlement = terminal.settlement;
+      operation.admission?.abort();
       operation.wake?.();
     } else if (running || terminal || operation.nativeActive !== undefined) {
       const active = running && !terminal;
@@ -501,12 +526,6 @@ export class Controller {
         operation.wake?.();
       }
     }
-  }
-  reconnectGeneration(): void {
-    if (!this.operation) return;
-    this.operation.nativeActive = undefined;
-    this.operation.recover = true;
-    this.operation.wake?.();
   }
   private waitForGenerationChange(operation: ReplyOperation, timeout?: number): Promise<boolean> {
     return new Promise(resolve => {
@@ -525,7 +544,8 @@ export class Controller {
   private async runGeneration(current: SessionView, action: GenerationAction, view: BrowserView, input?: string): Promise<string> {
     const sessionId = current.session.id,
       epoch = this.selectionEpoch;
-    const operation: ReplyOperation = { sessionId, epoch, attemptId: generationRequestId(), abort: new AbortController() };
+    const admission = new AbortController();
+    const operation: ReplyOperation = { sessionId, epoch, attemptId: generationRequestId(), abort: new AbortController(), admission };
     this.operation = operation;
     if (action === 'regenerate') this.notices.beginGeneration();
     else {
@@ -539,17 +559,24 @@ export class Controller {
       AbortSignal.any([signal, AbortSignal.timeout(5000)]));
     let status: GenerationStatus | undefined;
     let admissionFailure: unknown;
+    let recovering = false;
     let probe = false;
     let checked = false;
     try {
       try {
-        const receipt = await generate({ sessionId, expectedRevision: current.session.revision, requestId: operation.attemptId, action, input, view }, signal);
+        const receipt = await generate(
+          { sessionId, expectedRevision: current.session.revision, requestId: operation.attemptId, action, input, view },
+          AbortSignal.any([signal, admission.signal, AbortSignal.timeout(30_000)]),
+        );
         probe = receipt.status !== 'running';
       } catch (error) {
         signal.throwIfAborted();
         if (error instanceof ApiFailure) throw error;
         admissionFailure = error;
+        recovering = true;
         probe = true;
+      } finally {
+        operation.admission = undefined;
       }
       while (!status) {
         signal.throwIfAborted();
@@ -558,10 +585,11 @@ export class Controller {
           break;
         }
         if (!probe && !operation.recover) {
-          const timeout = operation.nativeActive ? undefined : operation.nativeActive === false && !checked ? 2000 : 30_000;
+          const timeout = operation.nativeActive && !recovering ? undefined : operation.nativeActive === false && !checked ? 2000 : 30_000;
           probe = await this.waitForGenerationChange(operation, timeout);
           continue;
         }
+        recovering ||= !!operation.recover;
         operation.recover = false;
         probe = false;
         checked = true;
@@ -572,10 +600,11 @@ export class Controller {
         } catch (error) {
           signal.throwIfAborted();
           if (operation.settlement) continue;
-          if (error instanceof ApiFailure && error.detail.code !== 'not-found') throw error;
-          if (error instanceof ApiFailure && !admissionFailure) throw error;
-          if (error instanceof ApiFailure && !this.nativeRunning(sessionId))
-            throw new Error('未能确认生成已受理，请重开会话查看；不会自动重发', { cause: admissionFailure });
+          if (error instanceof ApiFailure) {
+            if (error.detail.code === 'not-found' && admissionFailure)
+              throw new Error('未能确认生成已受理，请重开会话查看；不会自动重发', { cause: admissionFailure });
+            throw error;
+          }
         }
       }
     } catch (error) {
@@ -633,6 +662,9 @@ export class Controller {
   }
   dispose(): void {
     this.pendingProjection = undefined;
+    this.sessionRead?.abort.abort();
+    this.selectedId = null;
+    this.bootstrapRead++;
     this.selectionEpoch++;
     this.detachGeneration();
     this.notices.select(null);

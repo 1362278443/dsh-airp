@@ -1,5 +1,6 @@
 import { configureMessageRuntime } from './chat/message-runtime-controller.js';
 import type { Context } from '@deepseek-ai/cordis';
+import type { ConnectionHandle } from '@deepseek-ai/dsh-client-connection/client';
 import type { SessionId } from '@deepseek-ai/dsh-session/types';
 import type {} from '@deepseek-ai/dsh-client-ui-renderer/client';
 import type {} from '@deepseek-ai/dsh-api-session-controller/client';
@@ -18,6 +19,7 @@ import {
 } from '@deepseek-ai/dsh-client-ui-primitives';
 import { AIRP_VIEW_ACTIONS_ID, NativeSessionActions, NativeSessionMenuEntries, NativeStoryDock } from './chat/NativeControls.js';
 import { installNativeProjection, useNativeMarkers } from './chat/NativeProjection.js';
+import { installNativePromptRecovery } from './chat/native-prompt-recovery.js';
 import { Controller } from './core/controller.js';
 import { rpc } from './core/api.js';
 import { styles } from './styles.js';
@@ -84,6 +86,7 @@ export function apply(ctx: Context): void {
       return !!session && (session.running || session.awaitingFirstTurn || session.pendingSubmissions.length > 0);
     },
   );
+  ctx.effect(() => installNativePromptRecovery(ctx.get('connection') as ConnectionHandle, id => controller.owns(id)));
   const runtimeDisposer = configureMessageRuntime(controller, {
     getInput: id => {
       const binding = ctx.sessions.binding(id as SessionId);
@@ -181,8 +184,7 @@ export function apply(ctx: Context): void {
   installStatusBarSidebarTab(ctx, controller);
   installSessionResourceTabs(ctx, controller, resources, { preset: openPreset, worldbook: openWorldbook });
   ctx.on('connection/reset', () => {
-    controller.reconnectGeneration();
-    void controller.load();
+    void controller.reconnect();
   });
   ctx.effect(() => {
     const style = document.createElement('style');

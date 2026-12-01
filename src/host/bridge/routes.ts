@@ -246,7 +246,7 @@ export class Routes {
           value = await this.generation.cancel(rpc.sessionId, rpc.attemptId);
           break;
         case 'getGenerationStatus':
-          value = this.generation.status(rpc.sessionId, rpc.attemptId, rpc.includeText);
+          value = this.native.generationStatus(rpc.sessionId, rpc.attemptId, rpc.includeText);
           break;
         case 'getAttempt':
           value = this.storage.getAttempt(rpc.sessionId, rpc.attemptId);

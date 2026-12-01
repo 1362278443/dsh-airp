@@ -19,6 +19,7 @@ import type {
   GenerateRequest,
   GenerationEvent,
   GenerationReceipt,
+  GenerationStatus,
   NativeGenerationSettlement,
   NativeMessageMarker,
   NativeProjectionRevision,
@@ -505,6 +506,10 @@ export class HostNativeBridge {
   }
   async admit(request: GenerateRequest, signal: AbortSignal): Promise<GenerationReceipt> {
     return (await this.enqueue(request, signal)).admission;
+  }
+  generationStatus(sessionId: string, attemptId: string, includeText?: boolean): GenerationStatus {
+    const admitting = this.submissions.get(attemptId)?.request.sessionId === sessionId;
+    return this.generation.status(sessionId, attemptId, includeText, admitting);
   }
   private async enqueue(
     request: GenerateRequest,

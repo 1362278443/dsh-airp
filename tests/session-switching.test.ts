@@ -27,6 +27,62 @@ test('overlapping initial selections share one read, but reopening the same id s
  assert.deepEqual(controller.snapshot().current?.session.metadata.worldbookIds, ['reopened']);
 });
 
+test('a resumed native window retries an initial session read interrupted by disconnect', async () => {
+ const interrupted = Promise.withResolvers<SessionView>();
+ let reads = 0;
+ const api = (async (op: string) => {
+  assert.equal(op, 'getSession');
+  return ++reads === 1 ? interrupted.promise : messageView('a', 3);
+ }) as typeof rpc;
+ const controller = new Controller(async id => id, async () => {}, () => false, api);
+ const pending = controller.select('a');
+ const resumed = syncNativeProjection(controller, 'a', [], { type: 'dsh-airp/revision', sessionId: 'a', sessionRevision: 3, globalsRevision: 1 }, false);
+ interrupted.reject(new TypeError('Failed to fetch'));
+ await Promise.all([pending, resumed]);
+ assert.equal(controller.snapshot().current?.session.revision, 3);
+ assert.equal(controller.snapshot().error, '');
+ assert.equal(reads, 2);
+});
+
+test('reconnection replaces an unfinished initial session read even without a new native marker', async () => {
+ const interrupted = Promise.withResolvers<SessionView>();
+ let reads = 0;
+ const api = (async (op: string, _input: unknown, signal?: AbortSignal) => {
+  if (op === 'bootstrap') return { sessions: [{ id: 'a' }] };
+  assert.equal(op, 'getSession');
+  if (++reads === 1) {
+   signal?.addEventListener('abort', () => interrupted.reject(signal.reason), { once: true });
+   return interrupted.promise;
+  }
+  return messageView('a', 3);
+ }) as typeof rpc;
+ const controller = new Controller(async id => id, async () => {}, () => false, api);
+ const original = controller.select('a');
+ await controller.reconnect();
+ assert.equal(controller.snapshot().current?.session.revision, 3);
+ assert.equal(controller.snapshot().error, '');
+ assert.equal(reads, 2);
+ await original;
+});
+
+test('a catalog response sent before reconnect cannot clear the refreshed chat', async () => {
+ const stale = Promise.withResolvers<unknown>();
+ let catalogs = 0;
+ const api = (async (op: string) => {
+  if (op === 'bootstrap') return ++catalogs === 1 ? stale.promise : { sessions: [{ id: 'a' }] };
+  assert.equal(op, 'getSession');
+  return messageView('a', 3);
+ }) as typeof rpc;
+ const controller = new Controller(async id => id, async () => {}, () => false, api);
+ await controller.select('a');
+ const older = controller.load();
+ await controller.reconnect();
+ stale.resolve({ sessions: [] });
+ await older;
+ assert.equal(controller.owns('a'), true);
+ assert.equal(controller.snapshot().current?.session.id, 'a');
+});
+
 test('stale switch response cannot overwrite another selection epoch', async () => {
  const gate = Promise.withResolvers<SessionView>();
  const api = (async (op: string, request: { sessionId: string }) => op === 'getSession' ? view(request.sessionId) : gate.promise) as typeof rpc;

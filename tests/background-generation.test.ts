@@ -13,6 +13,8 @@ test('AIRP returns a small receipt before the model finishes; disconnect and dup
   const replyText = 'new reply ' + 'x'.repeat(62_000);
   const providerEntered = Promise.withResolvers<AbortSignal | undefined>();
   const finish = Promise.withResolvers<void>();
+  const preparing = Promise.withResolvers<void>();
+  const finishPreparing = Promise.withResolvers<void>();
   const fixture = await nativeGeneration(async function* (options) {
     providerEntered.resolve(options.signal);
     await finish.promise;
@@ -43,6 +45,12 @@ test('AIRP returns a small receipt before the model finishes; disconnect and dup
     if (block?.type !== 'text' || !block.text.startsWith('{"type":"dsh-airp/message"')) return [];
     return [JSON.parse(block.text) as NativeMessageMarker];
   });
+  const prepareCall = fixture.ctx.llm.prepareCall.bind(fixture.ctx.llm);
+  context.mock.method(fixture.ctx.llm, 'prepareCall', async (...args: Parameters<typeof prepareCall>) => {
+    preparing.resolve();
+    await finishPreparing.promise;
+    return prepareCall(...args);
+  });
   try {
     for (const version of [null, '1']) {
       const headers = new Headers();
@@ -57,13 +65,21 @@ test('AIRP returns a small receipt before the model finishes; disconnect and dup
     const originalBody = await (await post('rpc', { op: 'getSession', sessionId })).text();
     assert.equal(originalBody.split(oldText).length, 2, 'the old candidate must occur only once in the initial response');
     const original = unpackSessionWindow(JSON.parse(originalBody).value);
-    const receipt = await post('generate', input, disconnect.signal);
+    const pending = post('generate', input, disconnect.signal);
+    const stage = await Promise.race([preparing.promise.then(() => 'preparing'), pending.then(() => 'receipt')]);
+    assert.equal(stage, 'preparing');
+    assert.equal(fixture.storage.getSession(sessionId).activeAttemptId, null);
+    disconnect.abort();
+    const preparingStatus = await post('rpc', { op: 'getGenerationStatus', sessionId, attemptId });
+    assert.equal(preparingStatus.status, 200);
+    assert.equal((await preparingStatus.json()).value.status, 'running');
+    finishPreparing.resolve();
+    const receipt = await pending;
     assert.equal(receipt.status, 202);
     const body = await receipt.text();
     assert.ok(Buffer.byteLength(body) < 1024);
     assert.deepEqual(JSON.parse(body).value, { attemptId, status: 'running' });
     const providerSignal = await providerEntered.promise;
-    disconnect.abort();
     const duplicate = await post('generate', input);
     assert.deepEqual((await duplicate.json()).value, { duplicate: true, attemptId, status: 'running' });
     assert.equal(providerSignal?.aborted, false);
@@ -107,6 +123,7 @@ test('AIRP returns a small receipt before the model finishes; disconnect and dup
     context.diagnostic(`old candidate: ${Buffer.byteLength(oldText)} B; native new reply: ${Buffer.byteLength(replyText)} B; receipt: ${Buffer.byteLength(body)} B; session refresh: ${Buffer.byteLength(refreshedBody)} B`);
     assert.equal(fixture.requests.length, 1);
   } finally {
+    finishPreparing.resolve();
     finish.resolve();
     await routes.close();
     await fixture.close();

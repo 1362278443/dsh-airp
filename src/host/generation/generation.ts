@@ -78,8 +78,8 @@ export class Generation {
       throw new ContractError('requestId 已用于不同请求', 'request-id-conflict');
     return { duplicate: true, attemptId: old.id, status: old.status };
   }
-  status(sessionId: string, attemptId: string, includeText = false): GenerationStatus {
-    if (this.storage.getSession(sessionId).activeAttemptId === attemptId)
+  status(sessionId: string, attemptId: string, includeText = false, admitting = false): GenerationStatus {
+    if (this.storage.getSession(sessionId).activeAttemptId === attemptId || (admitting && !this.storage.findAttempt(attemptId)))
       return { status: 'running', candidateId: null, error: null, nativeFailure: false, warnings: [] };
     const attempt = this.storage.getAttempt(sessionId, attemptId)!;
     const candidateId = attempt.native?.canonicalVariantId ?? null;

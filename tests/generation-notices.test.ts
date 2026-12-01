@@ -3,7 +3,7 @@ import test from 'node:test';
 import { setImmediate as flush } from 'node:timers/promises';
 import { Controller } from '../src/client/core/controller.js';
 import type { GenerationStatus, NativeGenerationSettlement, NativeMessageMarker, SessionView } from '../src/shared/core/protocol.js';
-import type { rpc } from '../src/client/core/api.js';
+import { ApiFailure, type rpc } from '../src/client/core/api.js';
 
 const sessionId = crypto.randomUUID();
 const view = { isMobile: false, firstDisplayedMessageId: null, inputText: '' };
@@ -14,6 +14,7 @@ const initial: SessionView = {
   variables: { affinity: 20 }, hasMore: false, beforePosition: null,
 };
 const saved = { ...initial, session: { ...initial.session, revision: 3 }, variables: { affinity: 25 }, globalsRevision: 2, globals: { saved: 5 } };
+const bootstrap = { sessions: [initial.session] };
 const running: GenerationStatus = { status: 'running', nativeFailure: false, error: null, candidateId: null, warnings: [] };
 const terminalMarker = (attemptId: string, settlement: NativeGenerationSettlement): NativeMessageMarker => ({
   type: 'dsh-airp/message', sessionId, messageId: crypto.randomUUID(), role: 'assistant', text: '', reasoning: '',
@@ -83,6 +84,26 @@ test('lost admission receipt looks up the same request and does not submit again
   assert.equal(submissions, 1);
 });
 
+test('a missing request releases the generation lock even when native activity is stale', async t => {
+  let nativeRunning = false;
+  t.mock.method(globalThis, 'fetch', async () => {
+    nativeRunning = true;
+    throw new TypeError('offline before receipt');
+  });
+  const controller = new Controller(async id => id, async () => {}, () => nativeRunning, (async op => {
+    if (op === 'getSession') return initial;
+    assert.equal(op, 'getGenerationStatus');
+    throw new ApiFailure({ code: 'not-found', message: '请求不存在' });
+  }) as typeof rpc);
+  t.after(() => controller.dispose());
+  await controller.select(sessionId);
+  const pending = controller.generateInput(sessionId, 'hello', view);
+  void pending.catch(() => {});
+  await flush();
+  assert.equal(controller.snapshot().running, false);
+  await assert.rejects(pending, /未能确认生成已受理/);
+});
+
 test('a quick native settlement before the receipt returns the exact saved script result without a status RPC', async t => {
   const messageId = crypto.randomUUID(), candidateId = crypto.randomUUID();
   const original = 'canonical content';
@@ -111,6 +132,7 @@ test('a quick native settlement before the receipt returns the exact saved scrip
 test('reconnection probes only the existing request when its native settlement is missing', async t => {
   let checks = 0, submissions = 0, attemptId: string;
   const controller = new Controller(async id => id, async () => {}, () => false, (async (op, input) => {
+    if (op === 'bootstrap') return bootstrap;
     if (op === 'getSession') return initial;
     assert.equal(op, 'getGenerationStatus');
     assert.equal(input.attemptId, attemptId);
@@ -127,10 +149,72 @@ test('reconnection probes only the existing request when its native settlement i
   const pending = controller.regenerate(view);
   await flush();
   assert.equal(checks, 0);
-  controller.reconnectGeneration();
+  await controller.reconnect();
   await pending;
   assert.equal(checks, 1);
   assert.equal(submissions, 1);
+});
+
+test('reconnection recovers a send whose admission HTTP request is still pending', async t => {
+  const admission = Promise.withResolvers<Response>();
+  let attemptId: string, submissions = 0;
+  const checks: string[] = [];
+  t.mock.method(globalThis, 'fetch', async (_url, options) => {
+    submissions++;
+    attemptId = JSON.parse(options.body).requestId;
+    if (submissions === 1) {
+      options.signal.addEventListener('abort', () => admission.reject(options.signal.reason), { once: true });
+      return admission.promise;
+    }
+    return Response.json({ ok: true, value: { attemptId, status: 'completed' } });
+  });
+  const controller = new Controller(async id => id, async () => {}, () => false, (async (op, input) => {
+    if (op === 'bootstrap') return bootstrap;
+    if (op === 'getSession') return checks.length ? saved : initial;
+    assert.equal(op, 'getGenerationStatus');
+    checks.push(input.attemptId);
+    return { ...running, status: 'completed', text: 'saved reply' };
+  }) as typeof rpc);
+  t.after(() => controller.dispose());
+  await controller.select(sessionId);
+  const first = controller.generateInput(sessionId, 'first message', view);
+  void first.catch(() => {});
+  const firstAttempt = attemptId!;
+  await controller.reconnect();
+  await flush();
+  assert.deepEqual(checks, [firstAttempt]);
+  assert.equal(await first, 'saved reply');
+  assert.equal(controller.snapshot().running, false);
+  assert.equal(await controller.generateInput(sessionId, 'next message', view), 'saved reply');
+  assert.equal(submissions, 2);
+  assert.notEqual(attemptId!, firstAttempt);
+});
+
+test('a recovered run keeps checking its status if the native running flag remains stale', async t => {
+  let checks = 0;
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  t.mock.method(globalThis, 'fetch', async (_url, options) => Response.json({
+    ok: true, value: { attemptId: JSON.parse(options.body).requestId, status: 'running' },
+  }, { status: 202 }));
+  const controller = new Controller(async id => id, async () => {}, () => false, (async op => {
+    if (op === 'bootstrap') return bootstrap;
+    if (op === 'getSession') return checks > 1 ? saved : initial;
+    assert.equal(op, 'getGenerationStatus');
+    return ++checks === 1 ? running : { ...running, status: 'completed' };
+  }) as typeof rpc);
+  t.after(() => controller.dispose());
+  await controller.select(sessionId);
+  const pending = controller.regenerate(view);
+  await flush();
+  await controller.reconnect();
+  controller.observeGeneration(sessionId, true, []);
+  await flush();
+  assert.equal(checks, 1);
+  t.mock.timers.tick(30_000);
+  await flush();
+  assert.equal(checks, 2);
+  await pending;
+  assert.equal(controller.snapshot().running, false);
 });
 
 test('disposing the controller releases observation without issuing native Stop', async t => {
