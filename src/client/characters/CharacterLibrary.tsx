@@ -20,6 +20,7 @@ import type { Controller } from '../core/controller.js';
 import type { Asset, AssetSummary } from '../../shared/core/model.js';
 import { rpc, importFile } from '../core/api.js';
 import { CharacterEditor } from './CharacterEditor.js';
+import { OpeningPicker } from './OpeningPicker.js';
 import type { ResourceController } from '../resources/resource-controller.js';
 import { PersonaManager } from './PersonaManager.js';
 import { FailureNotice } from '../ui/Notice.js';
@@ -67,7 +68,7 @@ export function AirpLanding({ controller, resources }: { controller: Controller;
   const state = useSyncExternalStore(controller.subscribe, controller.snapshot);
   const [personas, setPersonas] = useState(false);
   const [search, setSearch] = useState('');
-  const [opening, setOpening] = useState<string | null>(null);
+  const [opening, setOpening] = useState<AssetSummary | null>(null);
   const [menu, setMenu] = useState<string | null>(null);
   const [editing, setEditing] = useState<{ character: AssetSummary | null } | null>(null);
   const [deleting, setDeleting] = useState<Asset | null>(null);
@@ -99,18 +100,10 @@ export function AirpLanding({ controller, resources }: { controller: Controller;
     ((deleting.bindings.importedWorldbookIds ?? []).length > 0 ||
       (embeddedBook && deleting.bindings.primaryWorldbookId)),
   );
-  async function start(characterId: string) {
+  function start(character: AssetSummary) {
     if (creating.current || operation.current || deleteInFlight.current) return;
     creating.current = true;
-    setOpening(characterId);
-    try {
-      await controller.create(characterId);
-    } catch (error) {
-      controller.fail(error);
-    } finally {
-      creating.current = false;
-      setOpening(null);
-    }
+    setOpening(character);
   }
   function beginOperation(key: string, label: string) {
     if (operation.current || creating.current || deleteInFlight.current) return false;
@@ -362,8 +355,8 @@ export function AirpLanding({ controller, resources }: { controller: Controller;
                 <button
                   className="airp-character-card"
                   data-selected={managing && selected.has(character.id) ? '' : undefined}
-                  data-opening={opening === character.id ? '' : undefined}
-                  aria-busy={opening === character.id || busy === character.id}
+                  data-opening={opening?.id === character.id ? '' : undefined}
+                  aria-busy={busy === character.id}
                   disabled={locked}
                   aria-pressed={managing ? selected.has(character.id) : undefined}
                   aria-label={
@@ -372,7 +365,7 @@ export function AirpLanding({ controller, resources }: { controller: Controller;
                       : `与${character.name}开始聊天`
                   }
                   onClick={() =>
-                    managing ? toggle(character.id, !selected.has(character.id)) : void start(character.id)
+                    managing ? toggle(character.id, !selected.has(character.id)) : start(character)
                   }
                 >
                   <CharacterCover key={`${character.id}:${character.revision}`} character={character} />
@@ -384,14 +377,12 @@ export function AirpLanding({ controller, resources }: { controller: Controller;
                   <span className="airp-character-caption">
                     <strong>{character.name}</strong>
                     <span className="airp-character-action">
-                      {opening === character.id
-                        ? '正在打开…'
-                        : managing
+                      {managing
                           ? selected.has(character.id)
                             ? '已选择'
                             : '点击选择'
                           : '开始聊天'}
-                      {!managing && (opening === character.id ? <StateDot state="ongoing" size={16} /> : <IconNewChatOutlineRegular size={16} />)}
+                      {!managing && <IconNewChatOutlineRegular size={16} />}
                     </span>
                   </span>
                 </button>
@@ -443,6 +434,12 @@ export function AirpLanding({ controller, resources }: { controller: Controller;
               ) : undefined
             }
           />
+        )}
+        {opening && (
+          <OpeningPicker character={opening} controller={controller} close={() => {
+            creating.current = false;
+            setOpening(null);
+          }} />
         )}
         {personas && <PersonaManager controller={resources} close={() => setPersonas(false)} />}
         {editing && (

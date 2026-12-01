@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef } from 'react';
 import { MarkdownText } from '@deepseek-ai/dsh-client-ui-primitives';
-import type { ComponentProps } from 'react';
+import type { ComponentProps, ReactNode } from 'react';
 import type { Controller } from '../core/controller.js';
 import type { RuntimeSnapshot } from '../../shared/core/message-runtime.js';
 import { LoadingSkeleton } from '../ui/LoadingSkeleton.js';
@@ -51,6 +51,17 @@ function ContentFrame({ part, text, ...props }: MessageContentProps & { part: nu
 }
 export function MessageContent(props: MessageContentProps) {
   const { controller, sessionId, messageId, candidateId, snapshot, ...markdown } = props;
+  return (
+    <MessageParts
+      markdown={markdown}
+      frame={(text, index) => <ContentFrame key={`${candidateId}:${index}`} {...props} text={text} part={index} />}
+    />
+  );
+}
+export function MessagePreview(props: MarkdownProps) {
+  return <MessageParts markdown={props} />;
+}
+function MessageParts({ markdown, frame }: { markdown: MarkdownProps; frame?: (text: string, index: number) => ReactNode }) {
   const parts = useMemo(
     () => splitMessageContent(markdown.text, markdown.streaming),
     [markdown.text, markdown.streaming],
@@ -58,9 +69,9 @@ export function MessageContent(props: MessageContentProps) {
   return (
     <>
       {parts.map((part, index) =>
-        part.kind === 'frame' ? (
-          <ContentFrame key={`${candidateId}:${index}`} {...props} text={part.text} part={index} />
-        ) : part.kind === 'html' ? (
+        part.kind === 'frame' && frame ? (
+          frame(part.text, index)
+        ) : part.kind !== 'markdown' ? (
           <HtmlFragment key={index} text={part.text} />
         ) : (
           <MarkdownText key={index} {...markdown} text={part.text} />

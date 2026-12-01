@@ -282,8 +282,12 @@ export interface RpcOperations {
   getSession: { request: { sessionId: string }; result: SessionView };
   getMessagesPage: { request: { sessionId: string; beforePosition?: number; limit?: number }; result: SessionView };
   nativeOpen: { request: { sessionId: string }; result: { sessionId: string } };
+  previewOpenings: {
+    request: { characterId: string };
+    result: { characterContentHash: string; openings: { index: number; text: string }[] };
+  };
   createSession: {
-    request: { characterId: string; presetId?: string };
+    request: { characterId: string; presetId?: string; opening?: { index: number | null; characterContentHash: string } };
     result: SessionView;
   };
   forkSessionAtMessage: { request: { sessionId: string; messageId: string; expectedRevision: number }; result: SessionSummary };
@@ -529,10 +533,12 @@ const rpcValidators: { [K in RpcOperation]: Validator<{ op: K } & RpcOperations[
     limit: optional(nonnegativeInteger),
   }),
   nativeOpen: objectOf({ op: literalValue('nativeOpen'), sessionId: sessionIdValue }),
+  previewOpenings: objectOf({ op: literalValue('previewOpenings'), characterId: uuidValue }),
   createSession: objectOf({
     op: literalValue('createSession'),
     characterId: uuidValue,
     presetId: optional(uuidValue),
+    opening: optional(objectOf({ index: nullable(nonnegativeInteger), characterContentHash: validateWireHash })),
   }),
   forkSessionAtMessage: objectOf({ op: literalValue('forkSessionAtMessage'), ...messageCas }),
   deleteSession: objectOf({ op: literalValue('deleteSession'), ...sessionCas }),

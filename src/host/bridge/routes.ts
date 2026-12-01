@@ -206,6 +206,9 @@ export class Routes {
         case 'nativeOpen':
           value = await this.native.open(rpc.sessionId);
           break;
+        case 'previewOpenings':
+          value = await this.sessions.previewOpenings(rpc.characterId, undefined, signal);
+          break;
         case 'createSession':
           value = await this.sessions.createSession(rpc, undefined, signal);
           break;

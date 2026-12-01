@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { ContractError } from '../../shared/core/model.js';
 import type {
+  Asset,
   BrowserView,
   EvaluationStamp,
   JsonObject,
@@ -8,6 +9,7 @@ import type {
   ModelSelection,
   Session,
   SessionData,
+  Settings,
   Candidate,
 } from '../../shared/core/model.js';
 import { selectedCandidate } from '../../shared/core/message.js';
@@ -169,6 +171,152 @@ export class Sessions {
   async getMessagesForProjection(sessionId: string, ids: string[]): Promise<SessionView> {
     return this.getSession(sessionId, defaultView(), undefined, {}, ids);
   }
+  private async prepareOpenings(
+    character: Asset,
+    preset: Asset,
+    settings: Settings,
+    model: ModelSelection,
+    view: BrowserView,
+    signal?: AbortSignal,
+  ) {
+    const now = Date.now();
+    const data: SessionData = {
+      metadata: {
+        title: character.name,
+        worldbookIds: [],
+        legacy: {},
+      },
+      characterId: character.id,
+      model,
+      createdAt: now,
+      variableDefinition: {
+        formatVersion: 1,
+        schema: { type: 'object', properties: {}, required: [], additionalProperties: false },
+      },
+      initialization: {
+        sharedSource: 'empty',
+        sharedState: { values: {} },
+        openings: [],
+        openingId: null,
+        stamp: evaluationStamp(),
+      },
+    };
+    const templates = characterOpenings(character),
+      warnings: string[] = [];
+    const globals = this.storage.getGlobals(),
+      persona = settings.data.defaultPersonaId ? this.storage.getAsset(settings.data.defaultPersonaId, 'persona') : null;
+    const worldbooks = [
+      ...collectWorldbookSources(
+        data,
+        character.bindings,
+        preset.bindings,
+        persona?.bindings ?? null,
+        settings.data,
+      ).keys(),
+    ].map(id => this.storage.getAsset(id, 'worldbook'));
+    const resources = { character, preset, persona, worldbooks, settings };
+    const candidates: Candidate[] = [];
+    const definition = characterVariableDefinition(character);
+    const resolvedSource =
+      !definition.mvu && Object.hasOwn(definition, 'initialValues')
+        ? undefined
+        : await this.runner.run<InitialVariablesResult>(
+            'initialization',
+            {
+              resources,
+              metadata: data.metadata,
+              globals: globals.values,
+            },
+            data.initialization.stamp,
+            signal,
+          );
+    const config = freezeVariableConfiguration(character, worldbooks, data.initialization.stamp, resolvedSource);
+    Object.assign(data, config);
+    for (const [index, template] of templates.entries()) {
+      const openingId = config.initialization.openings[index].id,
+        state = await initializeOpening(config, openingId, this.runner, signal);
+      if (!template.trim()) continue;
+      const processed = await this.runner.run<ProcessedMessage>(
+        'process',
+        {
+          text: template,
+          role: 'assistant',
+          mode: 'accept',
+          variableActor: 'user',
+          variableConfiguration: { ...config, initialization: { ...config.initialization, openingId } },
+          state: { ...state, worldInfoTiming: {} },
+          globals: globals.values,
+          resources,
+          metadata: data.metadata,
+          messages: [],
+          view,
+        },
+        config.initialization.stamp,
+        signal,
+      );
+      warnings.push(...processed.warnings);
+      candidates.push({
+        id: randomUUID(),
+        openingId,
+        text: processed.text,
+        createdAt: now,
+        source: 'greeting',
+        stateAfter: {
+          values: processed.nextState.values,
+          ...(processed.nextState.mvu ? { mvu: processed.nextState.mvu } : {}),
+        },
+        worldInfoTiming: processed.nextState.worldInfoTiming,
+      });
+    }
+    if (!candidates.length) await initializeOpening(config, config.initialization.openingId, this.runner, signal);
+    return { data, resources, candidates, globals, warnings };
+  }
+  async previewOpenings(
+    characterId: string,
+    view = defaultView(),
+    signal?: AbortSignal,
+  ): Promise<RpcOperations['previewOpenings']['result']> {
+    const character = this.storage.getAsset(characterId, 'character');
+    const openings: RpcOperations['previewOpenings']['result']['openings'] = [];
+    if (characterOpenings(character).some(text => !!text.trim())) {
+      const settings = this.storage.getSettings();
+      if (!settings.data.defaultPresetId) throw new ContractError('请先选择全局预设');
+      const preset = this.storage.getAsset(settings.data.defaultPresetId, 'preset');
+      const prepared = await this.prepareOpenings(character, preset, settings, this.models.defaultSelection(), view, signal);
+      const { data, resources, globals, candidates } = prepared;
+      const indexes = new Map(data.initialization.openings.map(({ id }, index) => [id, index]));
+      for (const candidate of candidates) {
+        signal?.throwIfAborted();
+        const messages = projectMessages([{
+          id: candidate.id, sessionId: '', position: 0, revision: 1, role: 'assistant', speaker: character.name,
+          candidates, selectedCandidateId: candidate.id,
+        }]);
+        const input: DisplayInput = {
+          messages,
+          resources,
+          metadata: data.metadata,
+          globals: globals.values,
+          state: { ...candidate.stateAfter, worldInfoTiming: candidate.worldInfoTiming },
+          variableConfiguration: {
+            variableDefinition: data.variableDefinition,
+            initialization: { ...data.initialization, openingId: candidate.openingId! },
+          },
+          view,
+        };
+        let text = candidate.text;
+        if (requiresDisplayProcessing(input)) {
+          try {
+            const display = await this.runner.run<DisplayMessage[]>('display', input, data.initialization.stamp, signal);
+            text = display[0]?.text ?? text;
+          } catch (error) {
+            if (signal?.aborted) throw error;
+          }
+        }
+        openings.push({ index: indexes.get(candidate.openingId!)!, text });
+      }
+    }
+    return { characterContentHash: character.contentHash, openings };
+  }
   async createSession(
     request: RpcOperations['createSession']['request'],
     view = defaultView(),
@@ -181,116 +329,37 @@ export class Sessions {
       let settings = this.storage.getSettings();
       const character = this.storage.getAsset(request.characterId, 'character'),
         model = this.models.defaultSelection();
+      if (request.opening && request.opening.characterContentHash !== character.contentHash)
+        throw new RevisionConflict(character.revision);
       await this.models.validate(model, signal);
       const presetChanged = Boolean(request.presetId && request.presetId !== settings.data.defaultPresetId);
       if (request.presetId && presetChanged) {
         this.storage.getAsset(request.presetId, 'preset');
         settings = { ...settings, data: { ...settings.data, defaultPresetId: request.presetId } };
       }
-      const now = Date.now();
-      const data: SessionData = {
-        metadata: {
-          title: character.name,
-          worldbookIds: [],
-          legacy: {},
-        },
-        characterId: character.id,
-        model,
-        createdAt: now,
-        variableDefinition: {
-          formatVersion: 1,
-          schema: { type: 'object', properties: {}, required: [], additionalProperties: false },
-        },
-        initialization: {
-          sharedSource: 'empty',
-          sharedState: { values: {} },
-          openings: [],
-          openingId: null,
-          stamp: evaluationStamp(),
-        },
-      };
-      const templates = characterOpenings(character),
-        warnings: string[] = [];
       const session = await this.storage.withGlobalsLock(async () => {
-        const globals = this.storage.getGlobals(),
-          preset = this.storage.getAsset(settings.data.defaultPresetId ?? defaults.presetId, 'preset'),
-          persona = settings.data.defaultPersonaId ? this.storage.getAsset(settings.data.defaultPersonaId, 'persona') : null;
-        const worldbooks = [
-          ...collectWorldbookSources(
-            data,
-            character.bindings,
-            preset.bindings,
-            persona?.bindings ?? null,
-            settings.data,
-          ).keys(),
-        ].map(id => this.storage.getAsset(id, 'worldbook'));
-        const resources = [character, preset, ...(persona ? [persona] : []), ...worldbooks],
-          candidates: Candidate[] = [];
-        const definition = characterVariableDefinition(character);
-        const resolvedSource =
-          !definition.mvu && Object.hasOwn(definition, 'initialValues')
-            ? undefined
-            : await this.runner.run<InitialVariablesResult>(
-                'initialization',
-                {
-                  resources: { character, preset, persona, worldbooks, settings },
-                  metadata: data.metadata,
-                  globals: globals.values,
-                },
-                data.initialization.stamp,
-                signal,
-              );
-        const config = freezeVariableConfiguration(character, worldbooks, data.initialization.stamp, resolvedSource);
-        Object.assign(data, config);
-        for (const [index, template] of templates.entries()) {
-          const openingId = config.initialization.openings[index].id,
-            state = await initializeOpening(config, openingId, this.runner, signal);
-          if (!template.trim()) continue;
-          const processed = await this.runner.run<ProcessedMessage>(
-            'process',
-            {
-              text: template,
-              role: 'assistant',
-              mode: 'accept',
-              variableActor: 'user',
-              variableConfiguration: { ...config, initialization: { ...config.initialization, openingId } },
-              state: { ...state, worldInfoTiming: {} },
-              globals: globals.values,
-              resources: { character, preset, persona, worldbooks, settings },
-              metadata: data.metadata,
-              messages: [],
-              view,
-            },
-            config.initialization.stamp,
-            signal,
-          );
-          warnings.push(...processed.warnings);
-          candidates.push({
-            id: randomUUID(),
-            openingId,
-            text: processed.text,
-            createdAt: now,
-            source: 'greeting',
-            stateAfter: {
-              values: processed.nextState.values,
-              ...(processed.nextState.mvu ? { mvu: processed.nextState.mvu } : {}),
-            },
-            worldInfoTiming: processed.nextState.worldInfoTiming,
-          });
-        }
-        if (!candidates.length) await initializeOpening(config, config.initialization.openingId, this.runner, signal);
+        const preset = this.storage.getAsset(settings.data.defaultPresetId ?? defaults.presetId, 'preset');
+        const { data, resources, candidates, warnings } = await this.prepareOpenings(character, preset, settings, model, view, signal);
+        const opening = request.opening;
+        const selected = opening
+          ? candidates.find(candidate => candidate.openingId === data.initialization.openings[opening.index ?? -1]?.id)
+          : candidates[0];
+        if (opening && !selected && (opening.index !== null || candidates.length))
+          throw new ContractError('所选开场已不可用，请重新选择', 'invalid-request');
+        if (selected) data.initialization.openingId = selected.openingId!;
+        const usedAssets = [character, preset, ...(resources.persona ? [resources.persona] : []), ...resources.worldbooks];
         signal?.throwIfAborted();
-        for (const resource of resources)
+        for (const resource of usedAssets)
           this.storage.resourceFiles.assertCurrent(resource.id, resource.revision, resource.contentHash);
         this.storage.settingsFile.assertCurrent(settings.revision, settings.contentHash);
         if (presetChanged)
           settings = await this.storage.saveSettings(settings.revision, settings.contentHash, settings.data);
         return this.storage.transaction(() => {
-          for (const resource of resources)
+          for (const resource of usedAssets)
             this.storage.resourceFiles.assertCurrent(resource.id, resource.revision, resource.contentHash);
           this.storage.settingsFile.assertCurrent(settings.revision, settings.contentHash);
           const created = this.storage.createSession(data, sessionId);
-          if (candidates.length)
+          if (selected)
             this.storage.insertMessage(
               created.id,
               {
@@ -300,16 +369,16 @@ export class Sessions {
                 revision: 1,
                 role: 'assistant',
                 speaker: character.name,
-                selectedCandidateId: candidates[0].id,
+                selectedCandidateId: selected.id,
                 candidates,
               },
               { touchSession: false },
             );
-          return created;
+          return { created, warnings };
         });
       }, signal);
-      const result = await this.getSession(session.id, view);
-      result.warnings.push(...warnings);
+      const result = await this.getSession(session.created.id, view);
+      result.warnings.push(...session.warnings);
       return result;
     });
   }

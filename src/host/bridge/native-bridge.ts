@@ -77,7 +77,7 @@ export class HostNativeBridge {
   private readonly opening = new Map<string, Promise<{ sessionId: string }>>();
   private readonly syncing = new Map<string, Promise<void>>();
   private readonly projections = new WeakMap<Session, Projection>();
-  private readonly branchWakes = new WeakMap<Agent, MessageId>();
+  private readonly projectionWakes = new WeakMap<Agent, MessageId>();
   private readonly live = new Map<string, LiveRun>();
   private readonly submissions = new Map<string, Submission>();
   private readonly forwarded = new WeakSet<GenerateOptions>();
@@ -358,7 +358,7 @@ export class HostNativeBridge {
     this.disposers.push(
       agent.ctx.on('agent/pre-step', async (payload, next) => {
         if (payload.agent !== agent) return next();
-        const wake = this.branchWakes.get(agent);
+        const wake = this.projectionWakes.get(agent);
         if (
           wake &&
           payload.messages.some(message => message.id === wake) &&
@@ -721,7 +721,7 @@ export class HostNativeBridge {
     const title = originalWorkspace ? undefined : (character?.name ?? '未选择角色');
     const workspace = await this.ctx.workspaceRegistry.create(root, title);
     if (title && workspace.title !== title) await workspace.setTitle(title);
-    if (!header || !canonical.forkedFrom)
+    if (!header)
       await this.ctx.sessionController.create({ sessionId: id, workspaceId: workspace.id, agentPreset: PRESET });
     const resolved = await this.ctx.sessionController.resolveAgent(id);
     if ('error' in resolved) throw new Error(`无法恢复原生AIRP会话: ${JSON.stringify(resolved.error)}`);
@@ -734,22 +734,25 @@ export class HostNativeBridge {
       const title = canonical.metadata.title.trim();
       if (title) await this.ctx.sessionController.rename({ sessionId: id, title });
     }
-    if (canonical.forkedFrom && this.storage.getLastMessage(id)) await this.initializeBranch(resolved.agent, session);
+    await this.initializeProjection(resolved.agent, session, Boolean(canonical.forkedFrom));
     await this.sync(sessionId);
     return { sessionId };
   }
-  private async initializeBranch(agent: Agent, session: Session): Promise<void> {
+  private async initializeProjection(agent: Agent, session: Session, forked: boolean): Promise<void> {
     const projection = await this.projection(session);
     if (projection.head !== 'empty' || agent.status !== 'idle') return;
+    const last = this.storage.getLastMessage(session.id);
+    if (!last || (!forked && (last.position !== 0 || last.role !== 'assistant' || selectedCandidate(last).source !== 'greeting')))
+      return;
     const wake = createUserMessage({ source: { kind: 'dsh-airp-projection' }, content: [] });
-    this.branchWakes.set(agent, wake.id);
+    this.projectionWakes.set(agent, wake.id);
     try {
       agent.followup(wake);
       await agent.whenIdle();
       if ((await this.projection(session)).head !== 'system')
-        throw new ContractError('未能初始化分支的原生消息流', 'recovery-blocked');
+        throw new ContractError('未能初始化聊天的原生消息流', 'recovery-blocked');
     } finally {
-      this.branchWakes.delete(agent);
+      this.projectionWakes.delete(agent);
     }
   }
   private async projection(session: Session): Promise<Projection> {

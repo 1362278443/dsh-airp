@@ -216,7 +216,7 @@ export function apply(ctx: Context): void {
     )),
   );
   ctx.slots.inject('conversation.input.dock', () =>
-    ctx.slots.register({ name: 'conversation.input.dock', id: 'dsh-airp:story', order: 20, locale: 'chat' }, props => (
+    ctx.slots.register({ name: 'conversation.input.dock', id: 'dsh-airp:story', order: 20 }, props => (
       <NativeStoryDock {...props} controller={controller} ctx={ctx} openWorldbook={openWorldbook} />
     )),
   );

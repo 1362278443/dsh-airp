@@ -44,6 +44,8 @@ const server=createServer(async(req,res)=>{try{if(req.url==='/app.js'){res.setHe
  if(args.op==='getAttemptHeader'&&attemptWait)await attemptWait;
  if(args.op==='preview'&&previewWait)await previewWait;
  if(args.op==='bootstrap')value={assets:items,sessions:[],settings};
+ else if(args.op==='previewOpenings')value={characterContentHash:'a'.repeat(64),openings:[{index:0,text:'<p>白天的开场</p>'},{index:2,text:'<p>夜晚的开场</p>'}]};
+ else if(args.op==='createSession')value={session:{id:'chat'}};
  else if(args.op==='nativeOpen')value={sessionId:args.sessionId};
  else if(args.op==='listAssets')value=items.filter(x=>x.kind===args.kind);
  else if(args.op==='getAsset')value=items.find(x=>x.id===args.id);
@@ -219,16 +221,19 @@ try{
    });
    assert.equal(layerClosed,true,'closing removes the confirmation and its overlay immediately');
 
-   const startRead=hold('createSession');await currentCard.click();const startRoute=await startRead;
-   assert.equal(await currentCard.getAttribute('aria-busy'),'true');
-   assert.equal(await currentCard.evaluate(card=>getComputedStyle(card).opacity),'1','the current character stays highlighted while starting chat');
+   const preparationRead=hold('previewOpenings');await currentCard.click();const preparationRoute=await preparationRead;
+   const startDialog=motion.getByRole('dialog',{name:'林间旅人 · 游戏准备',exact:true});
+   await startDialog.getByRole('status').filter({hasText:'正在准备开场'}).waitFor();
+   const confirmStart=startDialog.getByRole('button',{name:'开始聊天',exact:true});
+   assert.equal(await confirmStart.isEnabled(),false,'creation waits for the openers to load');
+   assert.equal(await currentCard.evaluate(card=>getComputedStyle(card).opacity),'1','the current character stays highlighted while preparing');
    assert.equal(await motion.locator('.airp-character-card').filter({hasNotText:'林间旅人'}).evaluateAll(cards=>cards.every(card=>card.disabled&&Number(getComputedStyle(card).opacity)<1)),true,'only sibling characters become dimmed');
+   await release(preparationRoute,{contentType:'application/json',body:JSON.stringify({ok:true,value:{characterContentHash:'a'.repeat(64),openings:[]}})});
+   const startRead=hold('createSession');await confirmStart.click();const startRoute=await startRead;
    await release(startRoute,failure('聊天暂时无法创建。'));
-   await motion.getByRole('button',{name:'查看原因',exact:true}).click();
-   const failedStartDialog=motion.getByRole('dialog',{name:'提示详情',exact:true});
-   await failedStartDialog.getByText('聊天暂时无法创建。',{exact:true}).waitFor();
-   await failedStartDialog.getByRole('button',{name:'关闭',exact:true}).first().click();
-   await motion.locator('.airp-modal[aria-label="提示详情"]').waitFor({state:'detached'});
+   await startDialog.getByRole('alert').getByText('聊天暂时无法创建。',{exact:true}).waitFor();
+   await startDialog.getByRole('button',{name:'返回角色库',exact:true}).click();
+   await startDialog.waitFor({state:'detached'});
    assert.equal(await currentCard.isEnabled(),true,'chat failure restores the original character card');
 
    await motion.getByRole('button',{name:'批量管理',exact:true}).click();
@@ -255,23 +260,17 @@ try{
  const page=await browser.newPage({viewport:{width:1280,height:900}});const errors=[];page.on('pageerror',e=>errors.push(e.message));
  await page.goto('http://127.0.0.1:'+server.address().port);await page.waitForFunction(()=>window.renderRoute);
  await page.evaluate(()=>window.renderRoute('opening-probe'));
- await page.getByText('开场与已有剧情',{exact:true}).click();
- const opening=page.getByText('开场角色',{exact:true}), preparing=page.getByRole('status').filter({hasText:'已发送，正在准备回复'});
- await opening.waitFor();
+ await page.getByRole('button',{name:'重新生成',exact:true}).waitFor();
+ assert.equal(await page.getByText('开场与已有剧情',{exact:true}).count(),0,'the dock does not show a fallback opening before native history arrives');
+ await page.evaluate(()=>window.projectDock());
  await page.evaluate(()=>window.openingDraft='点击时的草稿');await page.getByRole('button',{name:'重新生成',exact:true}).click();
  assert.deepEqual(await page.evaluate(()=>window.openingGenerationView),{isMobile:false,firstDisplayedMessageId:'opening',inputText:'点击时的草稿'});
- await page.evaluate(()=>window.openingStage('accepted'));await preparing.waitFor({timeout:2000});await opening.waitFor();
- assert.equal(await page.getByText('不应重复回显的输入',{exact:true}).count(),0);
- await page.evaluate(()=>window.openingStage('failed'));await preparing.waitFor({state:'hidden'});await opening.waitFor();
- await page.evaluate(()=>window.openingStage('streaming'));await preparing.waitFor();await opening.waitFor();
- await page.evaluate(()=>window.openingStage('input-projected'));await preparing.waitFor();await opening.waitFor();
- await page.evaluate(()=>window.openingStage('settled'));await preparing.waitFor({state:'hidden'});await opening.waitFor({state:'hidden'});
+ assert.equal(await page.getByRole('region',{name:'角色聊天操作'}).getByText('开场正文',{exact:true}).count(),0,'the projected greeting belongs to the main transcript');
  const restoredBranch=page.waitForResponse(response=>response.url().endsWith('/api/airp/rpc')&&response.request().postDataJSON()?.op==='nativeOpen');
  await page.evaluate(()=>window.renderRoute('branch-probe'));
  assert.ok((await restoredBranch).ok(),'an older branch asks the host to project its history on reopen');
  await page.getByRole('button',{name:'继续回复',exact:true}).waitFor();
- assert.equal(await page.getByText('开场与已有剧情',{exact:true}).count(),0,'branch history must never render in the opening panel');
- await page.evaluate(()=>window.openingStage('settled'));
+ await page.evaluate(()=>window.projectDock());
  assert.equal(calls.filter(call=>call.op==='nativeOpen').length,1);
  await page.evaluate(()=>window.renderRoute('recovery-probe'));
  await page.waitForFunction(()=>window.dockReads===1);
@@ -283,6 +282,22 @@ try{
  await page.evaluate(()=>window.rollbackDock());
  await page.waitForFunction(()=>window.dockReads>=3);
  assert.equal(await page.evaluate(()=>window.dockReads),3,'a stale marker for a rolled-back row causes one authoritative read');
+ await page.evaluate(()=>window.renderRoute('characters'));
+ const traveler=page.getByRole('button',{name:'与林间旅人开始聊天',exact:true});
+ await traveler.click();
+ const openingPicker=page.getByRole('dialog',{name:'林间旅人 · 游戏准备',exact:true});
+ await openingPicker.getByText('白天的开场',{exact:true}).waitFor();
+ await openingPicker.getByRole('button',{name:'下一条开场白'}).click();
+ await openingPicker.getByText('夜晚的开场',{exact:true}).waitFor();
+ assert.equal(calls.filter(call=>call.op==='createSession').length,0,'browsing openings creates no chat');
+ await openingPicker.getByRole('button',{name:'返回角色库',exact:true}).click();
+ await openingPicker.waitFor({state:'hidden'});
+ assert.equal(calls.filter(call=>call.op==='createSession').length,0,'leaving the picker creates no chat');
+ await traveler.click();
+ await openingPicker.getByRole('button',{name:'下一条开场白'}).click();
+ await openingPicker.getByRole('button',{name:'开始聊天',exact:true}).click();
+ await openingPicker.waitFor({state:'hidden'});
+ assert.deepEqual(calls.filter(call=>call.op==='createSession').map(call=>call.opening),[{index:2,characterContentHash:'a'.repeat(64)}]);
  const inspect=async(label, touch=false)=>{
   const result=await page.locator('main').evaluate(main=>{
    const title=main.querySelector('h1'), search=main.querySelector('input[aria-label^="搜索"]'), input=search.parentElement, column=main.querySelector('.airp-page-column');

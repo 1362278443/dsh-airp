@@ -156,13 +156,12 @@ export class Controller {
   async open(id: string, shouldOpen?: () => boolean): Promise<void> {
     const sessionId = await this.openNative(id, shouldOpen);
     if (shouldOpen && !shouldOpen()) return;
-    if (!this.owns(sessionId)) this.update({ bootstrap: await rpc('bootstrap', {}) });
+    if (!this.owns(sessionId)) this.update({ bootstrap: await this.request('bootstrap', {}) });
     if (!shouldOpen || shouldOpen()) await this.select(sessionId);
   }
-  async create(characterId: string): Promise<void> {
-    const current = await rpc('createSession', { characterId });
-    await this.load();
-    await this.open(current.session.id);
+  async create(input: RpcOperations['createSession']['request']): Promise<string> {
+    const current = await this.request('createSession', input);
+    return current.session.id;
   }
   async forkAtMessage(
     input: RpcOperations['forkSessionAtMessage']['request'],

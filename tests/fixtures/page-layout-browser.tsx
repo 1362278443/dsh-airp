@@ -23,7 +23,9 @@ const request = async(op, args) => {
   current={...current,session:{...current.session,metadata,revision:current.session.revision+1},worldbooks:metadata.worldbookIds.map(id=>({id,name:'世界观与地理',sources:['session']}))};
   return current;
  }
- return fetch('/api/airp/rpc',{method:'POST',body:JSON.stringify({op,...args})}).then(r=>r.json()).then(x=>x.value);
+ const response=await fetch('/api/airp/rpc',{method:'POST',body:JSON.stringify({op,...args})}).then(r=>r.json());
+ if(!response.ok) throw new Error(response.error.message);
+ return response.value;
 };
 const controller = new Controller(async id=>id,async()=>{},()=>false,request);
 const resources = new ResourceController({rpc:request});
@@ -60,9 +62,8 @@ function SessionSurfaces({showViews, openEditor}) {
   </div>}
  </div>;
 }
-function OpeningProbe({forked = false, recovery = false}) {
- const [stage, setStage] = useState(recovery ? 'recover-running' : 'idle');
- const input = stage === 'accepted' || stage === 'streaming' || stage === 'input-projected';
+function StoryDockProbe({forked = false, recovery = false}) {
+ const [stage, setStage] = useState(recovery ? 'recover-running' : 'unprojected');
  const [probe] = useState(() => {
   const message = forked
    ? { id:'opening', role:'user', speaker:'玩家', position:0, revision:1, text:'分支中的历史输入' }
@@ -84,24 +85,22 @@ function OpeningProbe({forked = false, recovery = false}) {
   return instance;
  });
  const ctx = React.useMemo(() => {
-  const streaming = stage === 'streaming';
-  const projectedInput = stage === 'input-projected';
-  const marker = {type:'dsh-airp/message',sessionId:'chat',messageId:projectedInput?'new-input':streaming?'attempt':'opening',role:projectedInput||forked?'user':'assistant',status:streaming?'streaming':'settled',text:forked?'分支中的历史输入':'开场正文',reasoning:'',time:1,turn:1,step:1,deleted:false,messageRevision:1,messagePosition:0};
-  const entries = (streaming || projectedInput || stage === 'settled' || recovery ? [marker] : []).concat(recovery
+  const marker = {type:'dsh-airp/message',sessionId:'chat',messageId:'opening',role:forked?'user':'assistant',status:'settled',text:forked?'分支中的历史输入':'开场正文',reasoning:'',time:1,turn:1,step:1,deleted:false,messageRevision:1,messagePosition:0};
+  const entries = (stage === 'unprojected' ? [] : [marker]).concat(recovery
    ? [{type:'dsh-airp/revision',sessionId:'chat',sessionRevision:stage==='rollback'?3:1,globalsRevision:0}] : [])
    .map(value=>({event:{type:'user/message',surfaceOp:{op:'replace'},data:{source:{kind:'dsh-airp-projection'},content:[{type:'text',text:JSON.stringify(value)}]}}}));
   const snapshot = {revision:1,entries,change:{kind:'replace',entries}};
   const binding = {eventSource:{subscribe:()=>()=>{},getSnapshot:()=>snapshot},ctx:{}};
   return {sessions:{binding:()=>binding},conversation:{input:{for:()=>({state:{getSnapshot:()=>({draft:window.openingDraft ?? ''})}})}}};
  },[stage,forked,recovery]);
- window.openingStage = setStage;
- return <NativeStoryDock controller={probe} ctx={ctx} sessionId="chat" t={key=>key} openWorldbook={async()=>{}}
-  useInput={read=>read({draft:''})} useSession={read=>read({openState:'open',blank:!input,promptAttempted:input,running:stage==='streaming'||stage==='input-projected'||stage==='recover-running',awaitingFirstTurn:stage==='accepted',pendingSubmissions:stage==='accepted'?[{placement:'transcript',text:'不应重复回显的输入'}]:[],lastAgentError:stage==='failed'?'发送失败':null})} />;
+ window.projectDock = () => setStage('settled');
+ return <NativeStoryDock controller={probe} ctx={ctx} sessionId="chat" openWorldbook={async()=>{}}
+  useInput={read=>read({draft:''})} useSession={read=>read({openState:'open',blank:stage==='unprojected',running:stage==='recover-running',awaitingFirstTurn:false,pendingSubmissions:[]})} />;
 }
 function App(){
  const [route,setRoute]=useState('characters');
  Object.assign(window,{renderRoute:setRoute});
- if(route==='opening-probe'||route==='branch-probe'||route==='recovery-probe')return <><style>{styles}</style><OpeningProbe key={route} forked={route==='branch-probe'} recovery={route==='recovery-probe'}/></>;
+ if(route==='opening-probe'||route==='branch-probe'||route==='recovery-probe')return <><style>{styles}</style><StoryDockProbe key={route} forked={route==='branch-probe'} recovery={route==='recovery-probe'}/></>;
  if(route==='session-surfaces'||route==='session-fallback')return <><style>{styles}</style><SessionSurfaces showViews={route==='session-surfaces'} openEditor={setRoute}/></>;
  return <><style>{styles}</style>{route==='characters'?<AirpLanding controller={controller} resources={resources}/>:route==='regex'?<RegexManager controller={regex} sessionController={controller}/>:route==='settings'?<div style={{padding:24,overflow:'auto'}}><GlobalSettings state={controller.snapshot()} controller={controller} close={()=>{}} inline/></div>:<ResourceLibrary key={route} kind={route==='worldbooks'?'worldbook':'preset'} controller={resources} sessionController={controller}/>}</>;
 }

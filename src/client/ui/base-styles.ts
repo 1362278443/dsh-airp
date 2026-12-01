@@ -298,6 +298,20 @@ export const baseStyles = `
   min-height: 0;
   min-width: 0;
 }
+.airp-opening-picker-navigation {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  margin-bottom: 12px;
+}
+.airp-opening-picker-preview {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.airp-opening-picker-preview > p:first-child {
+  margin-top: 0;
+}
 .airp-modal-content > div:last-child {
   flex: 1;
   min-height: 0;
@@ -701,24 +715,6 @@ export const baseStyles = `
   align-items: center;
   font-size: 12px;
   padding: 6px 0;
-}
-.airp-native-dock pre {
-  white-space: pre-wrap;
-}
-.airp-preturn-preview {
-  max-height: 40vh;
-  overflow: auto;
-  margin: 8px 0;
-  padding: 12px;
-  border: 0.5px solid var(--dsw-alias-border-l3);
-  border-radius: var(--dsw-radius-md);
-}
-.airp-preturn-preview > p {
-  font-size: 12px;
-  color: var(--dsw-alias-label-secondary);
-}
-.airp-preturn-preview article + article {
-  margin-top: 16px;
 }
 .airp-session-actions {
   display: flex;

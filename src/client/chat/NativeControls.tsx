@@ -1,19 +1,15 @@
-import { MessageContent } from './MessageContent.js';
-import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import {
   Button,
-  DisclosureRow,
-  IconChevronDownOutlineRegular,
   IconEllipsisOutlineRegular,
   Menu,
   MenuItemButton,
   Modal,
   StateDot,
 } from '@deepseek-ai/dsh-client-ui-primitives';
-import { Collapsible } from '../ui/Collapsible.js';
 import { ConfirmModal } from '../ui/ConfirmModal.js';
 import { LoadingSkeleton } from '../ui/LoadingSkeleton.js';
-import type { PropsRuntime, PropsLocale } from '@deepseek-ai/dsh-client-ui-slots';
+import type { PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots';
 import type { Context } from '@deepseek-ai/cordis';
 import type { InputState } from '@deepseek-ai/dsh-client-ui-conversation/client';
 import type {} from '@deepseek-ai/dsh-client-ui-chat/client';
@@ -21,13 +17,11 @@ import type {} from '@deepseek-ai/dsh-client-ui-session/client';
 import type { SessionListState, SessionSnapshot } from '@deepseek-ai/dsh-api-session-controller/client';
 import { SessionPanel, sessionPanelTitles, type SessionPanelKind } from '../session/SessionPanel.js';
 import type { SessionEditState } from '../session/session-form-state.js';
-import { NativeOpeningActions, useNativeMarkers, useNativeRevision } from './NativeProjection.js';
+import { useNativeMarkers, useNativeRevision } from './NativeProjection.js';
 import { syncNativeProjection } from './projection-sync.js';
-import type { SessionView } from '../../shared/core/protocol.js';
 import { BlankSessionSwitchers } from '../session/SessionSwitchers.js';
 import type { Controller } from '../core/controller.js';
 import { rpc } from '../core/api.js';
-import { MessageActions } from './MessageActions.js';
 import { ConversationNoticeHost } from '../ui/Notice.js';
 import { ReplyGenerationButton } from './ReplyGenerationButton.js';
 import { CharacterRecovery } from '../characters/CharacterRecovery.js';
@@ -35,8 +29,6 @@ import { readCharacterStatusBar } from '../../shared/resources/character-status-
 import { PRESET_SIDEBAR_TAB, WORLDBOOK_SIDEBAR_TAB } from '../session/SessionResourceTab.js';
 import { STATUS_BAR_TAB_KIND } from '../session/StatusBar.js';
 import { sessionSidebar } from '../session/session-sidebar-tabs.js';
-
-const previewMarkdownLabels = { code: { copyLabel: '复制', copiedLabel: '已复制' }, footnotes: '脚注' };
 
 type SessionPanelRequest = { sessionId: string; kind: SessionPanelKind };
 type SessionActionContext = { controller: Controller; ctx: Context; sessionPanelRequests: EventTarget };
@@ -197,25 +189,22 @@ function SessionMenuItems({ ctx, controller, sessionId, sessionPanelRequests, on
   );
 }
 
-type DockProps = PropsRuntime<'conversation.input.dock'> &
-  PropsLocale<'chat'> & { controller: Controller; ctx: Context; openWorldbook: (id?: string) => Promise<void> };
-export function NativeStoryDock({ controller, ctx, sessionId, useSession, openWorldbook, t }: DockProps) {
+type DockProps = PropsRuntime<'conversation.input.dock'> & {
+  controller: Controller;
+  ctx: Context;
+  openWorldbook: (id?: string) => Promise<void>;
+};
+export function NativeStoryDock({ controller, ctx, sessionId, useSession, openWorldbook }: DockProps) {
   const state = useSyncExternalStore(controller.subscribe, controller.snapshot);
   const nativeRunning = useSession(
       (session: SessionSnapshot) =>
         session.running || session.awaitingFirstTurn || session.pendingSubmissions.length > 0,
     );
-  const accepted = useSession((session: SessionSnapshot) => !session.promptError && !session.lastAgentError && (
-    session.pendingSubmissions.some(item => item.placement === 'transcript') ||
-    (session.promptAttempted && (session.running || session.awaitingFirstTurn))
-  ));
   const blank = useSession((session: SessionSnapshot) => session.blank);
   const historyOpen = useSession((session: SessionSnapshot) => session.openState === 'open');
   const markers = useNativeMarkers(ctx, sessionId);
   const revision = useNativeRevision(ctx, sessionId);
-  const [previewOpen, setPreviewOpen] = useState(false);
   const owned = controller.owns(sessionId);
-  useEffect(() => setPreviewOpen(false), [sessionId]);
   useEffect(() => () => controller.release(sessionId), [controller, sessionId]);
   const prevSelectRef = useRef<{
     sessionId: string;
@@ -234,10 +223,10 @@ export function NativeStoryDock({ controller, ctx, sessionId, useSession, openWo
   }, [controller, sessionId, owned, markers, revision, nativeRunning]);
   const current = state.current?.session.id === sessionId ? state.current : null;
   const forked = !!current?.session.forkedFrom;
-  const projectedIds = useMemo(() => new Set(markers.flatMap(marker =>
-    marker.sessionId === sessionId && (marker.status !== 'streaming' || marker.deleted) ? [marker.messageId] : [],
-  )), [markers, sessionId]);
-  const restoreBranch = forked && !!current?.messages.length && !projectedIds.size && !revision && historyOpen && !nativeRunning;
+  const hasHistoryProjection = markers.some(marker =>
+    marker.sessionId === sessionId && (marker.status !== 'streaming' || marker.deleted),
+  );
+  const restoreBranch = forked && !!current?.messages.length && !hasHistoryProjection && !revision && historyOpen && !nativeRunning;
   useEffect(() => {
     if (!restoreBranch) return;
     let active = true;
@@ -246,150 +235,75 @@ export function NativeStoryDock({ controller, ctx, sessionId, useSession, openWo
     });
     return () => { active = false; };
   }, [controller, restoreBranch, sessionId]);
-  const lastPreview = useRef<SessionView | null>(null);
-  const retained = lastPreview.current?.session.id === sessionId ? lastPreview.current : null;
-  const preview = forked ? null : !projectedIds.size && !accepted && !nativeRunning ? current : retained;
-  const previewRows = projectedIds.size ? preview?.display.filter(row => !projectedIds.has(row.messageId)) : preview?.display;
-  const preparing = accepted && (!projectedIds.size || !!previewRows?.length);
-  useEffect(() => {
-    if (forked || !current || (projectedIds.size && !previewRows?.length)) lastPreview.current = null;
-    else if (!projectedIds.size && !nativeRunning && !accepted) lastPreview.current = current;
-  }, [forked, projectedIds, previewRows?.length, current, nativeRunning, accepted]);
-  const loading = !current && owned ? (
-      <div data-airp className="airp-dock-loading">
-        {state.error ? (
-          <Button size="sm" variant="outline" onClick={() => void controller.select(sessionId)}>
-            重新加载
-          </Button>
-        ) : (
-          <span className="airp-editor-footer-status" role="status">
-            <StateDot state="ongoing" size={14} />
-            <span>{preparing ? '已发送，正在准备回复…' : '正在加载聊天…'}</span>
-          </span>
-        )}
-      </div>
-    ) : null;
-  const scoped = { ...state, current, running: state.running || nativeRunning || !!current?.session.activeAttemptId };
-  const messages = current?.messages ?? [];
-  const canRegenerate = messages.length > 0 && Boolean(current?.session.characterId);
-  const canCandidate = messages.at(-1)?.role === 'assistant' && Boolean(current?.session.characterId);
+  if (!owned) return null;
+  const notice = <ConversationNoticeHost controller={controller} sessionId={sessionId} />;
+  if (!current) {
+    return (
+      <>
+        {notice}
+        <div data-airp className="airp-dock-loading">
+          {state.error ? (
+            <Button size="sm" variant="outline" onClick={() => void controller.select(sessionId)}>
+              重新加载
+            </Button>
+          ) : (
+            <span className="airp-editor-footer-status" role="status">
+              <StateDot state="ongoing" size={14} />
+              <span>正在加载聊天…</span>
+            </span>
+          )}
+        </div>
+      </>
+    );
+  }
+
+  const scoped = { ...state, current, running: state.running || nativeRunning || !!current.session.activeAttemptId };
+  const last = current.messages.at(-1);
   const dockBusy = scoped.running || state.settingsBusy || state.messageBusy;
   return (
     <>
-      {owned && <ConversationNoticeHost controller={controller} sessionId={sessionId} />}
-      {owned && (current ? (
-    <section data-airp className="airp-native-dock" aria-label="角色聊天操作">
-      {preparing && (
-        <span role="status" className="airp-editor-footer-status">
-          <StateDot state="ongoing" size={14} />
-          <span>已发送，正在准备回复…</span>
-        </span>
-      )}
-      {current.hasMore && (
-        <Button size="sm" variant="ghost" disabled={state.loading} aria-busy={state.loading}
-          icon={state.loading ? <StateDot state="ongoing" size={14} /> : undefined}
-          onClick={() => void controller.loadOlder()}>
-          {state.loading ? '正在加载…' : '加载更早消息'}
-        </Button>
-      )}
-      {!current.session.characterId && (
-        <CharacterRecovery state={scoped} controller={controller} sessionId={sessionId} />
-      )}
-      {blank && !forked && (
-        <BlankSessionSwitchers
-          state={scoped}
-          controller={controller}
-          sessionId={sessionId}
-          openWorldbook={openWorldbook}
-        />
-      )}
-      {preview && !!previewRows?.length && (
-        <div className="airp-preturn-preview">
-          <DisclosureRow
-            icon={<IconChevronDownOutlineRegular size={14} />}
-            title="开场与已有剧情"
-            open={previewOpen}
-            expandable
-            expandOnRowClick
-            onToggle={() => setPreviewOpen(!previewOpen)}
+      {notice}
+      <section data-airp className="airp-native-dock" aria-label="角色聊天操作">
+        {current.hasMore && (
+          <Button size="sm" variant="ghost" disabled={state.loading} aria-busy={state.loading}
+            icon={state.loading ? <StateDot state="ongoing" size={14} /> : undefined}
+            onClick={() => void controller.loadOlder()}>
+            {state.loading ? '正在加载…' : '加载更早消息'}
+          </Button>
+        )}
+        {!current.session.characterId && (
+          <CharacterRecovery state={scoped} controller={controller} sessionId={sessionId} />
+        )}
+        {blank && !forked && (
+          <BlankSessionSwitchers
+            state={scoped}
+            controller={controller}
+            sessionId={sessionId}
+            openWorldbook={openWorldbook}
           />
-          <Collapsible open={previewOpen}>
-            <div className="airp-preturn-preview-body">
-                {previewRows.map(display => {
-            const message = preview.messages.find(message => message.id === display.messageId);
-            return (
-              <article key={display.messageId}>
-                <strong>{message?.speaker || (message?.role === 'user' ? '我' : '角色')}</strong>
-                {message ? (
-                  <>
-                    <MessageActions
-                      controller={controller}
-                      sessionId={sessionId}
-                      message={message}
-                      nativeRunning={nativeRunning}
-                    >
-                      <MessageContent
-                        text={display.text}
-                        labels={previewMarkdownLabels}
-                        controller={controller}
-                        sessionId={sessionId}
-                        messageId={display.messageId}
-                        candidateId={message?.role === 'assistant' ? message.selectedCandidateId : display.messageId}
-                        snapshot={current.runtime}
-                      />
-                    </MessageActions>
-                    <NativeOpeningActions
-                      ctx={ctx}
-                      controller={controller}
-                      sessionId={sessionId}
-                      message={message}
-                      nativeRunning={nativeRunning}
-                      t={t}
-                    />
-                  </>
-                ) : (
-                  <MessageContent
-                    text={display.text}
-                    labels={previewMarkdownLabels}
-                    controller={controller}
-                    sessionId={sessionId}
-                    messageId={display.messageId}
-                    candidateId={display.messageId}
-                    snapshot={current.runtime}
-                  />
-                )}
-              </article>
-                  );
-                })}
-              </div>
-          </Collapsible>
-        </div>
-      )}
-      {(canRegenerate || canCandidate) && (
-        <div className="airp-story-toolbar">
-          {canRegenerate && (
+        )}
+        {current.session.characterId && last && (
+          <div className="airp-story-toolbar">
             <ReplyGenerationButton
               controller={controller}
               sessionId={sessionId}
               ctx={ctx}
               action="regenerate"
-              label={forked && messages.at(-1)?.role === 'user' ? '继续回复' : undefined}
+              label={forked && last.role === 'user' ? '继续回复' : undefined}
               disabled={dockBusy}
             />
-          )}
-          {canCandidate && (
-            <ReplyGenerationButton
-              controller={controller}
-              sessionId={sessionId}
-              ctx={ctx}
-              action="candidate"
-              disabled={dockBusy}
-            />
-          )}
-        </div>
-      )}
-    </section>
-      ) : loading)}
+            {last.role === 'assistant' && (
+              <ReplyGenerationButton
+                controller={controller}
+                sessionId={sessionId}
+                ctx={ctx}
+                action="candidate"
+                disabled={dockBusy}
+              />
+            )}
+          </div>
+        )}
+      </section>
     </>
   );
 }

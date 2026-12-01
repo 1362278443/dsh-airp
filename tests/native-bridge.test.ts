@@ -9,6 +9,7 @@ import { Session, SessionId, SessionSeq, snapshotSessionEvent } from '@deepseek-
 import type { SessionEvent } from '@deepseek-ai/dsh-session';
 import { createSystemMessage, createUserMessage } from '@deepseek-ai/dsh-llm';
 import { SessionQueryError } from '@deepseek-ai/dsh-session-query';
+import { dshHomePath } from '@deepseek-ai/dsh-home-paths';
 import { HostNativeBridge } from '../src/host/bridge/native-bridge.js';
 import { Storage } from '../src/host/storage/storage.js';
 import { AssetService } from '../src/host/assets/assets.js';
@@ -17,6 +18,7 @@ import type { Generation } from '../src/host/generation/generation.js';
 import type { SessionView, NativeMessageMarker, NativeProjectionRevision } from '../src/shared/core/protocol.js';
 import { nativeGeneration } from './helpers/native-generation.js';
 import { defaultView } from '../src/host/runtime/sessions.js';
+import { selectedCandidate } from '../src/shared/core/message.js';
 
 function projectionEvents(events: readonly SessionEvent[]): (NativeMessageMarker | NativeProjectionRevision)[] {
   return events.flatMap(event => {
@@ -25,6 +27,85 @@ function projectionEvents(events: readonly SessionEvent[]): (NativeMessageMarker
     return block?.type === 'text' ? [JSON.parse(block.text)] : [];
   });
 }
+
+test('a selected opening enters native history before the first player message', async () => {
+  const f = await nativeGeneration(async function* () {
+    yield { type: 'block-end', index: 0, block: { type: 'text', text: 'First reply' } };
+    yield { type: 'finish', reason: { kind: 'stop' } };
+  });
+  let disposeChat: (() => Promise<void>) | undefined;
+  try {
+    const secondOpeningId = crypto.randomUUID();
+    const { assets: [character] } = await f.sessions.assets.importAsset('character', new TextEncoder().encode(JSON.stringify({
+      name: 'Harbor',
+      first_mes: 'Day opening',
+      alternate_greetings: ['Night opening {{char}}'],
+      extensions: { dsh_airp: {
+        state: {
+          formatVersion: 1,
+          schema: { type: 'object', properties: { hour: { type: 'number' } }, required: ['hour'], additionalProperties: false },
+          initialValues: { hour: 8 },
+        },
+        openings: [{ id: crypto.randomUUID() }, { id: secondOpeningId, initialOverrides: { hour: 22 } }],
+      } },
+    })), 'json');
+    const prior = f.storage.listSessions();
+    const preview = await f.sessions.previewOpenings(character.id);
+    assert.deepEqual(preview.openings, [{ index: 0, text: 'Day opening' }, { index: 1, text: 'Night opening Harbor' }]);
+    assert.deepEqual(f.storage.listSessions(), prior);
+    await assert.rejects(f.sessions.createSession({
+      characterId: character.id, opening: { index: 1, characterContentHash: '0'.repeat(64) },
+    }), { code: 'revision-conflict' });
+    assert.deepEqual(f.storage.listSessions(), prior);
+    const created = await f.sessions.createSession({
+      characterId: character.id, opening: { index: 1, characterContentHash: preview.characterContentHash },
+    });
+    const opening = created.messages[0];
+    assert.equal(opening.role, 'assistant');
+    assert.equal(opening.candidates.length, 2);
+    assert.equal(selectedCandidate(opening).openingId, secondOpeningId);
+    assert.equal(created.session.initialization.openingId, secondOpeningId);
+    assert.deepEqual(created.variables, { hour: 22 });
+    const id = SessionId(created.session.id);
+    f.ctx.sessionQuery.readSession = (async (sessionId: SessionId) => {
+      const session = f.ctx.sessions.get(sessionId);
+      if (!session) throw new SessionQueryError('session not found', 'SESSION_QUERY_SESSION_NOT_FOUND');
+      return { session: session.header, events: session.snapshotEvents() };
+    }) as typeof f.ctx.sessionQuery.readSession;
+    f.ctx.sessionController.resolveAgent = (async (sessionId: SessionId) => ({
+      agent: f.ctx.agents.get(sessionId)!,
+    })) as typeof f.ctx.sessionController.resolveAgent;
+    let opens = 0;
+    f.ctx.sessionController.create = async ({ sessionId }) => {
+      opens++;
+      const handle = await f.ctx.agents.create({ sessionId: SessionId(sessionId!), meta: {
+        agentPreset: 'dsh-airp', cwd: join(dshHomePath('airp'), 'characters', character.id),
+      }, agentOptions: created.session.model });
+      disposeChat = () => handle.dispose();
+      return { sessionId: id };
+    };
+    await f.bridge.open(id);
+    const session = f.ctx.sessions.get(id)!;
+    const published = session.snapshotEvents();
+    assert.deepEqual(projectionEvents(published).filter(marker => marker.type === 'dsh-airp/message').map(marker => marker.text), ['Night opening Harbor']);
+    assert.equal(published.some(event => event.type === 'user/message' && event.data.source.kind === 'user'), false);
+    assert.deepEqual(f.storage.listAttempts(id), []);
+    assert.deepEqual(f.requests, []);
+    await f.bridge.open(id);
+    assert.equal(opens, 1);
+    assert.deepEqual(session.snapshotEvents(), published);
+    await f.bridge.submit({
+      sessionId: id, expectedRevision: created.session.revision, requestId: crypto.randomUUID(),
+      action: 'normal', input: 'Player begins', view: defaultView(),
+    }, async () => {}, new AbortController().signal);
+    assert.equal(f.requests.length, 1);
+    assert.equal(f.storage.listAttempts(id)[0].status, 'completed');
+    assert.ok(JSON.stringify(f.requests[0].messages).includes('Night opening Harbor'));
+  } finally {
+    await disposeChat?.();
+    await f.close();
+  }
+});
 
 test('native history missing its AIRP association requires a new chat and preserves the log', async () => {
  const f = await nativeGeneration(async function* () { throw Error('old native history must never request a model'); });
@@ -356,7 +437,7 @@ async function openFixture() {
     sessionQuery: { readSession: async (_id: string) => ({ session: f.real.header, events: f.events }), readTitle: async (_id: string) => title },
     sessionController: {
       create: async ({ sessionId, agentPreset }: { sessionId: string; agentPreset: string }) => { assert.equal(sessionId, f.id); assert.equal(agentPreset, 'dsh-airp'); created.push(sessionId); loaded = true; },
-      resolveAgent: async (_id: string) => ({ agent }),
+      resolveAgent: async (_id: string) => { loaded = true; return { agent }; },
       rename: async ({ title: next }: { title: string }) => { title = next; },
     },
     workspaceRegistry: { create: async (path: string, name: string) => { assert.equal(path, cwd); return { id: 'character-workspace', title: name }; } },
@@ -371,13 +452,13 @@ async function openFixture() {
   } };
 }
 
-test('native open creates and reopens the same identity without changing canonical story data', async () => {
+test('native open resumes existing history without creating a replacement session', async () => {
   const f = await openFixture();
   try {
     f.unload();
     assert.deepEqual(await f.bridge.open(f.id), { sessionId: f.id });
     assert.deepEqual(await f.bridge.open(f.id), { sessionId: f.id });
-    assert.deepEqual(f.created, [f.id, f.id]);
+    assert.deepEqual(f.created, []);
     assert.deepEqual(f.storage.listSessions().map(session => session.id), [f.id]);
     assert.deepEqual(f.storage.getSession(f.id), f.canonical);
     assert.deepEqual([...f.markers().keys()], f.messages.map(message => message.id));

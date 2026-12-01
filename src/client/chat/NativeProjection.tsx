@@ -390,7 +390,7 @@ export function installNativeProjection(ctx: Context, controller: Controller): v
   });
 }
 
-export function NativeOpeningActions({
+function NativeOpeningActions({
   ctx,
   controller,
   sessionId,
