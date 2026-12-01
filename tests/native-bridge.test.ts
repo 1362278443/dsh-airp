@@ -1,7 +1,7 @@
 import { sessionData } from './helpers/session-data.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, realpath, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { Context } from '@deepseek-ai/cordis';
@@ -582,4 +582,32 @@ test('reopening native projection does not load canonical bodies when message re
   await f.bridge.open(f.id);
   assert.deepEqual([...f.markers().values()].filter(marker => !marker.deleted).map(marker => marker.messageId), f.messages.map(message => message.id));
  } finally { await f.dispose(); }
+});
+
+test('deleted character workspace cleanup keeps retained and unarchived chats, not archived-only logs', async () => {
+  const f = await openFixture();
+  try {
+    const character = f.storage.getAsset(f.canonical.characterId!);
+    const root = join(dshHomePath('airp'), 'characters');
+    await mkdir(root, { recursive: true });
+    const canonicalRoot = await realpath(root);
+    const workspaces = [
+      { id: 'retained', path: join(canonicalRoot, character.id), sessionIds: [f.id] },
+      { id: 'archived-only', path: join(canonicalRoot, crypto.randomUUID()), sessionIds: ['deleted-chat'] },
+      { id: 'mixed', path: join(canonicalRoot, crypto.randomUUID()), sessionIds: ['deleted-chat', 'native-chat'] },
+      { id: 'empty', path: join(canonicalRoot, crypto.randomUUID()), sessionIds: [] },
+      { id: 'outside', path: join(canonicalRoot, '..', 'other-workspace'), sessionIds: ['deleted-chat'] },
+    ];
+    for (const workspace of workspaces) await mkdir(workspace.path, { recursive: true });
+    const registered = new Map(workspaces.map(workspace => [workspace.id, workspace]));
+    Object.assign(f.native.workspaceRegistry, {
+      archivedSessionIds: [f.id, 'deleted-chat'],
+      list: () => [...registered.values()],
+      delete: async (id: string) => registered.delete(id),
+    });
+    await f.storage.deleteAsset(character.id, character.revision);
+    await f.bridge.syncCharacterWorkspaces();
+    assert.deepEqual([...registered.keys()], ['retained', 'mixed', 'outside']);
+    assert.equal(f.storage.getSession(f.id).characterId, null);
+  } finally { await f.dispose(); }
 });

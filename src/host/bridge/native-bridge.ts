@@ -246,9 +246,9 @@ export class HostNativeBridge {
   /**
    * Keep one native workspace per character asset: create the ones a character
    * has no workspace for, and drop the registrations whose asset is gone.
-   * `delete` keeps the directory and every session log, so the workspace is the
-   * only thing pruned; a registration that still owns sessions is left alone
-   * rather than orphaning them.
+   * `delete` keeps the directory and every session log. Retained AIRP chats
+   * and unarchived native sessions keep their workspace; archived native logs
+   * alone do not keep a deleted character's registration alive.
    */
   async syncCharacterWorkspaces(): Promise<void> {
     const characters = this.storage.listAssets().filter(asset => asset.kind === 'character');
@@ -263,11 +263,13 @@ export class HostNativeBridge {
     // so a missing root would compare unequal and prune nothing.
     const canonicalRoot = await realpath(root).catch(() => root);
     const live = new Set(characters.map(character => character.id));
+    const archived = new Set<string>(this.ctx.workspaceRegistry.archivedSessionIds);
+    const retained = new Set(this.storage.listSessions().map(session => session.id));
     for (const workspace of this.ctx.workspaceRegistry.list()) {
       if (
         dirname(workspace.path) !== canonicalRoot ||
         live.has(basename(workspace.path)) ||
-        workspace.sessionIds.length > 0
+        workspace.sessionIds.some(id => retained.has(id) || !archived.has(id))
       )
         continue;
       await this.ctx.workspaceRegistry.delete(workspace.id);
