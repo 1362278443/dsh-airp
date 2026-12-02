@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { existsSync, lstatSync, readdirSync } from 'node:fs';
+import { existsSync, lstatSync, readdirSync, type Stats } from 'node:fs';
 import { mkdir, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { withFileLock, writeFileAtomic } from '@deepseek-ai/dsh-atomic-write';
@@ -14,13 +14,19 @@ const directories: Record<AssetKind, string> = {
   persona: 'personas',
 };
 type ResourceInput = AssetData & { name: string };
-function directory(path: string): void {
+function directory(path: string): Stats {
   const stat = lstatSync(path);
   if (!stat.isDirectory() || stat.isSymbolicLink()) throw new ContractError('资源目录必须是普通目录', 'storage-error');
+  return stat;
+}
+function createdTimestamp(stat: Stats): number {
+  const ms = stat.birthtimeMs > 0 ? stat.birthtimeMs : stat.mtimeMs;
+  return Number.isFinite(ms) && ms > 0 ? Math.trunc(ms) : 0;
 }
 /** Files are the sole source; cached reads change on open, writes and explicit refresh. */
 export class ResourceFiles {
   private resources = new Map<string, Asset>();
+  private createdAt = new Map<string, number>();
   private constructor(private readonly root: string) {}
   static async open(root: string): Promise<ResourceFiles> {
     try {
@@ -63,18 +69,21 @@ export class ResourceFiles {
   refresh(): void {
     try {
       const next = new Map<string, Asset>();
+      const nextCreated = new Map<string, number>();
       for (const kind of Object.keys(directories) as AssetKind[]) {
         const parent = join(this.root, 'resources', directories[kind]);
         directory(parent);
         for (const id of readdirSync(parent)) {
           uuidValue(id);
-          directory(this.dir(kind, id));
+          const stat = directory(this.dir(kind, id));
           if (!existsSync(join(this.dir(kind, id), 'resource.json'))) continue;
           if (next.has(id)) throw new ContractError('重复资源 ID', 'storage-error');
           next.set(id, this.load(kind, id));
+          nextCreated.set(id, createdTimestamp(stat));
         }
       }
       this.resources = next;
+      this.createdAt = nextCreated;
     } catch (error) {
       fileError(error);
     }
@@ -107,6 +116,7 @@ export class ResourceFiles {
         name: resource.name,
         revision: resource.revision,
         hasImage: resource.image !== null && existsSync(this.imagePath(resource)),
+        createdAt: this.createdAt.get(resource.id),
       }));
   }
   image(id: string): Uint8Array | null {
@@ -148,6 +158,7 @@ export class ResourceFiles {
     }
     const saved = { ...resource, image: nextImage, contentHash: contentHash(json) };
     this.resources.set(resource.id, saved);
+    if (!this.createdAt.has(resource.id)) this.createdAt.set(resource.id, createdTimestamp(directory(dir)));
     if (previousImage && previousImage !== nextImage) await rm(join(dir, previousImage), { force: true });
     return structuredClone(saved);
   }
@@ -207,6 +218,7 @@ export class ResourceFiles {
     const dir = this.dir(original.kind, id);
     if (!existsSync(dir)) {
       this.resources.delete(id);
+      this.createdAt.delete(id);
       return;
     }
     try {
@@ -221,6 +233,7 @@ export class ResourceFiles {
           );
         await rm(join(dir, 'resource.json'));
         this.resources.delete(id);
+        this.createdAt.delete(id);
       });
       await rm(dir, { recursive: true, force: true });
     } catch (error) {

@@ -97,7 +97,11 @@ export function OpeningPicker({ character, controller, close }: {
       {preview && (
         <section className="airp-opening-picker-preview" aria-label="开场白预览" key={index}>
           {selected?.text.trim() ? (
-            <MessagePreview text={selected.text} labels={{ code: { copyLabel: '复制', copiedLabel: '已复制' }, footnotes: '脚注' }} />
+            <MessagePreview
+              text={selected.text}
+              textColors={controller.snapshot().bootstrap?.settings.data.textColors}
+              labels={{ code: { copyLabel: '复制', copiedLabel: '已复制' }, footnotes: '脚注' }}
+            />
           ) : (
             <p>从空白开场开始。</p>
           )}

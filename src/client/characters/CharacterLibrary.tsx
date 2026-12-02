@@ -17,8 +17,26 @@ import {
 } from '@deepseek-ai/dsh-client-ui-primitives';
 import type { MainPanelId } from '@deepseek-ai/dsh-client-ui-layout/client';
 import type { Controller } from '../core/controller.js';
-import type { Asset, AssetSummary } from '../../shared/core/model.js';
-import { rpc, importFile } from '../core/api.js';
+import type { Asset, AssetSummary, CharacterOrganization } from '../../shared/core/model.js';
+import { ApiFailure, rpc, importFile } from '../core/api.js';
+import {
+  createCharacterTag,
+  deleteCharacterTag,
+  filterAndSortCharacters,
+  isCharacterSort,
+  normalizeCharacterOrganization,
+  renameCharacterTag,
+  toggleCharacterFavorites,
+  updateCharacterTags,
+  type CharacterFilter,
+  type CharacterSort,
+} from '../../shared/resources/character-organization.js';
+import {
+  CharacterOrgBar,
+  CharacterTagAssignModal,
+  CharacterTagManagerModal,
+  StarIcon,
+} from './CharacterOrganization.js';
 import { CharacterEditor } from './CharacterEditor.js';
 import { OpeningPicker } from './OpeningPicker.js';
 import type { ResourceController } from '../resources/resource-controller.js';
@@ -64,13 +82,29 @@ async function download(characters: readonly AssetSummary[], format: 'json' | 'p
   }
 }
 
+const CHARACTER_SORT_STORAGE_KEY = 'airp:character-sort';
+
+function readSavedCharacterSort(): CharacterSort {
+  try {
+    const saved = window.localStorage.getItem(CHARACTER_SORT_STORAGE_KEY);
+    return isCharacterSort(saved) ? saved : 'auto';
+  } catch {
+    return 'auto';
+  }
+}
+
 export function AirpLanding({ controller, resources }: { controller: Controller; resources: ResourceController }) {
   const state = useSyncExternalStore(controller.subscribe, controller.snapshot);
   const [personas, setPersonas] = useState(false);
   const [search, setSearch] = useState('');
+  const [filter, setFilter] = useState<CharacterFilter>('');
+  const [sort, setSortState] = useState<CharacterSort>(readSavedCharacterSort);
   const [opening, setOpening] = useState<AssetSummary | null>(null);
   const [menu, setMenu] = useState<string | null>(null);
   const [editing, setEditing] = useState<{ character: AssetSummary | null } | null>(null);
+  const [taggingIds, setTaggingIds] = useState<readonly string[] | null>(null);
+  const [managingTags, setManagingTags] = useState(false);
+  const [orgBusy, setOrgBusy] = useState(false);
   const [deleting, setDeleting] = useState<Asset | null>(null);
   const [deleteError, setDeleteError] = useState(''),
     [deleteBusy, setDeleteBusy] = useState(false);
@@ -85,12 +119,28 @@ export function AirpLanding({ controller, resources }: { controller: Controller;
   const creating = useRef(false),
     operation = useRef(false),
     deleteInFlight = useRef(false),
+    orgQueue = useRef(Promise.resolve()),
     file = useRef<HTMLInputElement>(null);
   const locked = opening !== null || busy !== '' || deleteBusy;
   const characters = state.bootstrap?.assets.filter(asset => asset.kind === 'character') ?? [];
+  const presentIds = new Set(characters.map(character => character.id));
+  const organization = normalizeCharacterOrganization(state.bootstrap?.settings.data.characterOrganization, presentIds);
+  const favorites = new Set(organization.favorites);
+  const activeFilter: CharacterFilter =
+    filter.startsWith('tag:') && !organization.tags.includes(filter.slice(4)) ? '' : filter;
   const query = search.trim().toLocaleLowerCase();
-  const visible = characters.filter(character => character.name.toLocaleLowerCase().includes(query));
+  const visible = filterAndSortCharacters(characters, {
+    organization,
+    sessions: state.bootstrap?.sessions,
+    filter: activeFilter,
+    query,
+    sort,
+  });
   const picked = characters.filter(character => selected.has(character.id));
+  const allPickedStarred = picked.length > 0 && picked.every(character => favorites.has(character.id));
+  const untaggedCount = characters.filter(character => (organization.characterTags[character.id]?.length ?? 0) === 0).length;
+  const taggingTargets = taggingIds ? characters.filter(character => taggingIds.includes(character.id)) : [];
+  const isFiltered = query !== '' || activeFilter !== '';
   const embeddedBook =
     deleting && deleting.data.data && typeof deleting.data.data === 'object' && !Array.isArray(deleting.data.data)
       ? deleting.data.data.character_book
@@ -100,6 +150,57 @@ export function AirpLanding({ controller, resources }: { controller: Controller;
     ((deleting.bindings.importedWorldbookIds ?? []).length > 0 ||
       (embeddedBook && deleting.bindings.primaryWorldbookId)),
   );
+  function setSort(next: CharacterSort) {
+    setSortState(next);
+    try {
+      window.localStorage.setItem(CHARACTER_SORT_STORAGE_KEY, next);
+    } catch {
+      /* Storage may be unavailable in restricted contexts. */
+    }
+  }
+  function mutateOrganization(
+    transform: (current: CharacterOrganization) => CharacterOrganization,
+    onSaved?: (next: CharacterOrganization) => void,
+  ): Promise<void> {
+    const run = orgQueue.current.then(async () => {
+      const saveAttempt = async (retryOnConflict: boolean): Promise<void> => {
+        const latest = controller.snapshot().bootstrap;
+        if (!latest) return;
+        const current = normalizeCharacterOrganization(latest.settings.data.characterOrganization);
+        const nextOrg = transform(current);
+        try {
+          const saved = await rpc('saveSettings', {
+            expectedRevision: latest.settings.revision,
+            expectedContentHash: latest.settings.contentHash,
+            settings: { ...latest.settings.data, characterOrganization: nextOrg },
+          });
+          const refreshed = controller.snapshot().bootstrap;
+          if (refreshed) controller.update({ bootstrap: { ...refreshed, settings: saved } });
+          onSaved?.(nextOrg);
+        } catch (error) {
+          if (retryOnConflict && error instanceof ApiFailure && error.detail.code === 'revision-conflict') {
+            await controller.load();
+            return saveAttempt(false);
+          }
+          throw error;
+        }
+      };
+      setOrgBusy(true);
+      try {
+        await saveAttempt(true);
+      } finally {
+        setOrgBusy(false);
+      }
+    });
+    orgQueue.current = run.catch(() => {});
+    return run;
+  }
+  function toggleFavorite(ids: readonly string[], starred: boolean) {
+    if (ids.length === 0 || locked) return;
+    void mutateOrganization(current => toggleCharacterFavorites(current, ids, starred)).catch(error =>
+      controller.fail(error),
+    );
+  }
   function start(character: AssetSummary) {
     if (creating.current || operation.current || deleteInFlight.current) return;
     creating.current = true;
@@ -138,6 +239,16 @@ export function AirpLanding({ controller, resources }: { controller: Controller;
     setEditing(current => current ?? { character });
   }
   async function act(action: string, character: AssetSummary) {
+    if (action === 'favorite') {
+      setMenu(null);
+      toggleFavorite([character.id], !favorites.has(character.id));
+      return;
+    }
+    if (action === 'tags') {
+      setMenu(null);
+      setTaggingIds([character.id]);
+      return;
+    }
     if (action === 'edit') {
       openEditor(character);
       return;
@@ -267,8 +378,21 @@ export function AirpLanding({ controller, resources }: { controller: Controller;
             )}
           </>
         }
-        status={state.bootstrap ? (query ? `找到 ${visible.length} 个角色` : `${characters.length} 个角色`) : undefined}
+        status={state.bootstrap ? (isFiltered ? `找到 ${visible.length} / ${characters.length} 个角色` : `${characters.length} 个角色`) : undefined}
       />
+      {state.bootstrap && (characters.length > 0 || organization.tags.length > 0) && (
+        <CharacterOrgBar
+          organization={organization}
+          filter={activeFilter}
+          sort={sort}
+          disabled={locked}
+          favoriteCount={favorites.size}
+          untaggedCount={untaggedCount}
+          onFilter={setFilter}
+          onSort={setSort}
+          onManageTags={() => setManagingTags(true)}
+        />
+      )}
       <div className="airp-page-body">
         <Collapsible open={managing}>
           <div className="airp-batch" role="region" aria-label="批量操作">
@@ -282,6 +406,23 @@ export function AirpLanding({ controller, resources }: { controller: Controller;
               已选 {picked.length} 个角色
             </span>
             <div className="airp-batch-actions">
+              <Button
+                size="sm"
+                variant="outline"
+                disabled={picked.length === 0 || locked || orgBusy}
+                icon={<StarIcon filled={allPickedStarred} size={14} />}
+                onClick={() => toggleFavorite(picked.map(character => character.id), !allPickedStarred)}
+              >
+                {allPickedStarred ? '取消收藏' : '收藏'}
+              </Button>
+              <Button
+                size="sm"
+                variant="outline"
+                disabled={picked.length === 0 || locked || orgBusy}
+                onClick={() => setTaggingIds(picked.map(character => character.id))}
+              >
+                标签
+              </Button>
               <Button
                 size="sm"
                 variant="outline"
@@ -348,88 +489,124 @@ export function AirpLanding({ controller, resources }: { controller: Controller;
             label="角色列表"
             rowKeys={visible.map(character => character.id)}
             ready
-            resetKey={query}
+            resetKey={`${query}|${activeFilter}|${sort}`}
           >
-            {visible.map(character => (
-              <div className="airp-character-item" role="listitem" data-row-key={character.id} key={character.id}>
-                <button
-                  className="airp-character-card"
-                  data-selected={managing && selected.has(character.id) ? '' : undefined}
-                  data-opening={opening?.id === character.id ? '' : undefined}
-                  aria-busy={busy === character.id}
-                  disabled={locked}
-                  aria-pressed={managing ? selected.has(character.id) : undefined}
-                  aria-label={
-                    managing
-                      ? `${selected.has(character.id) ? '取消选择' : '选择'} ${character.name}`
-                      : `与${character.name}开始聊天`
-                  }
-                  onClick={() =>
-                    managing ? toggle(character.id, !selected.has(character.id)) : start(character)
-                  }
-                >
-                  <CharacterCover key={`${character.id}:${character.revision}`} character={character} />
-                  {managing && (
-                    <span className="airp-card-check" aria-hidden="true">
-                      {selected.has(character.id) && <IconCheckOutlineRegular size={14} />}
-                    </span>
-                  )}
-                  <span className="airp-character-caption">
-                    <strong>{character.name}</strong>
-                    <span className="airp-character-action">
-                      {managing
+            {visible.map(character => {
+              const starred = favorites.has(character.id);
+              const tags = organization.characterTags[character.id] ?? [];
+              return (
+                <div className="airp-character-item" role="listitem" data-row-key={character.id} key={character.id}>
+                  <button
+                    className="airp-character-card"
+                    data-selected={managing && selected.has(character.id) ? '' : undefined}
+                    data-opening={opening?.id === character.id ? '' : undefined}
+                    aria-busy={busy === character.id}
+                    disabled={locked}
+                    aria-pressed={managing ? selected.has(character.id) : undefined}
+                    aria-label={
+                      managing
+                        ? `${selected.has(character.id) ? '取消选择' : '选择'} ${character.name}`
+                        : `与${character.name}开始聊天`
+                    }
+                    onClick={() =>
+                      managing ? toggle(character.id, !selected.has(character.id)) : start(character)
+                    }
+                  >
+                    <CharacterCover key={`${character.id}:${character.revision}`} character={character} />
+                    {managing && (
+                      <span className="airp-card-check" aria-hidden="true">
+                        {selected.has(character.id) && <IconCheckOutlineRegular size={14} />}
+                      </span>
+                    )}
+                    <span className="airp-character-caption">
+                      <strong>{character.name}</strong>
+                      {tags.length > 0 && (
+                        <span className="airp-character-tags" aria-label={`标签：${tags.join('、')}`}>
+                          {tags.slice(0, 3).map(tag => (
+                            <span key={tag} className="airp-character-tag">
+                              {tag}
+                            </span>
+                          ))}
+                          {tags.length > 3 && <span className="airp-character-tag">+{tags.length - 3}</span>}
+                        </span>
+                      )}
+                      <span className="airp-character-action">
+                        {managing
                           ? selected.has(character.id)
                             ? '已选择'
                             : '点击选择'
                           : '开始聊天'}
-                      {!managing && <IconNewChatOutlineRegular size={16} />}
+                        {!managing && <IconNewChatOutlineRegular size={16} />}
+                      </span>
                     </span>
-                  </span>
-                </button>
-                {!managing && (
-                  <Menu
-                    className="airp-character-more"
-                    portal
-                    align="end"
-                    open={menu === character.id}
-                    onClose={() => setMenu(null)}
-                    anchor={
-                      <Button
-                        size="sm"
-                        variant="ghost"
-                        aria-label={`${character.name}：${busy === character.id ? busyLabel : '编辑、导出或删除'}`}
-                        aria-busy={busy === character.id}
-                        disabled={locked}
-                        icon={busy === character.id ? <StateDot state="ongoing" size={16} /> : <IconEllipsisOutlineRegular size={16} />}
-                        onClick={() => setMenu(menu === character.id ? null : character.id)}
-                      />
-                    }
-                    items={[
-                      { id: 'edit', label: '编辑角色', icon: <IconEditOutlineRegular size={16} /> },
-                      { id: 'duplicate', label: '创建副本', icon: <IconCopyOutlineRegular size={16} /> },
-                      { id: 'json', label: '导出 JSON' },
-                      { id: 'png', label: '导出角色卡 (PNG)' },
-                      { type: 'separator', id: 'actions-end' },
-                      { id: 'delete', label: '删除', danger: true },
-                    ]}
-                    onSelect={action => void act(action, character)}
-                  />
-                )}
-              </div>
-            ))}
+                  </button>
+                  {!managing && (
+                    <button
+                      type="button"
+                      className="airp-character-star"
+                      data-starred={starred ? 'true' : undefined}
+                      aria-pressed={starred}
+                      aria-label={starred ? `取消收藏 ${character.name}` : `收藏 ${character.name}`}
+                      disabled={locked || orgBusy}
+                      onClick={() => toggleFavorite([character.id], !starred)}
+                    >
+                      <StarIcon filled={starred} size={14} />
+                    </button>
+                  )}
+                  {!managing && (
+                    <Menu
+                      className="airp-character-more"
+                      portal
+                      align="end"
+                      open={menu === character.id}
+                      onClose={() => setMenu(null)}
+                      anchor={
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          aria-label={`${character.name}：${busy === character.id ? busyLabel : '编辑、导出或删除'}`}
+                          aria-busy={busy === character.id}
+                          disabled={locked}
+                          icon={busy === character.id ? <StateDot state="ongoing" size={16} /> : <IconEllipsisOutlineRegular size={16} />}
+                          onClick={() => setMenu(menu === character.id ? null : character.id)}
+                        />
+                      }
+                      items={[
+                        { id: 'favorite', label: starred ? '取消收藏' : '收藏', icon: <StarIcon filled={starred} size={15} /> },
+                        { id: 'tags', label: '设置标签…', icon: <IconPlusOutlineRegular size={15} /> },
+                        { type: 'separator', id: 'org-end' },
+                        { id: 'edit', label: '编辑角色', icon: <IconEditOutlineRegular size={16} /> },
+                        { id: 'duplicate', label: '创建副本', icon: <IconCopyOutlineRegular size={16} /> },
+                        { id: 'json', label: '导出 JSON' },
+                        { id: 'png', label: '导出角色卡 (PNG)' },
+                        { type: 'separator', id: 'actions-end' },
+                        { id: 'delete', label: '删除', danger: true },
+                      ]}
+                      onSelect={action => void act(action, character)}
+                    />
+                  )}
+                </div>
+              );
+            })}
           </AnimatedRows>
         ) : (
           <PageEmpty
-            title={query ? '没有找到匹配的角色' : '添加你的第一个角色'}
+            title={isFiltered ? '没有找到匹配的角色' : '添加你的第一个角色'}
             description={
-              query
-                ? '换个名字搜索，或清空搜索查看全部角色。'
+              isFiltered
+                ? '换个关键词或筛选条件，或清空筛选查看全部角色。'
                 : '用右上角的「导入角色卡」导入 PNG / JSON，或用「新建角色」从空白开始写。'
             }
             actions={
-              query ? (
-                <Button variant="outline" onClick={() => setSearch('')}>
-                  清空搜索
+              isFiltered ? (
+                <Button
+                  variant="outline"
+                  onClick={() => {
+                    setSearch('');
+                    setFilter('');
+                  }}
+                >
+                  清空筛选
                 </Button>
               ) : undefined
             }
@@ -448,6 +625,61 @@ export function AirpLanding({ controller, resources }: { controller: Controller;
             {...(editing.character ? { character: editing.character } : { asset: null })}
             close={() => setEditing(null)}
             saved={() => controller.load()}
+          />
+        )}
+        {taggingIds !== null && taggingTargets.length > 0 && (
+          <CharacterTagAssignModal
+            targets={taggingTargets}
+            organization={organization}
+            busy={orgBusy}
+            onToggleTag={(tag, add) =>
+              mutateOrganization(current =>
+                updateCharacterTags(
+                  current,
+                  taggingTargets.map(target => target.id),
+                  add ? { add: [tag] } : { remove: [tag] },
+                ),
+              )
+            }
+            onCreateAndAdd={name =>
+              mutateOrganization(current => {
+                const { organization: next, tag } = createCharacterTag(current, name);
+                return updateCharacterTags(
+                  next,
+                  taggingTargets.map(target => target.id),
+                  { add: [tag] },
+                );
+              })
+            }
+            onOpenManager={() => {
+              setTaggingIds(null);
+              setManagingTags(true);
+            }}
+            onClose={() => setTaggingIds(null)}
+          />
+        )}
+        {managingTags && (
+          <CharacterTagManagerModal
+            organization={organization}
+            busy={orgBusy}
+            onCreate={name => mutateOrganization(current => createCharacterTag(current, name).organization)}
+            onRename={(oldTag, newName) =>
+              mutateOrganization(
+                current => renameCharacterTag(current, oldTag, newName),
+                () => {
+                  setFilter(current => (current === `tag:${oldTag}` ? `tag:${newName}` : current));
+                },
+              )
+            }
+            onDelete={tag =>
+              mutateOrganization(
+                current => deleteCharacterTag(current, tag),
+                () => {
+                  setFilter(current => (current === `tag:${tag}` ? '' : current));
+                },
+              )
+            }
+            onClose={() => setManagingTags(false)}
           />
         )}
         {(batchDelete || deleting) && (

@@ -73,7 +73,7 @@ export interface Asset extends AssetData {
   image: string | null;
   contentHash: string;
 }
-export type AssetSummary = Pick<Asset, 'id' | 'kind' | 'name' | 'revision'> & { hasImage: boolean };
+export type AssetSummary = Pick<Asset, 'id' | 'kind' | 'name' | 'revision'> & { hasImage: boolean; createdAt?: number };
 export interface Candidate {
   id: string;
   text: string;
@@ -204,6 +204,15 @@ export interface RegexRule {
   pluginOnly: boolean;
   extensions: JsonObject;
 }
+export interface CharacterOrganization {
+  tags: string[];
+  favorites: string[];
+  characterTags: Record<string, string[]>;
+}
+export interface TextColorSettings {
+  enabled: boolean;
+  quoteColor: string;
+}
 export interface SettingsData {
   worldInfo: WorldInfoSettings;
   globalWorldbookIds: string[];
@@ -217,6 +226,8 @@ export interface SettingsData {
   powerUser: JsonObject;
   customStoppingStrings: string;
   customStoppingStringsMacro: boolean;
+  characterOrganization?: CharacterOrganization;
+  textColors?: TextColorSettings;
 }
 export interface Settings {
   revision: number;
@@ -612,6 +623,27 @@ export const validateWorldInfoSettings = objectOf<WorldInfoSettings>({
   includeNames: booleanValue,
   overflowAlert: booleanValue,
 });
+const characterTagValue: Validator<string> = (value, path = 'tag') => {
+  const text = stringValue(value, path).trim();
+  if (!text || text.length > 40) throw new ContractError(`${path}: expected 1..40 character tag`);
+  return text;
+};
+const cssColorOrEmptyValue: Validator<string> = (value, path = 'color') => {
+  const text = stringValue(value, path).trim();
+  if (!text) return '';
+  if (text.length > 64 || !/^[#(),.\s%a-zA-Z0-9/_-]+$/.test(text))
+    throw new ContractError(`${path}: invalid CSS color`);
+  return text;
+};
+export const validateCharacterOrganization = objectOf<CharacterOrganization>({
+  tags: arrayOf(characterTagValue),
+  favorites: arrayOf(uuidValue),
+  characterTags: recordOf(arrayOf(characterTagValue)),
+});
+export const validateTextColorSettings = objectOf<TextColorSettings>({
+  enabled: booleanValue,
+  quoteColor: cssColorOrEmptyValue,
+});
 export const validateSettingsData = objectOf<SettingsData>({
   worldInfo: validateWorldInfoSettings,
   globalWorldbookIds: arrayOf(uuidValue),
@@ -625,6 +657,8 @@ export const validateSettingsData = objectOf<SettingsData>({
   powerUser: jsonObject,
   customStoppingStrings: stringValue,
   customStoppingStringsMacro: booleanValue,
+  characterOrganization: optional(validateCharacterOrganization),
+  textColors: optional(validateTextColorSettings),
 });
 export const validateSettings = objectOf<Settings>({
   revision: revisionValue,

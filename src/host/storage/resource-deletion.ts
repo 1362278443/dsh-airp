@@ -15,6 +15,7 @@ import type {
 import { emptyCharacter } from '../../shared/resources/empty-character.js';
 import { DEFAULT_PRESET } from '../../shared/preset/preset-default.js';
 import { RevisionConflict } from './file-json.js';
+import { normalizeCharacterOrganization } from '../../shared/resources/character-organization.js';
 
 export interface DeleteAssetOptions {
   deleteChats?: boolean;
@@ -182,6 +183,8 @@ async function deleteTargetFiles(
     if (!present.has(character)) delete settings.data.characterWorldbookIds[character];
     else settings.data.characterWorldbookIds[character] = books.filter(book => present.has(book));
   }
+  if (settings.data.characterOrganization)
+    settings.data.characterOrganization = normalizeCharacterOrganization(settings.data.characterOrganization, present);
   if (JSON.stringify(settings.data) !== originalSettings)
     settings = await store.saveSettings(settings.revision, settings.contentHash, settings.data);
   for (const summary of store.listAssets()) {

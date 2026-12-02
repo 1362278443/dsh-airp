@@ -8,7 +8,8 @@ import {
   Modal,
   Switch,
 } from '@deepseek-ai/dsh-client-ui-primitives';
-import type { SettingsData } from '../../shared/core/model.js';
+import type { SettingsData, TextColorSettings } from '../../shared/core/model.js';
+import { QUOTE_COLOR_PRESETS, resolveTextColorSettings } from '../../shared/core/text-colors.js';
 import type { Controller, PageState } from './controller.js';
 import { rpc } from './api.js';
 import { PageSearch, PageTabs } from '../ui/PageLayout.js';
@@ -305,6 +306,75 @@ export function GlobalSettings({
               />
             </div>
           </div>
+          {(() => {
+            const textColors: TextColorSettings = resolveTextColorSettings(settings.textColors);
+            const updateTextColors = (patch: Partial<TextColorSettings>) =>
+              write({ textColors: { ...textColors, ...patch } });
+            const isPreset = QUOTE_COLOR_PRESETS.some(preset => preset.value === textColors.quoteColor);
+            const previewColor =
+              textColors.quoteColor || 'var(--dsw-alias-state-business-primary, var(--dsw-alias-brand-primary, currentColor))';
+            return (
+              <>
+                <div className="airp-setting-toggle">
+                  <div className="airp-setting-text">
+                    <span className="airp-setting-title">引号染色</span>
+                    <span className="airp-setting-desc">为聊天正文中的中英文引号对白自动着色，不修改消息原文。</span>
+                  </div>
+                  <Switch
+                    label="引号染色"
+                    checked={textColors.enabled}
+                    disabled={saving}
+                    onChange={enabled => updateTextColors({ enabled })}
+                  />
+                </div>
+                <Collapsible open={textColors.enabled}>
+                  <div className="airp-setting-stacked airp-quote-color-setting">
+                    <div className="airp-quote-color-row">
+                      <span className="airp-setting-title">引号颜色</span>
+                      <div className="airp-quote-color-swatches" role="radiogroup" aria-label="引号颜色预设">
+                        {QUOTE_COLOR_PRESETS.map(preset => {
+                          const active = textColors.quoteColor === preset.value;
+                          return (
+                            <button
+                              key={preset.label}
+                              type="button"
+                              role="radio"
+                              aria-checked={active}
+                              className="airp-quote-swatch"
+                              data-active={active ? 'true' : undefined}
+                              disabled={saving}
+                              onClick={() => updateTextColors({ quoteColor: preset.value })}
+                            >
+                              <span
+                                className="airp-quote-swatch-dot"
+                                style={{ backgroundColor: preset.swatch }}
+                                aria-hidden="true"
+                              />
+                              <span>{preset.label}</span>
+                            </button>
+                          );
+                        })}
+                        <label className="airp-quote-swatch airp-quote-swatch-custom" data-active={!isPreset ? 'true' : undefined}>
+                          <input
+                            type="color"
+                            aria-label="自定义引号颜色"
+                            value={/^#[0-9a-fA-F]{6}$/.test(textColors.quoteColor) ? textColors.quoteColor : '#4d6bfe'}
+                            disabled={saving}
+                            onChange={event => updateTextColors({ quoteColor: event.target.value })}
+                          />
+                          <span>自定义</span>
+                        </label>
+                      </div>
+                    </div>
+                    <p className="airp-quote-color-preview" aria-label="引号染色效果预览">
+                      她抬头看了你一眼，轻声说：
+                      <span style={{ color: previewColor }}>“今天的风有点凉，要不要进去坐会儿？”</span>
+                    </p>
+                  </div>
+                </Collapsible>
+              </>
+            );
+          })()}
         </>
       )}
       {scope === 'worldbook' && (
