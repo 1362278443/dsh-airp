@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useSyncExternalStore } from 'react';
+import { useLayoutEffect, useMemo, useRef, useSyncExternalStore } from 'react';
 import { MarkdownText } from '@deepseek-ai/dsh-client-ui-primitives';
 import type { ComponentProps, ReactNode } from 'react';
 import type { Controller } from '../core/controller.js';
@@ -18,13 +18,23 @@ export interface MessageContentProps extends MarkdownProps {
   candidateId: string;
   snapshot?: RuntimeSnapshot;
 }
-function HtmlFragment({ text }: { text: string }) {
+function HtmlFragment({ text, textColors }: { text: string; textColors: TextColorSettings }) {
   const ref = useRef<HTMLDivElement>(null);
-  useEffect(() => {
+  const handle = useRef<QuoteColorHandle | null>(null);
+  useLayoutEffect(() => {
     const element = ref.current!;
     const shadow = element.shadowRoot ?? element.attachShadow({ mode: 'open' });
     shadow.innerHTML = `<style>${messageBaseCss}</style>${renderMessageHtml(text, window)}`;
+    const installed = installQuoteColors(shadow, textColors);
+    handle.current = installed;
+    return () => {
+      installed.dispose();
+      handle.current = null;
+    };
   }, [text]);
+  useLayoutEffect(() => {
+    handle.current?.update(textColors);
+  }, [textColors.enabled, textColors.quoteColor]);
   return <div ref={ref} data-airp-html />;
 }
 function ContentFrame({ part, text, ...props }: MessageContentProps & { part: number }) {
@@ -127,7 +137,7 @@ function MessageParts({
         part.kind === 'frame' && frame ? (
           frame(part.text, index)
         ) : part.kind !== 'markdown' ? (
-          <HtmlFragment key={index} text={part.text} />
+          <HtmlFragment key={index} text={part.text} textColors={textColors} />
         ) : (
           <ColoredMarkdown key={index} {...markdown} text={part.text} textColors={textColors} />
         ),

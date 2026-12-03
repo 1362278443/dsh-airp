@@ -84,19 +84,37 @@ function getRegistry(doc: Document, win: BrowserWindow): DocumentRegistry {
  * Highlight quoted dialogue inside `root` using the CSS Custom Highlight API without mutating DOM text nodes.
  * Falls back to a no-op handle when the browser does not support `CSS.highlights`.
  */
-export function installQuoteColors(root: HTMLElement, initial?: TextColorSettings): QuoteColorHandle {
+export function installQuoteColors(root: HTMLElement | ShadowRoot, initial?: TextColorSettings): QuoteColorHandle {
   const doc = root.ownerDocument;
   const win = doc.defaultView as BrowserWindow | null;
   if (!win || typeof win.CSS === 'undefined' || !win.CSS.highlights || typeof win.Highlight !== 'function') {
     return { refresh() {}, schedule() {}, update() {}, dispose() {} };
   }
 
+  const isShadow = typeof win.ShadowRoot === 'function' && root instanceof win.ShadowRoot;
+  const hostElement: HTMLElement = isShadow ? ((root as ShadowRoot).host as HTMLElement) : (root as HTMLElement);
   const registry = getRegistry(doc, win);
   const ownedRanges = new Set<Range>();
   let palette: PaletteEntry | null = null;
+  let shadowStyle: HTMLStyleElement | null = null;
   let currentSettings = resolveTextColorSettings(initial);
   let disposed = false;
   let scheduled = false;
+
+  function syncShadowStyle(): void {
+    if (!isShadow) return;
+    if (!palette || disposed) {
+      shadowStyle?.remove();
+      shadowStyle = null;
+      return;
+    }
+    if (!shadowStyle || shadowStyle.parentNode !== root) {
+      shadowStyle = doc.createElement('style');
+      shadowStyle.setAttribute('data-airp-quote-color', '');
+      root.appendChild(shadowStyle);
+    }
+    shadowStyle.textContent = `::highlight(${palette.name}){color:${palette.key}}`;
+  }
 
   function releasePalette(): void {
     if (!palette) return;
@@ -108,12 +126,16 @@ export function installQuoteColors(root: HTMLElement, initial?: TextColorSetting
       registry.palettes.delete(palette.key);
     }
     palette = null;
+    syncShadowStyle();
   }
 
   function acquirePalette(colorValue: string): void {
     if (disposed) return;
     const cssColor = resolveCssColor(win!, colorValue);
-    if (palette && palette.key === cssColor) return;
+    if (palette && palette.key === cssColor) {
+      syncShadowStyle();
+      return;
+    }
     releasePalette();
     let entry = registry.palettes.get(cssColor);
     if (!entry) {
@@ -131,6 +153,7 @@ export function installQuoteColors(root: HTMLElement, initial?: TextColorSetting
     }
     entry.users++;
     palette = entry;
+    syncShadowStyle();
     for (const range of ownedRanges) palette.highlight.add(range);
   }
 
@@ -140,7 +163,6 @@ export function installQuoteColors(root: HTMLElement, initial?: TextColorSetting
     }
     ownedRanges.clear();
   }
-
   acquirePalette(currentSettings.quoteColor);
 
   function collect(): Range[] | null {
@@ -159,12 +181,13 @@ export function installQuoteColors(root: HTMLElement, initial?: TextColorSetting
       const cached = explicitColors.get(element);
       if (cached !== undefined) return cached;
       const html = element as HTMLElement;
+      const parent = element.parentElement ?? (isShadow ? hostElement : null);
       const own =
         element.hasAttribute('color') ||
         Boolean(html.style?.color || html.style?.webkitTextFillColor) ||
         (element.matches('span,font,q,em,i,b,strong,u,mark') &&
-          element.parentElement !== null &&
-          readColor(element) !== readColor(element.parentElement));
+          parent !== null &&
+          readColor(element) !== readColor(parent));
       const result = Boolean(own || (element !== root && element.parentElement && hasExplicitColor(element.parentElement)));
       explicitColors.set(element, result);
       return result;
@@ -173,7 +196,7 @@ export function installQuoteColors(root: HTMLElement, initial?: TextColorSetting
     const ranges: Range[] = [];
     const walker = doc.createTreeWalker(root, NodeFilter.SHOW_TEXT);
     let group: Array<{ node: Text; offset: number }> = [];
-    let currentBlock: Element | null = null;
+    let currentBlock: Node | null = null;
     let combinedText = '';
 
     const pushRange = (node: Text, start: number, end: number) => {
@@ -200,19 +223,24 @@ export function installQuoteColors(root: HTMLElement, initial?: TextColorSetting
 
     for (let current = walker.nextNode(); current; current = walker.nextNode()) {
       const node = current as Text;
-      const element = node.parentElement;
-      if (!element || element.closest(EXCLUDED_SELECTOR) || hasExplicitColor(element)) {
+      const parentElement = node.parentElement;
+      if (!parentElement && !isShadow) {
         flush();
         currentBlock = null;
         continue;
       }
-      const owner = element.closest(BLOCK_SELECTOR) ?? root;
+      if (parentElement && (parentElement.closest(EXCLUDED_SELECTOR) || hasExplicitColor(parentElement))) {
+        flush();
+        currentBlock = null;
+        continue;
+      }
+      const owner: Node = parentElement?.closest(BLOCK_SELECTOR) ?? root;
       if (owner !== currentBlock || (node.previousSibling && node.previousSibling.nodeName === 'BR')) flush();
       currentBlock = owner;
       const entry = { node, offset: combinedText.length };
       group.push(entry);
       combinedText += node.data;
-      if (element.closest('q')) pushRange(node, 0, node.length);
+      if (parentElement?.closest('q')) pushRange(node, 0, node.length);
     }
     flush();
     return ranges;
@@ -233,7 +261,7 @@ export function installQuoteColors(root: HTMLElement, initial?: TextColorSetting
     else if (!disposed) clearRanges();
   }
 
-  const scroller = root.closest('[data-conversation-scroll]');
+  const scroller = hostElement.closest('[data-conversation-scroll]');
   let near = true;
   let dirty = false;
   let nearObserver: IntersectionObserver | null = null;
@@ -251,7 +279,7 @@ export function installQuoteColors(root: HTMLElement, initial?: TextColorSetting
       },
       { root: scroller, rootMargin: '1200px 0px' },
     );
-    nearObserver.observe(root);
+    nearObserver.observe(hostElement);
   }
 
   const item: ScheduledHighlighter = {

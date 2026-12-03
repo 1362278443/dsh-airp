@@ -302,7 +302,29 @@ try {
   );
   assert.ok(amberRule.includes('#d97706'), `expected amber rule, got: ${amberRule}`);
 
-  // Turn off quote coloring in settings -> highlights cleared
+  // HTML-wrapped messages (e.g. <content>...</content>) split first & last paragraphs into ShadowRoot HtmlFragments:
+  // quotes in first, middle, and last paragraphs must ALL be highlighted, while explicit colors stay untouched.
+  await page.evaluate(() =>
+    window.__setMessage(
+      '<content>\n第一段：“开头对白。”\n\n第二段：“中间对白。”\n\n第三段：“结尾对白。”<span style="color: rgb(200, 30, 30)">“保留原色”</span>\n</content>',
+      false,
+    ),
+  );
+  await page.waitForSelector('#chat-probe [data-airp-html]');
+  await page.waitForTimeout(80);
+  const wrappedInfo = await page.evaluate(() => {
+    const texts = [...CSS.highlights.entries()]
+      .filter(([name]) => name.startsWith('airp-quote-'))
+      .flatMap(([, h]) => [...h].map(r => r.toString()));
+    const shadowRules = [...document.querySelectorAll('#chat-probe [data-airp-html]')]
+      .map(host => host.shadowRoot?.querySelector('style[data-airp-quote-color]')?.textContent ?? '');
+    return { texts, shadowRules };
+  });
+  assert.deepEqual(wrappedInfo.texts.sort(), ['“开头对白。”', '“中间对白。”', '“结尾对白。”'].sort());
+  assert.equal(wrappedInfo.shadowRules.length, 2);
+  assert.ok(wrappedInfo.shadowRules.every(rule => rule.includes('#d97706')), `expected shadow highlight rules, got: ${JSON.stringify(wrappedInfo.shadowRules)}`);
+
+  // Turn off quote coloring in settings -> highlights cleared in both Markdown and ShadowRoot HtmlFragments
   await page.evaluate(() => window.__setView('settings'));
   await page.waitForSelector('.airp-quote-color-swatches');
   await page.getByRole('switch', { name: '引号染色' }).click();
