@@ -95,16 +95,9 @@ export class Sessions {
     view = defaultView(),
     signal?: AbortSignal,
     page: { beforePosition?: number; limit?: number } = {},
-    projectionIds?: string[],
   ): Promise<SessionView> {
     const snapshot = await this.storage.readSnapshot(sessionId, 'metadata'),
-      messagesPage = projectionIds
-        ? {
-            messages: projectionIds.map(id => this.storage.getMessage(sessionId, id)),
-            hasMore: false,
-            beforePosition: null,
-          }
-        : this.storage.getMessagesPage(sessionId, page);
+      messagesPage = this.storage.getMessagesPage(sessionId, page);
     snapshot.messages = messagesPage.messages;
     const first = snapshot.messages[0];
     snapshot.precedingState = !first
@@ -166,10 +159,8 @@ export class Sessions {
       warnings,
       worldbooks: snapshot.worldbooks,
       runtime: buildRuntimeSnapshot(snapshot),
+      turnOutline: this.storage.getTurnOutline(sessionId),
     };
-  }
-  async getMessagesForProjection(sessionId: string, ids: string[]): Promise<SessionView> {
-    return this.getSession(sessionId, defaultView(), undefined, {}, ids);
   }
   private async prepareOpenings(
     character: Asset,

@@ -85,9 +85,7 @@ function StoryDockProbe({forked = false, recovery = false}) {
   return instance;
  });
  const ctx = React.useMemo(() => {
-  const marker = {type:'dsh-airp/message',sessionId:'chat',messageId:'opening',role:forked?'user':'assistant',status:'settled',text:forked?'分支中的历史输入':'开场正文',reasoning:'',time:1,turn:1,step:1,deleted:false,messageRevision:1,messagePosition:0};
-  const entries = (stage === 'unprojected' ? [] : [marker]).concat(recovery
-   ? [{type:'dsh-airp/revision',sessionId:'chat',sessionRevision:stage==='rollback'?3:1,globalsRevision:0}] : [])
+  const entries = (stage === 'unprojected' ? [] : [{type:'dsh-airp/revision',sessionId:'chat',sessionRevision:stage==='rollback'?3:1,globalsRevision:0}])
    .map(value=>({event:{type:'user/message',surfaceOp:{op:'replace'},data:{source:{kind:'dsh-airp-projection'},content:[{type:'text',text:JSON.stringify(value)}]}}}));
   const snapshot = {revision:1,entries,change:{kind:'replace',entries}};
   const binding = {eventSource:{subscribe:()=>()=>{},getSnapshot:()=>snapshot},ctx:{}};

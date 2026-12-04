@@ -1,4 +1,10 @@
 export const messageActionStyles = `
+.airp-flow-item {
+  min-width: 0;
+}
+.airp-flow-item[data-chat-flow-kind="assistant-step"] {
+  --dsh-chat-flow-gap: 12px;
+}
 .airp-message-interaction {
   min-width: 0;
   max-width: 100%;
@@ -20,12 +26,6 @@ export const messageActionStyles = `
 }
 .airp-native-message-tail[data-airp-last-assistant] [data-actions-reveal='hover'] [data-clock] {
   opacity: 1;
-}
-.airp-opening-actions [data-clock] {
-  height: auto;
-  min-height: 28px;
-  flex-wrap: wrap;
-  row-gap: 4px;
 }
 .airp-message-swipe {
   touch-action: pan-y pinch-zoom;

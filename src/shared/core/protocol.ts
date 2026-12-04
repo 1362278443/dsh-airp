@@ -24,6 +24,8 @@ import {
   validateSettingsData,
 } from './model.js';
 import { validateMvuRuntimeMetadata } from './model.js';
+import type { SessionTurnOutlineEntry } from './turn-outline.js';
+export type { SessionTurnOutlineEntry } from './turn-outline.js';
 import type {
   ApiError,
   Asset,
@@ -94,21 +96,11 @@ export interface NativeMessageMarker {
   time: number;
   turn: number;
   step: number;
-  supersededTurnStart?: number;
   status: 'streaming' | 'settled' | 'interrupted';
   deleted: boolean;
-  anchorSeq?: number;
-  storyIndex?: number;
-  storyCount?: number;
-  messageRevision?: number;
-  messagePosition?: number;
-  sessionRevision?: number;
-  globalsRevision?: number;
   attemptId?: string;
   action?: GenerationAction;
   nativeAttemptId?: string;
-  nativeMessageIds?: string[];
-  nativeInputMessageIds?: string[];
   targetMessageId?: string;
   settlement?: NativeGenerationSettlement;
 }
@@ -165,6 +157,7 @@ export interface SessionWindowBase {
   variableSourceHash?: string;
   variablesHash: string;
   globalsHash: string;
+  turnOutlineHash?: string;
 }
 export interface SessionView {
   session: Session;
@@ -179,6 +172,7 @@ export interface SessionView {
   warnings: string[];
   worldbooks: SessionWorldbook[];
   runtime?: RuntimeSnapshot;
+  turnOutline?: SessionTurnOutlineEntry[];
 }
 export interface BootstrapResult {
   defaults: { characterId: string | null; presetId: string | null };
@@ -432,6 +426,17 @@ export const validateSessionView = objectOf<SessionView>({
     }),
   ),
   runtime: optional(validateRuntimeSnapshot),
+  turnOutline: optional(
+    arrayOf(
+      objectOf<SessionTurnOutlineEntry>({
+        turn: revisionValue,
+        seq: nonnegativeInteger,
+        anchorMessageId: uuidValue,
+        prompt: stringValue,
+        response: stringValue,
+      }),
+    ),
+  ),
 });
 const validateSessionResourcesPatch = objectOf<SessionResourcesPatch>({
   characterId: optional(nullable(uuidValue)),
@@ -474,6 +479,7 @@ export const validateSessionWindowBase = objectOf<SessionWindowBase>({
   variableSourceHash: optional(candidateHash),
   variablesHash: candidateHash,
   globalsHash: candidateHash,
+  turnOutlineHash: optional(candidateHash),
 });
 const rpcValidators: { [K in RpcOperation]: Validator<{ op: K } & RpcOperations[K]['request']> } = {
   messageRuntime: objectOf({

@@ -18,7 +18,7 @@ import {
   IconSlidersTwoOutlineRegular,
 } from '@deepseek-ai/dsh-client-ui-primitives';
 import { AIRP_VIEW_ACTIONS_ID, NativeSessionActions, NativeSessionMenuEntries, NativeStoryDock } from './chat/NativeControls.js';
-import { installNativeProjection, useNativeMarkers } from './chat/NativeProjection.js';
+import { installNativeProjection } from './chat/NativeProjection.js';
 import { installNativePromptRecovery } from './chat/native-prompt-recovery.js';
 import { Controller } from './core/controller.js';
 import { rpc } from './core/api.js';
@@ -44,14 +44,11 @@ function NativeMessageIcons({
   useSession,
 }: PropsRuntime<'conversation.chat.assistant-actions'> & { controller: Controller; ctx: Context }) {
   const state = useSyncExternalStore(controller.subscribe, controller.snapshot);
-  const markers = useNativeMarkers(ctx, sessionId);
   const nativeRunning = useSession(
     (session: SessionSnapshot) => session.running || session.awaitingFirstTurn || session.pendingSubmissions.length > 0,
   );
   const current = state.current?.session.id === sessionId ? state.current : null;
-  const marker = markers.find(marker => marker.messageId === messageId || marker.nativeMessageIds?.includes(messageId));
-  const message =
-    !marker?.deleted && current?.messages.find(message => message.id === (marker?.messageId ?? messageId));
+  const message = current?.messages.find(item => item.id === messageId);
   if (!message || !controller.owns(sessionId)) return null;
   return (
     <MessageActionIcons

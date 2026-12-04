@@ -223,10 +223,7 @@ export function NativeStoryDock({ controller, ctx, sessionId, useSession, openWo
   }, [controller, sessionId, owned, markers, revision, nativeRunning]);
   const current = state.current?.session.id === sessionId ? state.current : null;
   const forked = !!current?.session.forkedFrom;
-  const hasHistoryProjection = markers.some(marker =>
-    marker.sessionId === sessionId && (marker.status !== 'streaming' || marker.deleted),
-  );
-  const restoreBranch = forked && !!current?.messages.length && !hasHistoryProjection && !revision && historyOpen && !nativeRunning;
+  const restoreBranch = forked && !!current?.messages.length && !revision && historyOpen && !nativeRunning;
   useEffect(() => {
     if (!restoreBranch) return;
     let active = true;

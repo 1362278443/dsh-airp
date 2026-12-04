@@ -87,7 +87,8 @@ test('a selected opening enters native history before the first player message',
     await f.bridge.open(id);
     const session = f.ctx.sessions.get(id)!;
     const published = session.snapshotEvents();
-    assert.deepEqual(projectionEvents(published).filter(marker => marker.type === 'dsh-airp/message').map(marker => marker.text), ['Night opening Harbor']);
+    assert.deepEqual(projectionEvents(published), [{ type: 'dsh-airp/revision', sessionId: id, sessionRevision: created.session.revision, globalsRevision: 1 }]);
+    assert.deepEqual(created.turnOutline?.map(entry => ({ turn: entry.turn, seq: entry.seq, response: entry.response })), [{ turn: 1, seq: 0, response: 'Night opening Harbor' }]);
     assert.equal(published.some(event => event.type === 'user/message' && event.data.source.kind === 'user'), false);
     assert.deepEqual(f.storage.listAttempts(id), []);
     assert.deepEqual(f.requests, []);
@@ -130,16 +131,15 @@ test('fresh native character shell can establish its first new AIRP association'
  });
  try {
   f.storage.deleteSession(f.view.session.id, f.storage.getSession(f.view.session.id).revision);
-  const settled = new Promise<void>(resolve => {
-   f.ctx.on('session/event', (_session, event) => {
-    if (event.type !== 'user/message' || event.data.source.kind !== 'dsh-airp-projection') return;
-    const block = event.data.content[0];
-    if (block?.type === 'text' && block.text.includes('Fresh reply.')) resolve();
-   });
+  const settled = Promise.withResolvers<void>();
+  f.ctx.on('session/event', (_session, event) => {
+   if (event.type !== 'user/message' || event.data.source.kind !== 'dsh-airp-projection') return;
+   const block = event.data.content[0];
+   if (block?.type === 'text' && block.text.includes('"settlement":')) settled.resolve();
   });
   f.agent.followup(createUserMessage({ source: { kind: 'user' }, content: [{ type: 'text', text: 'begin' }] }));
   await f.agent.whenIdle();
-  await settled;
+  await settled.promise;
   assert.equal(f.requests.length, 1);
   assert.equal(f.storage.listSessions().length, 1);
   assert.equal(f.storage.listAttempts(f.view.session.id)[0].status, 'completed');
@@ -171,8 +171,8 @@ function fixture(withHead = true, cwd?: string) {
   ];
   const view = () => ({ session: { id, revision: 1, model: { provider: 'deepseek-official', model: 'test' }, metadata: { title: 'Native', worldbookIds: [], legacy: {} }, characterId: null, activeAttemptId: null, createdAt: 1, updatedAt: 1, variableDefinition: { formatVersion: 1, schema: { type: 'object', properties: {}, required: [], additionalProperties: false } }, initialization: { sharedSource: 'empty', sharedState: { values: {} }, openings: [], openingId: null, stamp: { nowMs: 1, randomSeed: 'fixture' } } }, messages: messages.map((message, position) => ({ id: message.id, sessionId: id, position, revision: [...message.text].reduce((sum, character) => sum + character.charCodeAt(0), 0), speaker: message.role, ...(message.role === 'user' ? { role: 'user', text: message.text, extra: {} } : { role: 'assistant', candidates: [{ id: message.id, text: message.text, createdAt: 1, stateAfter: { values: {} }, worldInfoTiming: {}, source: 'model' }], selectedCandidateId: message.id }) })), variables: {}, globals: {}, globalsRevision: 1, warnings: [], worldbooks: [], hasMore: false, beforePosition: null, display: messages.map(message => ({ messageId: message.id, text: message.text })) }) as SessionView;
   const ctx = { sessions: { get: () => session, flush: async () => true }, sessionQuery: { readSession: async () => ({ events }) } } as unknown as Context;
-  const sessions = { getMessagesForProjection: async (_id: string, ids: string[]) => ({ ...view(), messages: view().messages.filter(message => ids.includes(message.id)) }) } as unknown as Sessions;
-  const storage = { getGlobals: () => ({ revision: globalsRevision, values: {} }), getSession: () => view().session, listSessions: () => [view().session], getAttemptLinksForProjection: () => [], getMessageIndex: () => view().messages.map(message => ({ id: message.id, position: message.position, revision: message.revision, role: message.role, speaker: message.speaker, selectedCandidateId: message.role === 'assistant' ? message.selectedCandidateId : null })) } as unknown as Storage;
+  const sessions = {} as Sessions;
+  const storage = { getGlobals: () => ({ revision: globalsRevision, values: {} }), getSession: () => view().session, listSessions: () => [view().session], getAttemptLinksForProjection: () => [] } as unknown as Storage;
   const bridge = new HostNativeBridge(ctx, storage, sessions, {} as Generation);
   const markers = () => {
     const result = new Map<string, NativeMessageMarker>();
@@ -185,7 +185,7 @@ function fixture(withHead = true, cwd?: string) {
     }
     return result;
   };
-  return { id, events, messages, bridge, markers, ctx, sessions, session, real, storage, advanceGlobals: () => { globalsRevision++; } };
+  return { id, events, messages, view, bridge, markers, ctx, sessions, session, real, storage, advanceGlobals: () => { globalsRevision++; } };
 }
 
 test('global variable sync publishes one durable revision without rewriting message markers', async () => {
@@ -228,10 +228,10 @@ test('global native publication reports one failed story while completing health
   assert.equal(projectionEvents(f.events).findLast(marker => marker.type === 'dsh-airp/revision')?.globalsRevision, 2);
 });
 
-test('native projection preserves identities and is idempotent across bridge restart', async () => {
+test('native sync publishes only revision metadata and is idempotent across bridge restart', async () => {
   const f = fixture();
   await f.bridge.sync(f.id);
-  assert.deepEqual([...f.markers().keys()], f.messages.map(message => message.id));
+  assert.deepEqual(projectionEvents(f.events), [{ type: 'dsh-airp/revision', sessionId: f.id, sessionRevision: 1, globalsRevision: 1 }]);
   assert.equal(f.events.filter(event => event.type === 'user/message' && event.data.source.kind === 'user').length, 0);
   assert.equal(f.events.filter(event => event.type === 'assistant/message').length, 0);
   const count = f.events.length;
@@ -244,37 +244,6 @@ test('native projection preserves identities and is idempotent across bridge res
   f.session.append('turn/end' as never, { turn: 1, reason: { kind: 'blocked' } } as never);
   const restored = Session.create(SessionId(f.id), f.events.map(snapshotSessionEvent), f.real.header);
   assert.equal(restored.deriveMessages().filter(message => message.source.kind === 'user').length, 0);
-});
-
-test('old story-wide metadata is read without migrating historical message markers', async () => {
-  const f = fixture();
-  const view = await f.sessions.getMessagesForProjection(f.id, f.messages.map(message => message.id));
-  let seq = f.session.append('user/message' as never, createUserMessage({ source: { kind: 'dsh-airp-projection' }, content: [] }) as never, { surfaceOp: 'append' } as never).seq;
-  for (const [storyIndex, message] of view.messages.entries()) {
-    const marker: NativeMessageMarker = {
-      type: 'dsh-airp/message', messageId: message.id, sessionId: f.id, storyIndex, storyCount: 2, sessionRevision: 1, globalsRevision: 1,
-      messageRevision: message.revision, messagePosition: message.position, anchorSeq: 2, role: message.role, text: f.messages[storyIndex].text,
-      reasoning: '', time: 1, turn: 1, step: 1, status: 'settled', deleted: false, nativeMessageIds: [], nativeInputMessageIds: [],
-    };
-    seq = f.session.append('user/message' as never, createUserMessage({ source: { kind: 'dsh-airp-projection' }, content: [{ type: 'text', text: JSON.stringify(marker) }] }) as never, { surfaceOp: { op: 'replace', startSeq: seq, endSeq: seq }, sourceEventSeqs: [seq] } as never).seq;
-  }
-  const before = f.events.length;
-  await f.bridge.sync(f.id, view);
-  assert.deepEqual(projectionEvents(f.events.slice(before)), [{ type: 'dsh-airp/revision', sessionId: f.id, sessionRevision: 1, globalsRevision: 1 }]);
-  const restarted = new HostNativeBridge(f.ctx, f.storage, f.sessions, {} as Generation);
-  await restarted.sync(f.id, view);
-  assert.equal(f.events.length, before + 1);
-});
-
-test('native projection carries display-filtered reasoning and keeps stored reasoning intact', async () => {
- const f = fixture(), original = f.sessions.getMessagesForProjection.bind(f.sessions);
- f.sessions.getMessagesForProjection = async (...args: Parameters<typeof original>) => {
-  const view = await original(...args), message = view.messages[1];
-  message.candidates[0].reasoning = 'raw thought';
-  view.display[1].reasoning = 'visible thought'; return view;
- };
- await f.bridge.sync(f.id);
- assert.equal(f.markers().get(f.messages[1].id)?.reasoning, 'visible thought');
 });
 
 test('an empty native shell retains its system-head slot until the loop admits its first prompt', async () => {
@@ -293,79 +262,23 @@ test('an empty native shell retains its system-head slot until the loop admits i
   assert.equal(restored.deriveMessages()[0].role, 'system');
 });
 
-test('native edit and truncate publish updated content and durable per-message tombstones', async () => {
+test('rolling back many messages publishes a single revision event without per-message tombstones', async () => {
   const f = fixture();
+  let sessionRevision = 1;
+  const getSession = f.storage.getSession;
+  f.storage.getSession = id => ({ ...getSession(id), revision: sessionRevision });
+  for (let index = 0; index < 40; index++) f.messages.push({ id: crypto.randomUUID(), role: index % 2 === 0 ? 'user' : 'assistant', text: `msg ${index}` });
   await f.bridge.sync(f.id);
-  const assistant = f.messages[1]!;
-  const originalTurn = f.markers().get(assistant.id)!.turn;
-  assistant.text = 'revised';
+  const beforeRollback = f.events.length;
+  f.messages.splice(2);
+  sessionRevision = 2;
   await f.bridge.sync(f.id);
-  assert.equal(f.markers().get(assistant.id)!.text, 'revised');
-  assert.equal(f.markers().get(assistant.id)!.turn, originalTurn);
-  f.messages.splice(0);
-  await f.bridge.sync(f.id);
-  assert.deepEqual([...f.markers().values()].map(marker => marker.deleted), [true, true]);
+  const published = projectionEvents(f.events.slice(beforeRollback));
+  assert.deepEqual(published, [{ type: 'dsh-airp/revision', sessionId: f.id, sessionRevision: 2, globalsRevision: 1 }]);
   const count = f.events.length;
   await f.bridge.sync(f.id);
   assert.equal(f.events.length, count);
 });
-
-test('native sync reuses a precomputed session view without re-running projection display', async () => {
-  const f = fixture();
-  await f.bridge.sync(f.id);
-  let projectionCalls = 0;
-  const original = f.sessions.getMessagesForProjection.bind(f.sessions);
-  f.sessions.getMessagesForProjection = async (...args: Parameters<typeof original>) => {
-    projectionCalls++;
-    return original(...args);
-  };
-  const assistant = f.messages[1]!;
-  assistant.text = 'fast edited';
-  const precomputed = await original(f.id, f.messages.map(message => message.id));
-  projectionCalls = 0;
-  await f.bridge.sync(f.id, precomputed);
-  assert.equal(projectionCalls, 0, 'precomputed view covering all changed revisions must avoid a second display pass');
-  assert.equal(f.markers().get(assistant.id)!.text, 'fast edited');
-});
-
-test('native sync does not reuse an edited view rendered before a global revision change', async () => {
-  const f = fixture();
-  await f.bridge.sync(f.id);
-  const assistant = f.messages[1]!;
-  assistant.text = 'edited';
-  const original = f.sessions.getMessagesForProjection.bind(f.sessions);
-  const stale = await original(f.id, [assistant.id]);
-  stale.display.find(message => message.messageId === assistant.id)!.text = 'rendered with old globals';
-  f.advanceGlobals();
-  f.sessions.getMessagesForProjection = async (id, ids) => {
-    assert.deepEqual(ids, [assistant.id]);
-    const view = await original(id, ids);
-    view.globalsRevision = f.storage.getGlobals().revision;
-    view.display.find(message => message.messageId === assistant.id)!.text = 'rendered with latest globals';
-    return view;
-  };
-  await f.bridge.sync(f.id, stale);
-  assert.equal(f.markers().get(assistant.id)?.text, 'rendered with latest globals');
-  assert.equal(projectionEvents(f.events).findLast(marker => marker.type === 'dsh-airp/revision')?.globalsRevision, 2);
-});
-
-test('native sync publishes real display changes even when a surviving message revision is unchanged', async () => {
-  const f = fixture();
-  await f.bridge.sync(f.id);
-  const earlier = f.messages[0]!;
-  const earlierRevision = f.markers().get(earlier.id)!.messageRevision;
-  const removed = f.messages.pop()!;
-  const precomputed = await f.sessions.getMessagesForProjection(f.id, [earlier.id]);
-  precomputed.display[0].text = 'rendered after rollback';
-  precomputed.display[0].reasoning = 'context-sensitive display';
-  const before = f.events.length;
-  await f.bridge.sync(f.id, precomputed);
-  assert.deepEqual(projectionEvents(f.events.slice(before)).flatMap(marker => marker.type === 'dsh-airp/message' ? [marker.messageId] : []), [earlier.id, removed.id]);
-  assert.equal(f.markers().get(earlier.id)?.messageRevision, earlierRevision);
-  assert.equal(f.markers().get(earlier.id)?.text, 'rendered after rollback');
-  assert.equal(f.markers().get(earlier.id)?.reasoning, 'context-sensitive display');
-});
-
 test('regeneration, new candidates and rollback publish only the affected tail of a 100-row story', async () => {
   const f = await nativeGeneration(async function* (_options, index) {
     yield { type: 'block-end', index: 0, block: { type: 'text', text: `Reply ${index}.` } };
@@ -390,21 +303,19 @@ test('regeneration, new candidates and rollback publish only the affected tail o
       const attempt = await submit(action);
       const published = projectionEvents(f.agent.session.snapshotEvents().slice(before));
       const messages = published.filter(event => event.type === 'dsh-airp/message');
-      assert.deepEqual(new Set(messages.map(marker => marker.messageId)), new Set([attempt.markerMessageId, attempt.canonicalMessageId]));
-      assert.ok(messages.length <= 4);
+      assert.deepEqual(new Set(messages.map(marker => marker.messageId)), new Set([attempt.markerMessageId]));
+      assert.ok(messages.length <= 3);
       assert.equal(published.filter(event => event.type === 'dsh-airp/revision').length, 1);
       assert.equal(messages[0]?.status, 'streaming');
       assert.equal(messages.at(-1)?.deleted, true);
     }
     const audit = f.agent.session.snapshotEvents();
     const view = await f.sessions.rollbackTo(sessionId, f.storage.getSession(sessionId).revision, first.inputMessageId);
-    await f.bridge.sync(sessionId, view);
+    await f.bridge.sync(sessionId);
     const current = f.agent.session.snapshotEvents();
     assert.deepEqual(current.slice(0, audit.length), audit);
     const updates = projectionEvents(current.slice(audit.length));
-    assert.equal(updates.length, 3);
-    assert.deepEqual(new Set(updates.flatMap(marker => marker.type === 'dsh-airp/message' && marker.deleted ? [marker.messageId] : [])), new Set([first.inputMessageId, first.canonicalMessageId]));
-    assert.equal(updates.at(-1)?.sessionRevision, view.session.revision);
+    assert.deepEqual(updates, [{ type: 'dsh-airp/revision', sessionId, sessionRevision: view.session.revision, globalsRevision: view.globalsRevision }]);
   } finally { await f.close(); }
 });
 
@@ -420,13 +331,8 @@ async function openFixture() {
   const f = fixture(true, cwd);
   const state = { values: { retained: '42' }, worldInfoTiming: {} };
   const createdCanonical = storage.createSession({ metadata: { title: 'Harbor', worldbookIds: [], legacy: { retained: true } }, characterId: character.id, model: { provider: 'deepseek-official', model: 'deepseek-chat' }, createdAt: 1, variableDefinition: { formatVersion: 1, schema: { type: 'object', properties: {}, required: [], additionalProperties: false } }, initialization: { sharedSource: 'empty', sharedState: { values: {} }, openings: [], openingId: null, stamp: { nowMs: 1, randomSeed: 'fixture' } } }, f.id);
-  for (const message of (await f.sessions.getMessagesForProjection(f.id, f.messages.map(message => message.id))).messages) storage.insertMessage(f.id, { ...message, revision: 1 });
+  for (const message of f.view().messages) storage.insertMessage(f.id, { ...message, revision: 1 });
   const canonical = storage.getSession(f.id);
-  const initialView = f.sessions.getMessagesForProjection.bind(f.sessions);
-  f.sessions.getMessagesForProjection = async (id, ids) => {
-    const view = await initialView(id, ids);
-    return { ...view, session: storage.getSession(id), messages: ids.map(messageId => storage.getMessage(id, messageId)) };
-  };
   let loaded = true;
   let title: string | null = null;
   const created: string[] = [];
@@ -461,7 +367,7 @@ test('native open resumes existing history without creating a replacement sessio
     assert.deepEqual(f.created, []);
     assert.deepEqual(f.storage.listSessions().map(session => session.id), [f.id]);
     assert.deepEqual(f.storage.getSession(f.id), f.canonical);
-    assert.deepEqual([...f.markers().keys()], f.messages.map(message => message.id));
+    assert.deepEqual(projectionEvents(f.events), [{ type: 'dsh-airp/revision', sessionId: f.id, sessionRevision: f.canonical.revision, globalsRevision: 1 }]);
   } finally { await f.dispose(); }
 });
 
@@ -494,7 +400,7 @@ test('missing native history creates the original identity without changing cano
     assert.deepEqual(await f.bridge.open(f.id), { sessionId: f.id });
     assert.deepEqual(f.storage.listSessions().map(session => session.id), [f.id]);
     assert.deepEqual(f.storage.getSession(f.id), f.canonical);
-    assert.deepEqual([...f.markers().keys()], f.messages.map(message => message.id));
+    assert.deepEqual(projectionEvents(f.events), [{ type: 'dsh-airp/revision', sessionId: f.id, sessionRevision: f.canonical.revision, globalsRevision: 1 }]);
   } finally { await f.dispose(); }
 });
 
@@ -577,10 +483,9 @@ test('reopening native projection does not load canonical bodies when message re
  const f = await openFixture();
  try {
   await f.bridge.open(f.id);
-  f.sessions.getMessagesForProjection = async () => { throw new Error('unchanged native projection must not read bodies'); };
   f.storage.getMessagesForPrompt = () => { throw new Error('open must not read full history'); };
   await f.bridge.open(f.id);
-  assert.deepEqual([...f.markers().values()].filter(marker => !marker.deleted).map(marker => marker.messageId), f.messages.map(message => message.id));
+  assert.deepEqual(projectionEvents(f.events), [{ type: 'dsh-airp/revision', sessionId: f.id, sessionRevision: f.canonical.revision, globalsRevision: 1 }]);
  } finally { await f.dispose(); }
 });
 

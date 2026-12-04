@@ -501,13 +501,18 @@ test('deleting a session cascades independent messages and attempts', async () =
  } finally { db.close(); await f.dispose(); }
 });
 
-test('message index reads identities and revisions without decoding candidate bodies', async () => {
+test('turn outline builds previews from SQLite without decoding state snapshots or unselected candidates', async () => {
  const f = await fixture(), db = new DatabaseSync(join(f.root, 'airp.sqlite'));
  try {
-  assert.equal(typeof f.storage.getMessageIndex, 'function', 'native projection requires a body-free message index');
-  const message = assistant(0, f.session.id); f.storage.insertMessage(f.session.id, message);
-  db.prepare('UPDATE candidates SET body_json=? WHERE message_id=?').run('unreadable body', message.id);
-  assert.deepEqual(f.storage.getMessageIndex(f.session.id), [{ id: message.id, position: 0, revision: 1, role: 'assistant', speaker: 'Mira', selectedCandidateId: message.selectedCandidateId }]);
+  const opening = assistant(0, f.session.id); f.storage.insertMessage(f.session.id, opening);
+  const user = { id: randomUUID(), sessionId: f.session.id, position: 1, revision: 1, role: 'user' as const, speaker: 'User', text: 'Ask question', extra: {} };
+  f.storage.insertMessage(f.session.id, user);
+  const reply = assistant(2, f.session.id); f.storage.insertMessage(f.session.id, reply);
+  db.prepare('UPDATE candidates SET state_json=? WHERE message_id=?').run('corrupt state', reply.id);
+  assert.deepEqual(f.storage.getTurnOutline(f.session.id), [
+   { turn: 1, seq: 0, anchorMessageId: opening.id, prompt: '', response: 'reply 0' },
+   { turn: 2, seq: 1, anchorMessageId: user.id, prompt: 'Ask question', response: 'reply 2' },
+  ]);
  } finally { db.close(); await f.dispose(); }
 });
 

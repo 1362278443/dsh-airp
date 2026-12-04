@@ -92,13 +92,12 @@ test('stale switch response cannot overwrite another selection epoch', async () 
  assert.equal(await saving, null); assert.deepEqual(controller.snapshot().current?.session.metadata.worldbookIds, ['old']);
 });
 
-test('projection freshness distinguishes offscreen history from a missing recent row or a newer global revision', () => {
- const recent = { ...view('a'), hasMore:true, beforePosition:50 };
- const marker = { sessionId:'a', messageId:'older', messagePosition:49, messageRevision:2 } as NativeMessageMarker;
- assert.equal(matchesNativeProjection(recent, [marker], null), true);
- assert.equal(matchesNativeProjection(recent, [{ ...marker, messagePosition:50 }], null), false);
- assert.equal(matchesNativeProjection(recent, [marker], { type:'dsh-airp/revision', sessionId:'a', sessionRevision:1, globalsRevision:2 }), false);
- assert.equal(matchesNativeProjection(recent, [{ ...marker, globalsRevision:2 }], null), false);
+test('projection freshness compares session and global revisions cleanly', () => {
+ const recent = { ...view('a'), hasMore: true, beforePosition: 50 };
+ assert.equal(matchesNativeProjection(recent, null), true);
+ assert.equal(matchesNativeProjection(recent, { type: 'dsh-airp/revision', sessionId: 'a', sessionRevision: 1, globalsRevision: 1 }), true);
+ assert.equal(matchesNativeProjection(recent, { type: 'dsh-airp/revision', sessionId: 'a', sessionRevision: 2, globalsRevision: 1 }), false);
+ assert.equal(matchesNativeProjection(recent, { type: 'dsh-airp/revision', sessionId: 'a', sessionRevision: 1, globalsRevision: 2 }), false);
 });
 test('failed switch retains confirmed selection and serializes clicks', async () => {
  const gate = Promise.withResolvers<SessionView>(); let writes = 0;
@@ -259,62 +258,48 @@ test('a same-session refresh preserves a confirmed message edit and newer global
  assert.equal(controller.snapshot().messageBusy, false);
 });
 
-test('an older native row loads its page without discarding the recent-page cursor or message order', async () => {
+test('loadThroughPosition fetches contiguous older pages in bounded chunks until targetPosition is loaded', async () => {
  const page = (first: number, last: number, hasMore: boolean): SessionView => ({ ...view('a'), messages: Array.from({ length: last - first + 1 }, (_, index) => ({ id: `message-${first + index}`, sessionId: 'a', position: first + index, revision: 1, role: 'user' as const, speaker: 'User', text: `body ${first + index}`, extra: {} })), display: Array.from({ length: last - first + 1 }, (_, index) => ({ messageId: `message-${first + index}`, text: `body ${first + index}` })), hasMore, beforePosition: first });
- const calls: number[] = [];
- const api = (async (op: string, input: { sessionId: string; beforePosition?: number }) => {
+ const calls: Array<{ beforePosition?: number; limit?: number }> = [];
+ const api = (async (op: string, input: { sessionId: string; beforePosition?: number; limit?: number }) => {
   if (op === 'getSession') return page(100, 149, true);
   assert.equal(op, 'getMessagesPage'); assert.equal(input.sessionId, 'a');
-  calls.push(input.beforePosition!);
-  return input.beforePosition === 50 ? page(0, 49, false) : page(50, 99, true);
+  calls.push({ beforePosition: input.beforePosition, limit: input.limit });
+  const before = input.beforePosition!;
+  const first = Math.max(0, before - (input.limit ?? 50));
+  return page(first, before - 1, first > 0);
  }) as typeof rpc;
  const controller = new Controller(async id => id, async () => {}, () => false, api);
  await controller.select('a');
- assert.equal(typeof controller.loadMessagePage, 'function', 'native rows require an explicit needed-page loader');
- await controller.loadMessagePage('a', 'message-10', 10);
- assert.equal(controller.snapshot().current?.messages.length, 100);
- assert.equal(controller.snapshot().current?.beforePosition, 100);
+ await controller.loadThroughPosition('a', 10);
+ assert.deepEqual(calls, [{ beforePosition: 100, limit: 90 }]);
+ assert.equal(controller.snapshot().current?.beforePosition, 10);
  assert.equal(controller.snapshot().current?.hasMore, true);
- assert.equal(controller.snapshot().current?.messages[0].id, 'message-0');
- await controller.loadMessagePage('a', 'message-10', 10);
- assert.deepEqual(calls, [50]);
+ assert.equal(controller.snapshot().current?.messages.length, 140);
+ await controller.loadThroughPosition('a', 10);
+ assert.equal(calls.length, 1, 'already-loaded target position must not refetch');
  await controller.loadOlder();
- assert.deepEqual(controller.snapshot().current?.messages.map(message => message.position), Array.from({ length: 150 }, (_, index) => index));
- assert.deepEqual(calls, [50, 100]);
+ assert.equal(controller.snapshot().current?.messages.length, 150);
  assert.equal(controller.snapshot().current?.hasMore, false);
 });
 
-test('visible native rows in adjacent older pages wait for the current page instead of losing a request', async () => {
+test('concurrent loadThroughPosition calls serialize without losing an earlier target', async () => {
  const page = (first: number, last: number, hasMore: boolean): SessionView => ({ ...view('a'), messages: Array.from({ length: last - first + 1 }, (_, index) => ({ id: `message-${first + index}`, sessionId: 'a', position: first + index, revision: 1, role: 'user' as const, speaker: 'User', text: `body ${first + index}`, extra: {} })), display: [], hasMore, beforePosition: first });
  const firstPage = Promise.withResolvers<SessionView>(), calls: number[] = [];
- const api = (async (op: string, input: { beforePosition?: number }) => {
+ const api = (async (op: string, input: { beforePosition?: number; limit?: number }) => {
   if (op === 'getSession') return page(100, 149, true);
   calls.push(input.beforePosition!);
-  return calls.length === 1 ? firstPage.promise : page(50, 99, true);
+  return calls.length === 1 ? firstPage.promise : page(0, 49, false);
  }) as typeof rpc;
  const controller = new Controller(async id => id, async () => {}, () => false, api);
  await controller.select('a');
- const first = controller.loadMessagePage('a', 'message-49', 49);
- const second = controller.loadMessagePage('a', 'message-50', 50);
- firstPage.resolve(page(0, 49, false));
+ const first = controller.loadThroughPosition('a', 50);
+ const second = controller.loadThroughPosition('a', 10);
+ firstPage.resolve(page(50, 99, true));
  await Promise.all([first, second]);
- assert.deepEqual(calls, [50, 100]);
- assert.equal(controller.snapshot().current?.messages.some(message => message.id === 'message-50'), true);
+ assert.deepEqual(calls, [100, 50]);
+ assert.equal(controller.snapshot().current?.messages.some(message => message.id === 'message-10'), true);
  assert.equal(controller.snapshot().current?.hasMore, false);
-});
-
-test('a still-needed visible page is requeued after its response is older than the current revision', async () => {
- const page = (revision: number, position: number): SessionView => ({ ...view('a', 'preset', revision), messages: [{ id: `message-${position}`, sessionId: 'a', position, revision: 1, role: 'user', speaker: 'User', text: `body ${position}`, extra: {} }], display: [], beforePosition: position, hasMore: position > 0 });
- const delayed = Promise.withResolvers<SessionView>(), calls: number[] = [];
- const api = (async (op: string, input: { beforePosition?: number }) => { if (op === 'getSession') return page(1, 50); calls.push(input.beforePosition!); return calls.length === 1 ? delayed.promise : page(2, 0); }) as typeof rpc;
- const controller = new Controller(async id => id, async () => {}, () => false, api);
- await controller.select('a');
- const pending = controller.loadMessagePage('a', 'message-0', 0);
- controller.update({ current: page(2, 50) }); delayed.resolve(page(1, 0));
- await pending;
- assert.deepEqual(calls, [50, 50]);
- assert.equal(controller.snapshot().current?.session.revision, 2);
- assert.equal(controller.snapshot().current?.messages.some(message => message.id === 'message-0'), true);
 });
 
 test('marker and revision updates coalesce into one getSession and an in-flight read does not duplicate when a newer revision arrives', async () => {

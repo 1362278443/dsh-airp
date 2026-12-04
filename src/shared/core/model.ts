@@ -105,14 +105,6 @@ export interface AssistantMessage extends MessageBase {
   selectedCandidateId: string;
 }
 export type Message = UserMessage | AssistantMessage;
-export interface MessageIndex {
-  id: string;
-  position: number;
-  revision: number;
-  role: 'user' | 'assistant';
-  speaker: string;
-  selectedCandidateId: string | null;
-}
 export interface MessagePage {
   messages: Message[];
   hasMore: boolean;
@@ -287,8 +279,6 @@ export interface NativeAttemptLink {
   markerMessageId: string;
   turn: number;
   step: number;
-  /** First obsolete native turn; this attempt's turn remains visible. */
-  supersededTurnStart?: number;
   attemptId: string | null;
   assistantMessageId: string | null;
   settlementSeq: number | null;
@@ -345,7 +335,6 @@ export interface ProjectionAttempt {
     | 'markerMessageId'
     | 'turn'
     | 'step'
-    | 'supersededTurnStart'
     | 'attemptId'
     | 'assistantMessageId'
     | 'assistantMessageIds'
@@ -734,7 +723,6 @@ export const validateNativeAttemptLink = objectOf<NativeAttemptLink>({
   markerMessageId: uuidValue,
   turn: revisionValue,
   step: revisionValue,
-  supersededTurnStart: optional(revisionValue),
   attemptId: nullable(stringValue),
   assistantMessageId: nullable(stringValue),
   assistantMessageIds: optional(arrayOf(stringValue)),

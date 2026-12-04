@@ -306,7 +306,7 @@ export class Controller {
     if (!current?.hasMore || current.beforePosition === null) return;
     await this.loadPage(current.beforePosition);
   }
-  async loadMessagePage(sessionId: string, messageId: string, position: number): Promise<void> {
+  async loadThroughPosition(sessionId: string, targetPosition: number): Promise<void> {
     const epoch = this.selectionEpoch;
     while (epoch === this.selectionEpoch) {
       while (this.pendingPage) await this.pendingPage;
@@ -315,33 +315,40 @@ export class Controller {
         epoch !== this.selectionEpoch ||
         !current ||
         current.session.id !== sessionId ||
-        current.messages.some(message => message.id === messageId)
+        !current.hasMore ||
+        current.beforePosition === null ||
+        current.beforePosition <= targetPosition
       )
         return;
-      const revision = current.session.revision,
-        pageEnd = (Math.floor(position / 50) + 1) * 50;
-      await this.loadPage(Math.min(pageEnd, current.beforePosition ?? pageEnd));
+      const before = current.beforePosition;
+      const limit = Math.min(200, Math.max(50, before - targetPosition));
+      await this.loadPage(before, limit);
       const latest = this.state.current;
-      if (!latest || latest.session.id !== sessionId || latest.session.revision === revision) return;
-      // A newer current view invalidated this response; keep the visible row's read pending.
+      if (!latest || latest.session.id !== sessionId) return;
+      if (!latest.hasMore || latest.beforePosition === null || latest.beforePosition >= before) return;
     }
   }
-  private loadPage(beforePosition: number): Promise<void> {
+  private loadPage(beforePosition: number, limit?: number): Promise<void> {
     if (this.pendingPage) return this.pendingPage;
-    const operation = this.readPage(beforePosition);
+    const operation = this.readPage(beforePosition, limit);
     this.pendingPage = operation;
     return operation.finally(() => {
       if (this.pendingPage === operation) this.pendingPage = undefined;
     });
   }
-  private async readPage(beforePosition: number): Promise<void> {
+  private async readPage(beforePosition: number, limit?: number): Promise<void> {
     let current = this.state.current;
     const epoch = this.selectionEpoch;
     if (!current) return;
     this.update({ loading: true });
     try {
       while (current) {
-        const older = await this.request('getMessagesPage', { sessionId: current.session.id, beforePosition }, undefined, current);
+        const older = await this.request(
+          'getMessagesPage',
+          { sessionId: current.session.id, beforePosition, ...(limit === undefined ? {} : { limit }) },
+          undefined,
+          current,
+        );
         const latest = this.state.current;
         if (epoch !== this.selectionEpoch || !latest || older.session.revision !== latest.session.revision) return;
         const pageBase = knownSessionBase(older), latestBase = knownSessionBase(latest);

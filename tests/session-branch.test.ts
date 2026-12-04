@@ -106,14 +106,21 @@ test('an existing blank branch opens in the transcript and continues from a hist
       assert.deepEqual(fixture.storage.listAttempts(childId), []);
       await fixture.bridge.open(childId);
       const published = child.agent.session.snapshotEvents();
-      const history = published.flatMap(event => {
+      const revisions = published.flatMap(event => {
         if (event.type !== 'user/message' || event.data.source.kind !== 'dsh-airp-projection') return [];
         const block = event.data.content[0];
         if (block?.type !== 'text') return [];
         const marker = JSON.parse(block.text);
-        return marker.type === 'dsh-airp/message' ? [marker.text] : [];
+        return marker.type === 'dsh-airp/revision' ? [marker] : [];
       });
-      assert.deepEqual(history, ['First input', 'Reply 1', 'Later input'], 'the complete branch must be projected on open, before the next model request');
+      assert.equal(revisions.length, 1, 'opening a branch must publish a single durable revision instead of per-message markers');
+      assert.deepEqual(
+        fixture.storage.getTurnOutline(childId).map(entry => ({ turn: entry.turn, seq: entry.seq, prompt: entry.prompt, response: entry.response })),
+        [
+          { turn: 1, seq: 0, prompt: 'First input', response: 'Reply 1' },
+          { turn: 2, seq: 2, prompt: 'Later input', response: '' },
+        ],
+      );
       assert.equal(fixture.ctx.agents.turnBoundaryOf(child.agent.session).lastTurn, 1);
       assert.deepEqual(fixture.storage.listAttempts(childId), []);
       assert.equal(fixture.requests.length, 2);
@@ -163,7 +170,8 @@ test('a new branch from an unplayed opening publishes history on its original ch
       assert.deepEqual(await fixture.bridge.open(childId), { sessionId: childId });
       const native = fixture.ctx.sessions.get(childId)!;
       assert.equal(fixture.ctx.agents.turnBoundaryOf(native).lastTurn, 1);
-      assert.ok(native.snapshotEvents().some(event => event.type === 'user/message' && event.data.source.kind === 'dsh-airp-projection' && event.data.content.some(block => block.type === 'text' && block.text.includes('Opening only'))));
+      assert.ok(native.snapshotEvents().some(event => event.type === 'user/message' && event.data.source.kind === 'dsh-airp-projection' && event.data.content.some(block => block.type === 'text' && block.text.includes('"type":"dsh-airp/revision"'))));
+      assert.deepEqual(fixture.storage.getTurnOutline(childId).map(entry => ({ turn: entry.turn, seq: entry.seq, response: entry.response })), [{ turn: 1, seq: 0, response: 'Opening only' }]);
       assert.deepEqual(fixture.requests, []);
       assert.deepEqual(fixture.agent.session.snapshotEvents(), sourceLog);
     } finally {

@@ -23,7 +23,6 @@ import type {
   NativeGenerationSettlement,
   NativeMessageMarker,
   NativeProjectionRevision,
-  SessionView,
 } from '../../shared/core/protocol.js';
 import { validateGenerateRequest } from '../../shared/core/protocol.js';
 import { selectedCandidate } from '../../shared/core/message.js';
@@ -43,15 +42,6 @@ interface Projection {
   messages: Map<string, NativeMessageMarker>;
   turn: number;
   head: 'empty' | 'system' | 'legacy';
-}
-function withoutStoryMetadata({
-  storyIndex: _storyIndex,
-  storyCount: _storyCount,
-  sessionRevision: _sessionRevision,
-  globalsRevision: _globalsRevision,
-  ...marker
-}: NativeMessageMarker): NativeMessageMarker {
-  return marker;
 }
 interface Submission {
   request: GenerateRequest;
@@ -450,7 +440,6 @@ export class HostNativeBridge {
             markerMessageId: crypto.randomUUID(),
             turn: payload.turn,
             step: payload.step,
-            supersededTurnStart: request.action === 'regenerate' ? this.regenerationTurnStart(agent.id) : undefined,
             attemptId: null,
             assistantMessageId: null,
             settlementSeq: null,
@@ -477,24 +466,6 @@ export class HostNativeBridge {
     );
   }
 
-  private regenerationTurnStart(sessionId: string): number | undefined {
-    const index = this.storage.getMessageIndex(sessionId);
-    const target = index.at(-1);
-    if (!target) return undefined;
-    const inputId = target.role === 'user' ? target.id : index.findLast(message => message.role === 'user')?.id;
-    let start: number | undefined;
-    for (const attempt of this.storage.getAttemptLinksForProjection(sessionId)) {
-      const link = attempt.native;
-      if (!link) continue;
-      if (
-        attempt.targetMessageId === target.id ||
-        link.canonicalMessageId === target.id ||
-        (attempt.action === 'normal' && link.inputMessageId === inputId)
-      )
-        start = start === undefined ? link.turn : Math.min(start, link.turn);
-    }
-    return start;
-  }
 
   async submit(
     request: GenerateRequest,
@@ -675,15 +646,12 @@ export class HostNativeBridge {
       time: attempt.createdAt,
       turn: link.turn,
       step: link.step,
-      ...(link.supersededTurnStart === undefined ? {} : { supersededTurnStart: link.supersededTurnStart }),
       status: 'streaming',
       deleted: false,
       attemptId: attempt.id,
       action: attempt.action,
       ...(attempt.targetMessageId ? { targetMessageId: attempt.targetMessageId } : {}),
       ...(link.attemptId === null ? {} : { nativeAttemptId: link.attemptId }),
-      nativeMessageIds: [],
-      nativeInputMessageIds: attempt.action === 'normal' ? [] : [link.inputMessageId],
     });
   }
   open(sessionId: string): Promise<{ sessionId: string }> {
@@ -772,7 +740,7 @@ export class HostNativeBridge {
       if (!text || text.type !== 'text' || !text.text.startsWith('{"type":"dsh-airp/')) continue;
       const marker = JSON.parse(text.text) as NativeMessageMarker | NativeProjectionRevision;
       if (marker.sessionId !== session.id) continue;
-      if (marker.type === 'dsh-airp/message') projection.messages.set(marker.messageId, withoutStoryMetadata(marker));
+      if (marker.type === 'dsh-airp/message') projection.messages.set(marker.messageId, marker);
       if (marker.type === 'dsh-airp/revision') projection.revision = marker;
     }
     this.projections.set(session, projection);
@@ -781,10 +749,8 @@ export class HostNativeBridge {
   private publish(session: Session, projection: Projection, marker: NativeMessageMarker): void {
     if (projection.head !== 'system') return;
     const prior = projection.messages.get(marker.messageId);
-    if (marker.anchorSeq === undefined && prior?.anchorSeq !== undefined) marker = { ...marker, anchorSeq: prior.anchorSeq };
     if (prior && isDeepStrictEqual(prior, marker)) return;
     this.ensureProjectionSlot(session, projection);
-    if (!prior && marker.anchorSeq === undefined) marker = { ...marker, anchorSeq: session.seq };
     this.appendProjection(session, projection, JSON.stringify(marker));
     projection.messages.set(marker.messageId, marker);
   }
@@ -832,9 +798,9 @@ export class HostNativeBridge {
         : [],
     );
   }
-  sync(sessionId: string, precomputedView?: SessionView): Promise<void> {
+  sync(sessionId: string): Promise<void> {
     const previous = this.syncing.get(sessionId) ?? Promise.resolve();
-    const operation = previous.catch(() => {}).then(() => this.syncOnce(sessionId, precomputedView));
+    const operation = previous.catch(() => {}).then(() => this.syncOnce(sessionId));
     this.syncing.set(sessionId, operation);
     void operation
       .finally(() => {
@@ -843,7 +809,7 @@ export class HostNativeBridge {
       .catch(() => {});
     return operation;
   }
-  private async syncOnce(sessionId: string, precomputedView?: SessionView): Promise<void> {
+  private async syncOnce(sessionId: string): Promise<void> {
     const session = this.ctx.sessions.get(SessionId(sessionId));
     if (!session) return;
     const projection = await this.projection(session);
@@ -855,138 +821,62 @@ export class HostNativeBridge {
       sessionRevision: canonical.revision,
       globalsRevision: this.storage.getGlobals().revision,
     };
-    const view =
-      precomputedView?.session.id === sessionId &&
-      precomputedView.session.revision === revision.sessionRevision &&
-      precomputedView.globalsRevision === revision.globalsRevision
-        ? precomputedView
-        : undefined;
-    const index = this.storage.getMessageIndex(sessionId);
-    const messages = new Map(view?.messages.map(message => [message.id, message]) ?? []);
-    const display = new Map(view?.display.map(message => [message.messageId, message]) ?? []);
-    const needed = index.filter(message => {
-      if (messages.get(message.id)?.revision === message.revision) return false;
-      messages.delete(message.id);
-      display.delete(message.id);
-      const marker = projection.messages.get(message.id);
-      return !marker || marker.deleted || marker.messageRevision !== message.revision;
-    });
-    if (needed.length) {
-      const loaded = await this.sessions.getMessagesForProjection(
-        sessionId,
-        needed.map(message => message.id),
-      );
-      for (const message of loaded.messages) messages.set(message.id, message);
-      for (const message of loaded.display) display.set(message.messageId, message);
-    }
     const attempts = this.storage.getAttemptLinksForProjection(sessionId);
-    const nativeLog = messages.size ? await this.ctx.sessionQuery.readSession(session.id) : null;
-    const inputSeqs = new Map<string, SessionSeq>(
-      nativeLog?.events.flatMap(event =>
-        event.type === 'user/message' &&
-        (event.data.source.kind === 'user' || event.data.source.kind === 'dsh-airp-operation')
-          ? [[event.data.id, event.seq] as const]
-          : [],
-      ) ?? [],
-    );
-    const firstInputSeq = inputSeqs.values().next().value;
-    const present = new Set<string>();
-    for (const entry of index) {
-      present.add(entry.id);
-      const message = messages.get(entry.id);
-      const prior = projection.messages.get(entry.id);
-      if (!message) {
-        if (prior && !prior.deleted && prior.messagePosition !== entry.position)
-          this.publish(session, projection, { ...prior, messagePosition: entry.position });
-        continue;
-      }
-      const variant = message.role === 'assistant' ? selectedCandidate(message) : null;
-      const linked = attempts.filter(
-        attempt =>
-          attempt.native &&
-          (message.role === 'user'
-            ? attempt.action === 'normal' && attempt.native.inputMessageId === message.id
-            : attempt.native.canonicalMessageId === message.id),
-      );
-      const active =
-        message.role === 'user'
-          ? linked.at(-1)
-          : linked.findLast(attempt => attempt.native?.canonicalVariantId === variant?.id);
-      const link = active?.native;
-      const rendered = display.get(message.id);
-      const text = rendered?.text ?? variant?.text ?? (message.role === 'user' ? message.text : '');
-      const reasoning = rendered?.reasoning ?? variant?.reasoning ?? '';
-      const marker: NativeMessageMarker = {
-        type: 'dsh-airp/message',
-        sessionId,
-        messageId: message.id,
-        role: message.role === 'user' ? 'user' : 'assistant',
-        text,
-        reasoning,
-        ...(isSnapshotTextCacheable(text) ? { textHash: contentHash(JSON.stringify(text)) } : {}),
-        ...(isSnapshotTextCacheable(reasoning) ? { reasoningHash: contentHash(JSON.stringify(reasoning)) } : {}),
-        time: variant?.createdAt ?? active?.createdAt ?? canonical.createdAt,
-        turn: link?.turn ?? prior?.turn ?? projection.turn + 1,
-        step: link?.step ?? prior?.step ?? 1,
-        status: 'settled',
-        deleted: false,
-        nativeMessageIds: linked.flatMap(attempt =>
-          message.role === 'user'
-            ? [attempt.native!.inputMessageId]
-            : (attempt.native!.assistantMessageIds ??
-              (attempt.native!.assistantMessageId ? [attempt.native!.assistantMessageId!] : [])),
-        ),
-        nativeInputMessageIds: linked.flatMap(attempt =>
-          attempt.action === 'normal' ? [] : [attempt.native!.inputMessageId],
-        ),
-        ...(active ? { attemptId: active.id, action: active.action } : {}),
-        ...(link?.attemptId ? { nativeAttemptId: link.attemptId } : {}),
-      };
-      marker.messageRevision = message.revision;
-      marker.messagePosition = message.position;
-      const nativeAnchor =
-        message.role === 'user'
-          ? inputSeqs.get(message.id)
-          : linked.find(attempt => attempt.native!.settlementSeq !== null)?.native!.settlementSeq;
-      if (nativeAnchor !== undefined && nativeAnchor !== null)
-        marker.anchorSeq =
-          message.role === 'user' ? nativeAnchor : Math.min(prior?.anchorSeq ?? nativeAnchor, nativeAnchor);
-      else if (prior?.anchorSeq === undefined && firstInputSeq !== undefined)
-        marker.anchorSeq = Math.max(0, firstInputSeq - 1);
-      this.publish(session, projection, marker);
-    }
     const activeAttempt = this.live.get(sessionId)?.run.attempt;
     for (const attempt of attempts) {
       const link = attempt.native;
       if (!link || attempt.status === 'running') continue;
       const markerId = link.markerMessageId;
-      const settlement = projection.messages.get(markerId)?.settlement ??
+      const prior = projection.messages.get(markerId);
+      const settlement = prior?.settlement ??
         (activeAttempt?.id === attempt.id ? this.settlementNotice(activeAttempt, revision) : undefined);
-      present.add(markerId);
+      let text = prior?.text ?? '';
+      let reasoning = prior?.reasoning ?? '';
+      let textHash = prior?.textHash;
+      let reasoningHash = prior?.reasoningHash;
+      if (
+        !prior?.settlement &&
+        activeAttempt?.id === attempt.id &&
+        attempt.status === 'completed' &&
+        link.canonicalMessageId
+      ) {
+        try {
+          const saved = this.storage.getMessage(sessionId, link.canonicalMessageId);
+          if (saved.role === 'assistant') {
+            const candidate =
+              saved.candidates.find(item => item.id === link.canonicalVariantId) ?? selectedCandidate(saved);
+            if (isSnapshotTextCacheable(candidate.text)) {
+              text = candidate.text;
+              textHash = contentHash(JSON.stringify(text));
+            }
+            if (candidate.reasoning && isSnapshotTextCacheable(candidate.reasoning)) {
+              reasoning = candidate.reasoning;
+              reasoningHash = contentHash(JSON.stringify(reasoning));
+            }
+          }
+        } catch {
+          // Message may already have been rolled back concurrently; settlement still publishes cleanly.
+        }
+      }
       this.publish(session, projection, {
         type: 'dsh-airp/message',
         sessionId,
         messageId: markerId,
         role: 'assistant',
-        text: '',
-        reasoning: '',
+        text,
+        reasoning,
+        ...(textHash ? { textHash } : {}),
+        ...(reasoningHash ? { reasoningHash } : {}),
         time: attempt.createdAt,
         turn: link.turn,
         step: link.step,
-        ...(link.supersededTurnStart === undefined ? {} : { supersededTurnStart: link.supersededTurnStart }),
         status: attempt.status === 'completed' ? 'settled' : 'interrupted',
         deleted: true,
         attemptId: attempt.id,
         action: attempt.action,
         ...(link.attemptId ? { nativeAttemptId: link.attemptId } : {}),
-        nativeMessageIds: [],
-        nativeInputMessageIds: attempt.action === 'normal' ? [] : [link.inputMessageId],
         ...(settlement ? { settlement } : {}),
       });
-    }
-    for (const marker of projection.messages.values()) {
-      if (!present.has(marker.messageId) && !marker.deleted && marker.messageId !== this.live.get(sessionId)?.markerId)
-        this.publish(session, projection, { ...marker, deleted: true });
     }
     this.publishRevision(session, projection, revision);
     if (!(await this.flushSettlement(session))) throw new ContractError('原生发布没有持久化服务', 'storage-error');

@@ -309,7 +309,7 @@ export class Routes {
         typeof rpc.sessionId === 'string' &&
         ['editMessage', 'rollbackTo', 'selectVariant', 'updateSessionResources'].includes(rpc.op)
       )
-        await this.native.sync(rpc.sessionId, value as SessionView);
+        await this.native.sync(rpc.sessionId);
       if ((rpc.op === 'saveAsset' || rpc.op === 'renameAsset' || rpc.op === 'deleteAsset') && rpc.kind === 'character')
         await this.native.syncCharacterWorkspaces();
       const mutatedMessageId = rpc.op === 'editMessage' || rpc.op === 'selectVariant' ? rpc.messageId : undefined;

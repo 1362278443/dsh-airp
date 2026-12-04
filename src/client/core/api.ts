@@ -55,7 +55,8 @@ const variableReads = new Map<string, VariableFullRead>();
 const snapshotFields = new SnapshotWireCache();
 const cachedNativeMarkers = new WeakSet<NativeMessageMarker>();
 export function rememberNativeMessage(marker: NativeMessageMarker): void {
-  if (marker.deleted || marker.status !== 'settled' || cachedNativeMarkers.has(marker)) return;
+  if (cachedNativeMarkers.has(marker) || marker.status !== 'settled') return;
+  if (marker.deleted && !marker.settlement) return;
   cachedNativeMarkers.add(marker);
   if (marker.textHash) snapshotFields.rememberText(marker.textHash, marker.text);
   if (marker.reasoningHash) snapshotFields.rememberText(marker.reasoningHash, marker.reasoning);

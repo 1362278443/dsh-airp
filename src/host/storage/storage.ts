@@ -22,6 +22,8 @@ import {
   nonnegativeInteger,
 } from '../../shared/core/model.js';
 import { validateSession, validateSessionData, validateMessage, selectedCandidate } from '../../shared/core/message.js';
+import { buildTurnOutline } from '../../shared/core/turn-outline.js';
+import type { SessionTurnOutlineEntry } from '../../shared/core/turn-outline.js';
 import type { VariableFullRead, VariableSource } from '../../shared/variables/variables.js';
 import type { TemplateVariableMessage } from '../../shared/variables/script-variable-context.js';
 import { CompatRunner } from '../runtime/compat-runner.js';
@@ -43,7 +45,6 @@ import type {
   MessagePage,
   SnapshotSource,
   LocalState,
-  MessageIndex,
   ProjectionAttempt,
   Settings,
   SettingsData,
@@ -558,21 +559,26 @@ export class Storage {
       .map(row => this.message(row as Row));
     return { messages, hasMore: rows.length > limit, beforePosition: messages[0]?.position ?? null };
   }
-  getMessageIndex(sessionId: string): MessageIndex[] {
+  getTurnOutline(sessionId: string): SessionTurnOutlineEntry[] {
     this.getSession(sessionId);
-    return this.db
+    const rows = this.db
       .prepare(
-        'SELECT id,position,revision,role,speaker,selected_candidate_id FROM messages WHERE session_id=? ORDER BY position',
+        `SELECT m.id, m.position, m.role,
+                CASE WHEN m.role = 'user' THEN substr(COALESCE(m.text, ''), 1, 200)
+                     ELSE substr(COALESCE(json_extract(c.body_json, '$.text'), ''), 1, 480) END AS preview_text
+         FROM messages m
+         LEFT JOIN candidates c ON c.id = m.selected_candidate_id AND c.message_id = m.id
+         WHERE m.session_id = ?
+         ORDER BY m.position`,
       )
       .all(sessionId)
       .map(row => ({
         id: String(row.id),
         position: Number(row.position),
-        revision: Number(row.revision),
-        role: row.role as MessageIndex['role'],
-        speaker: String(row.speaker),
-        selectedCandidateId: row.selected_candidate_id === null ? null : String(row.selected_candidate_id),
+        role: row.role as 'user' | 'assistant',
+        text: String(row.preview_text ?? ''),
       }));
+    return buildTurnOutline(rows);
   }
   getMessagesForPrompt(sessionId: string): Message[] {
     this.getSession(sessionId);
@@ -881,7 +887,6 @@ export class Storage {
             markerMessageId: native.markerMessageId,
             turn: native.turn,
             step: native.step,
-            supersededTurnStart: native.supersededTurnStart,
             attemptId: native.attemptId,
             assistantMessageId: native.assistantMessageId,
             ...(native.assistantMessageIds ? { assistantMessageIds: native.assistantMessageIds } : {}),

@@ -26,7 +26,7 @@ for (let position = 0; position < 100; position++) storage.insertMessage(session
 storage.insertMessage(session.id, { id: messageId, sessionId: session.id, position: 100, revision: 1, role: 'assistant', speaker: 'Mira', selectedCandidateId: candidateId, candidates: [{ id: candidateId, source: 'model', text: 'reply', createdAt: 1, stateAfter: { values: { score: 4 } }, worldInfoTiming: {} }] });
 const html = '<html><body><button id="counter" onclick="this.textContent=++window.counter">count</button><button id="read" onclick="getWorldbook(\'Lore\').then(()=>{document.getElementById(\'history\').textContent=getChatMessages(0)[0]?.message??\'missing\';document.getElementById(\'history\').setAttribute(\'data-read\',\'done\');})">read</button><button id="mutate" onclick="replaceVariables({score:5},{type:\'chat\'}).then(()=>{document.getElementById(\'history\').textContent=getChatMessages(0)[0]?.message??\'missing\';document.getElementById(\'score\').textContent=getVariables({type:\'chat\'}).score;})">mutate</button><div id="history"></div><div id="score"></div><script>window.counter=1;document.getElementById("score").textContent=getVariables({type:"chat"}).score;document.getElementById("history").textContent=getChatMessages(0)[0]?.message??"missing";</script></body></html>';
 const editedHtml = html.replace('<body>', '<body data-edited="true">').replace('<script>', '<script>parent.postMessage({type:"edited-body-boot",score:getVariables({type:"chat"}).score},"*");');
-const source = `import React from 'react';import{createRoot}from'react-dom/client';import{flushSync}from'react-dom';import{Controller}from'${resolve('src/client/core/controller.ts')}';import{observeNativeMessageHistory}from'${resolve('src/client/chat/native-message-history.ts')}';import{MessageFrame}from'${resolve('src/client/chat/MessageFrame.tsx')}';
+const source = `import React from 'react';import{createRoot}from'react-dom/client';import{flushSync}from'react-dom';import{Controller}from'${resolve('src/client/core/controller.ts')}';import{MessageFrame}from'${resolve('src/client/chat/MessageFrame.tsx')}';
 const id=${JSON.stringify(session.id)},messageId=${JSON.stringify(messageId)},candidateId=${JSON.stringify(candidateId)};
 const controller=new Controller(async id=>id,async()=>{},()=>false);window.controller=controller;window.historyDeliveries=0;window.bodyBoots=[];addEventListener('message',event=>{if(event.data?.type==='edited-body-boot')window.bodyBoots.push(event.data.score);});
 const originalFetch=window.fetch.bind(window);window.fetch=async(...args)=>{const response=await originalFetch(...args);if(String(args[0]).includes('api/airp/rpc')){const input=JSON.parse(args[1].body);if(input.method==='getSnapshot'||input.op==='getRuntimeHistoryPage'){await response.clone().json();window.historyDeliveries++;}}return response;};
@@ -39,7 +39,7 @@ window.refreshFrame=()=>{automatic=true;renderedSnapshot=controller.snapshot().c
 window.cloneFrameIdentity=()=>{identity={...identity};flushSync(render);};
 window.editFrame=()=>{renderedText=${JSON.stringify(editedHtml)};flushSync(render);};
 window.updateCurrent=async()=>{const value=await(await fetch('/bump')).json();controller.update({current:value});};
-window.scrollTo(0,document.body.scrollHeight);observeNativeMessageHistory(document.getElementById('older'),controller,id,${JSON.stringify(firstId)},0);document.getElementById('loaded').textContent=String(controller.snapshot().current.messages.length);window.ready=true;`;
+window.scrollTo(0,document.body.scrollHeight);document.getElementById('loaded').textContent=String(controller.snapshot().current.messages.length);window.ready=true;`;
 const native = await readFile(resolve('node_modules/@deepseek-ai/dsh-client-ui-primitives/lib/index.js'), 'utf8');
 const controls = (native.split('//#region lib/types/RiskConfirmation.js')[0] +
   native.match(/\/\/#region lib\/types\/Toast.js[\s\S]*?\/\/#endregion/)[0])
@@ -70,7 +70,7 @@ const server = createServer(async (req, res) => {
    let body = ''; for await (const bytes of req) body += String(bytes); const request = JSON.parse(body);
    let value;
    if (request.op === 'getSession') value = await sessions.getSession(request.sessionId);
-   else if (request.op === 'getMessagesPage') { pageReads++; value = await sessions.getSession(request.sessionId, undefined, undefined, { beforePosition: request.beforePosition }); }
+  else if (request.op === 'getMessagesPage') { pageReads++; value = await sessions.getSession(request.sessionId, undefined, undefined, { beforePosition: request.beforePosition, limit: request.limit }); }
    else if (request.op === 'messageRuntime') { const { op, snapshotCache, ...input } = request;if(request.method==='getSnapshot')historyReads++; value = await sessions.messageRuntime(input); }
    else if (request.op === 'getRuntimeHistoryPage') { historyReads++; value = await readRuntimeHistoryPage(storage, request); }
    else if (request.op === 'variables.get' || request.op === 'variables.update' || request.op === 'variables.replace') {
@@ -93,7 +93,7 @@ try {
  const page = await browser.newPage({ viewport: { width: 900, height: 600 } }), errors = []; page.on('pageerror', error => errors.push(error.message));
  await page.goto(`http://127.0.0.1:${server.address().port}`); await page.waitForFunction(() => window.ready === true);
  assert.equal(await page.locator('#loaded').textContent(), '50'); assert.equal(pageReads, 0, 'offscreen historical row must not fetch');
- await page.evaluate(() => scrollTo(0, 0)); await page.waitForFunction(() => window.controller.snapshot().current.messages.some(message => message.position === 0)); assert.equal(pageReads, 1);
+ await page.evaluate(() => window.controller.loadThroughPosition(window.controller.snapshot().current.session.id, 0)); await page.waitForFunction(() => window.controller.snapshot().current.messages.some(message => message.position === 0)); assert.equal(pageReads, 1);
  await page.evaluate(() => { scrollTo(0, document.body.scrollHeight); window.mountFrame(); });
  const frame = page.frameLocator('iframe'); await frame.locator('#history').waitFor(); assert.equal(await frame.locator('#history').textContent(), 'line 0');
  await frame.locator('#counter').click(); assert.equal(await frame.locator('#counter').evaluate(() => window.counter), 2);

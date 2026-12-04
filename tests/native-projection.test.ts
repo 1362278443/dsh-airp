@@ -13,227 +13,131 @@ import type { SessionEventLikeEntry, SessionEventSource, SessionEventWindow } fr
 import { SessionSeq } from '@deepseek-ai/dsh-session';
 import { createUserMessage } from '@deepseek-ai/dsh-llm';
 import type { StoredEntry } from '@deepseek-ai/dsh-client-ui-slots';
-import type { ConversationNodeDefinition } from '@deepseek-ai/dsh-client-ui-conversation/client';
-import type { NativeMessageMarker, NativeProjectionRevision } from '../src/shared/core/protocol.js';
+import type { ChatViewSlotProps, ChatFlowSlotProps, ChatSnapshot } from '@deepseek-ai/dsh-client-ui-chat/client';
+import { mergeTurnRailItems } from '@deepseek-ai/dsh-client-ui-chat/src/client/chat/turn-rail-items.ts';
+import type { NativeMessageMarker, NativeProjectionRevision, SessionView } from '../src/shared/core/protocol.js';
+import { airpRowKey, buildTurnOutlineFromMessages } from '../src/shared/core/turn-outline.js';
 
 const require = createRequire(import.meta.url);
 
-test('regeneration removes obsolete native output while preserving inputs, other turns and other sessions', async () => {
-  const directory = await mkdtemp(join(tmpdir(), 'airp-native-projection-'));
+function installDomGlobals(dom: JSDOM): () => void {
+  const globals = new Map<string, PropertyDescriptor | undefined>();
+  for (const name of ['window', 'document', 'navigator', 'HTMLElement', 'Node', 'MutationObserver', 'requestAnimationFrame', 'cancelAnimationFrame']) {
+    globals.set(name, Object.getOwnPropertyDescriptor(globalThis, name));
+    const value = Reflect.get(dom.window, name);
+    Object.defineProperty(globalThis, name, {
+      configurable: true,
+      writable: true,
+      value: typeof value === 'function' && name.endsWith('AnimationFrame') ? value.bind(dom.window) : value,
+    });
+  }
+  globals.set('IS_REACT_ACT_ENVIRONMENT', Object.getOwnPropertyDescriptor(globalThis, 'IS_REACT_ACT_ENVIRONMENT'));
+  Object.defineProperty(globalThis, 'IS_REACT_ACT_ENVIRONMENT', { configurable: true, writable: true, value: true });
+  return () => {
+    for (const [name, descriptor] of globals) {
+      if (descriptor) Object.defineProperty(globalThis, name, descriptor);
+      else Reflect.deleteProperty(globalThis, name);
+    }
+  };
+}
+
+async function bundleProjection(directory: string, filename: string, primitivesCode: string) {
+  const bundled = await build({
+    stdin: {
+      contents: `export { installNativeProjection, useNativeMarkers, useNativeRevision } from ${JSON.stringify(resolve('src/client/chat/NativeProjection.tsx'))}; export { MessageActionIcons } from ${JSON.stringify(resolve('src/client/chat/MessageActions.tsx'))}; export { MarkdownText } from '@deepseek-ai/dsh-client-ui-primitives';`,
+      resolveDir: process.cwd(),
+      loader: 'ts',
+    },
+    bundle: true,
+    write: false,
+    outfile: join(directory, filename),
+    format: 'cjs',
+    platform: 'node',
+    jsx: 'automatic',
+    loader: { '.css': 'local-css', '.svg': 'dataurl', '.png': 'dataurl' },
+    define: { 'process.env.NODE_ENV': '"test"', '__AIRP_FRAME_LIBRARIES__': '""' },
+    plugins: [
+      { name: 'shared-react-runtime', setup(builder) { builder.onResolve({ filter: /^react(?:-dom)?(?:\/.*)?$/ }, args => ({ path: require.resolve(args.path), external: true })); } },
+      {
+        name: 'primitives-stub',
+        setup(builder) {
+          builder.onResolve({ filter: /^@deepseek-ai\/dsh-client-ui-primitives$/ }, () => ({ path: 'primitives', namespace: 'stub' }));
+          builder.onLoad({ filter: /^primitives$/, namespace: 'stub' }, () => ({
+            contents: primitivesCode,
+            loader: 'js',
+            resolveDir: process.cwd(),
+          }));
+        },
+      },
+    ],
+  });
+  for (const file of bundled.outputFiles) await writeFile(file.path, file.contents);
+  return require(join(directory, filename));
+}
+
+const basicPrimitives = `
+  import React from 'react';
+  export const Button = ({ children, ...p }) => React.createElement('button', { type: 'button', ...p }, children);
+  export const Modal = ({ open, title, footer, children }) => open ? React.createElement('div', { role: 'dialog', 'aria-label': title }, children, footer) : null;
+  export const Tooltip = ({ children }) => children;
+  export const IconBranchOutlineRegular = () => 'Branch';
+  export const IconEditOutlineRegular = () => 'E';
+  export const IconChevronLeftOutlineRegular = () => '<';
+  export const IconChevronRightOutlineRegular = () => '>';
+  export const IconPlusOutlineRegular = () => '+';
+  export const IconRefreshOutlineRegular = () => 'R';
+  export const StateDot = () => null;
+  export const DisclosureRow = () => null;
+  export const IconChevronDownOutlineRegular = () => null;
+  export const MarkdownText = ({ text }) => React.createElement('div', { 'data-md': true }, text);
+  export const UserMessageBubble = ({ children, ...p }) => React.createElement('div', p, children);
+`;
+
+function createEmptyNativeChatSnapshot(extra: Partial<ChatSnapshot> = {}): ChatSnapshot {
+  const nodesMap = new Map<string, unknown>();
+  return {
+    order: [],
+    nodes: {
+      get: (key: string) => nodesMap.get(key) as never,
+      source: () => ({ getSnapshot: () => undefined, subscribe: () => () => {} }),
+      bottomSource: () => ({ getSnapshot: () => false, subscribe: () => () => {} }),
+      turnDataSource: () => ({ getSnapshot: () => [], subscribe: () => () => {} }),
+      processSource: () => ({ getSnapshot: () => undefined, subscribe: () => () => {} }),
+      values: () => [...nodesMap.values()] as never,
+    },
+    timeline: { turnOrder: [], turns: new Map() },
+    locations: {
+      getTurn: () => [],
+      getStep: () => [],
+      getSession: () => [],
+      getUnresolved: () => [],
+    },
+    navigation: { items: () => [] },
+    legacy: { partial: null, runningCalls: [] },
+    ...extra,
+  } as unknown as ChatSnapshot;
+}
+
+test('AirpChatView drives native TurnNavigator from canonical turnOutline across rollback, regeneration, branch and unloaded jumps', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'airp-turn-nav-'));
   const dom = new JSDOM('<!doctype html><main></main>', { url: 'http://localhost/', pretendToBeVisual: true });
   dom.window.matchMedia = ((media: string) => ({ media, matches: false, addEventListener() {}, removeEventListener() {} })) as typeof dom.window.matchMedia;
-  const globals = new Map<string, PropertyDescriptor | undefined>();
+  const restoreGlobals = installDomGlobals(dom);
   let root: Root | undefined;
   const disposers: (() => void)[] = [];
   try {
-    for (const name of ['window', 'document', 'navigator', 'HTMLElement', 'Node', 'MutationObserver', 'requestAnimationFrame', 'cancelAnimationFrame']) {
-      globals.set(name, Object.getOwnPropertyDescriptor(globalThis, name));
-      const value = Reflect.get(dom.window, name);
-      Object.defineProperty(globalThis, name, { configurable: true, writable: true, value: typeof value === 'function' && name.endsWith('AnimationFrame') ? value.bind(dom.window) : value });
-    }
-    globals.set('IS_REACT_ACT_ENVIRONMENT', Object.getOwnPropertyDescriptor(globalThis, 'IS_REACT_ACT_ENVIRONMENT'));
-    Object.defineProperty(globalThis, 'IS_REACT_ACT_ENVIRONMENT', { configurable: true, writable: true, value: true });
-    const bundled = await build({
-      stdin: { contents: `export { installNativeProjection, useNativeMarkers, useNativeRevision } from ${JSON.stringify(resolve('src/client/chat/NativeProjection.tsx'))};`, resolveDir: process.cwd(), loader: 'ts' },
-      bundle: true, write: false, outfile: join(directory, 'projection.cjs'), format: 'cjs', platform: 'node', jsx: 'automatic',
-      loader: { '.css': 'local-css', '.svg': 'dataurl', '.png': 'dataurl' },
-      define: { 'process.env.NODE_ENV': '"test"', '__AIRP_FRAME_LIBRARIES__': '""' },
-      plugins: [
-        { name: 'shared-react-runtime', setup(builder) { builder.onResolve({ filter: /^react(?:-dom)?(?:\/.*)?$/ }, args => ({ path: require.resolve(args.path), external: true })); } },
-        { name: 'native-node-fixture', setup(builder) {
-          // DSH owns Markdown and controls; this test exercises the native node seat.
-          builder.onResolve({ filter: /^@deepseek-ai\/dsh-client-ui-primitives$/ }, () => ({ path: 'primitives', namespace: 'fixture' }));
-          builder.onLoad({ filter: /.*/, namespace: 'fixture' }, () => ({ contents: 'const outsideFixture = () => { throw Error("Unexpected Markdown or control rendering in native projection fixture"); }; export { outsideFixture as Button, outsideFixture as Modal, outsideFixture as IconBranchOutlineRegular, outsideFixture as IconEditOutlineRegular, outsideFixture as IconChevronLeftOutlineRegular, outsideFixture as IconChevronRightOutlineRegular, outsideFixture as MarkdownText, outsideFixture as UserMessageBubble, outsideFixture as IconPlusOutlineRegular, outsideFixture as IconRefreshOutlineRegular, outsideFixture as Tooltip, outsideFixture as StateDot, outsideFixture as DisclosureRow, outsideFixture as IconChevronDownOutlineRegular };', loader: 'js' }));
-        } },
-      ],
-    });
-    for (const file of bundled.outputFiles) await writeFile(file.path, file.contents);
-    const { installNativeProjection, useNativeMarkers, useNativeRevision } = require(join(directory, 'projection.cjs'));
+    const { installNativeProjection, useNativeMarkers, useNativeRevision } = await bundleProjection(directory, 'nav.cjs', basicPrimitives);
     const listeners = new Set<() => void>();
     let eventWindow: SessionEventWindow = { entries: [], hasMore: false, revision: 0, change: { kind: 'replace', entries: [] } };
-    const source: SessionEventSource = { getSnapshot: () => eventWindow, subscribe: listener => { listeners.add(listener); return () => { listeners.delete(listener); }; } };
+    const source: SessionEventSource = {
+      getSnapshot: () => eventWindow,
+      subscribe: listener => { listeners.add(listener); return () => { listeners.delete(listener); }; },
+    };
     const publish = (entries: readonly SessionEventLikeEntry[], kind: 'append' | 'prepend' | 'replace') => {
       const window = kind === 'append' ? [...eventWindow.entries, ...entries] : kind === 'prepend' ? [...entries, ...eventWindow.entries] : entries;
       eventWindow = { entries: window, hasMore: false, revision: eventWindow.revision + 1, change: { kind, entries } };
       for (const listener of listeners) listener();
     };
-    const marker = { type: 'dsh-airp/message', sessionId: 'story', messageId: 'replacement-run', role: 'assistant', text: '', reasoning: '', time: 1, turn: 3, step: 1, status: 'streaming', deleted: false, action: 'regenerate', targetMessageId: 'canonical-reply', nativeMessageIds: [], supersededTurnStart: 2 };
-    const projection = (seq: number, value: object): SessionEventLikeEntry => ({ type: 'event', event: { type: 'user/message', seq: SessionSeq(seq), time: seq, surfaceOp: { op: 'replace', startSeq: SessionSeq(0), endSeq: SessionSeq(0) }, data: createUserMessage({ source: { kind: 'dsh-airp-projection' }, content: [{ type: 'text', text: JSON.stringify(value) }] }) } });
-    publish([projection(1, marker)], 'replace');
-    const lifecycle = { running: false, awaitingFirstTurn: false, pendingSubmissions: [] };
-    const session = { subscribe: () => () => {}, getSnapshot: () => lifecycle };
-    const kinds = ['user', 'steering', 'assistant-step', 'tool-call', 'model-retry', 'turn-error', 'turn-max-tokens', 'unknown', 'turn-tail', 'turn-process', 'context', 'turn-trigger'];
-    const Original = ({ node }: { node: { id: string } }) => createElement('p', { 'data-native-id': node.id }, node.id);
-    const entries = kinds.map(key => ({ options: { key, priority: 0 }, locale: key === 'tool-call' ? 'conversation' : 'chat', ...(['assistant-step', 'turn-tail', 'tool-call', 'steering'].includes(key) ? { inject: () => ({}) } : {}), component: Original } satisfies StoredEntry));
-    const definitions: ConversationNodeDefinition<NativeMessageMarker>[] = [];
-    const ctx = {
-      uiConversation: { events: { register: (definition: ConversationNodeDefinition<NativeMessageMarker>) => definitions.push(definition) } },
-      sessions: { binding: () => ({ session, eventSource: source }) },
-      slots: { entries: () => entries, subscribe: () => () => {}, register: () => () => {}, inject: (_name: string, install: () => () => void) => { disposers.push(install()); } },
-      root: { get: () => undefined },
-    };
-    const controller = new Controller(async id => id, async () => {}, () => false);
-    installNativeProjection(ctx, controller);
-    let observedRevision: NativeProjectionRevision | null = null;
-    let observedMarkers: readonly NativeMessageMarker[] = [];
-    const ObserveProjection = () => {
-      observedRevision = useNativeRevision(ctx, 'story');
-      observedMarkers = useNativeMarkers(ctx, 'story');
-      assert.equal(useNativeRevision(ctx, 'other'), null);
-      return null;
-    };
-    const nodes = kinds.flatMap(kind => [1, 2, 3].map(turn => ({ kind, turn, id: `${turn}:${kind}`, sessionId: 'story' })));
-    nodes.push({ kind: 'tool-call', turn: 2, id: 'other-session-tool', sessionId: 'other' });
-    const draftListeners = new Set<() => void>();
-    let draft = '';
-    const rowCommits = new Set<string>();
-    const props = ({ kind, turn, id, sessionId }: typeof nodes[number]) => ({
-      sessionId,
-      node: { id, key: id, kind, target: 'chat', anchorSeq: turn * 100, visibility: 'visible', location: { kind: 'step', turn: { turn, status: 'closed', start: { seq: turn * 100, time: 1 }, end: { seq: turn * 100 + 99, time: 2 } }, step: { step: 4, status: 'closed', data: new Map(), start: { seq: turn * 100 + 1, time: 1 }, end: { seq: turn * 100 + 98, time: 2 } } }, data: { kind: kind === 'user' || kind === 'steering' ? kind : 'context', seq: turn * 100, messageId: id, time: 1, turn, step: 4, status: 'interrupted', blocks: [{ kind: 'reasoning', text: 'old reasoning without a message ID' }], source: { kind: kind === 'user' || kind === 'steering' ? 'user' : 'retry' }, content: [{ type: 'text', text: id }], closing: null } },
-      useInput: (select: (input: { draft: string }) => unknown) => useSyncExternalStore(listener => {
-        draftListeners.add(listener); return () => { draftListeners.delete(listener); };
-      }, () => select({ draft })), t: (key: string) => key,
-    });
-    root = createRoot(dom.window.document.querySelector('main')!);
-    const render = () => root!.render(createElement('div', {}, createElement(ObserveProjection), nodes.map(node => createElement(Profiler,
-      { key: node.id, id: node.id, onRender: id => rowCommits.add(id) }, createElement(entries.find(entry => entry.options.key === node.kind)!.component, props(node))))));
-    const present = (id: string) => dom.window.document.querySelector(`[data-native-id="${id}"]`) !== null;
-    await act(async () => render());
-    rowCommits.clear();
-    await act(async () => { draft = '新'; for (const listener of draftListeners) listener(); });
-    assert.equal(rowCommits.size, 0, `typing must not commit unrelated AIRP rows: ${[...rowCommits].join(', ')}`);
-    for (const kind of ['assistant-step', 'tool-call', 'model-retry', 'turn-error', 'turn-max-tokens', 'unknown', 'turn-tail', 'context', 'turn-trigger']) {
-      assert.equal(present(`2:${kind}`), false, `obsolete ${kind} must be removed`);
-      assert.equal(present(`1:${kind}`), true, `earlier ${kind} must remain`);
-      assert.equal(present(`3:${kind}`), true, `current ${kind} must remain`);
-    }
-    for (const kind of ['user', 'steering']) for (const turn of [1, 2, 3]) assert.equal(present(`${turn}:${kind}`), true, 'human inputs must remain');
-    assert.equal(present('other-session-tool'), true, 'another session must not inherit this replacement');
-    const settled = projection(2, { ...marker, status: 'interrupted', deleted: true });
-    await act(async () => publish([settled], 'append'));
-    assert.equal(present('2:tool-call'), false, 'a failed replacement must not resurrect the old result');
-    assert.equal(present('3:turn-error'), true, 'the replacement failure must remain visible');
-    await act(async () => publish([settled], 'replace'));
-    assert.equal(present('2:assistant-step'), false, 'reloading markers must not resurrect an old interrupted step');
-    assert.equal(present('2:tool-call'), false, 'reloading markers must not resurrect an old result');
-    assert.equal(present('3:tool-call'), true);
-
-    const markersBefore = observedMarkers;
-    const revision = { type: 'dsh-airp/revision', sessionId: 'story', sessionRevision: 12, globalsRevision: 4 };
-    await act(async () => publish([projection(3, revision)], 'append'));
-    assert.deepEqual(observedRevision, revision);
-    assert.strictEqual(observedMarkers, markersBefore, 'a revision-only append must not invalidate the message markers');
-    await act(async () => publish([projection(1, { ...revision, sessionRevision: 10, globalsRevision: 3 })], 'prepend'));
-    assert.deepEqual(observedRevision, revision, 'backfilled history must not supplant the latest revision');
-    await act(async () => publish([projection(4, { ...revision, globalsRevision: 5 })], 'replace'));
-    assert.deepEqual(observedRevision, { ...revision, globalsRevision: 5 });
-    assert.deepEqual(observedMarkers, [], 'an empty canonical story still has durable revision metadata');
-
-    const sharedAnchor = 1_000_000;
-    const nodeFor = (value: object, role: 'user' | 'assistant') => {
-      const definition = definitions.find(definition => definition.kind === `dsh-airp-${role}`)!;
-      const entry = projection(sharedAnchor + 1, { ...marker, role, status: 'settled', anchorSeq: sharedAnchor, ...value });
-      const state = definition.start({} as never, { event: entry.event } as never)!;
-      return definition.buildViewNode({ state, start: { event: entry.event } } as never) as { anchorSeq: number; data: { seq?: number; finalNode?: { seq: number } } };
-    };
-    const older = nodeFor({ storyIndex: 50_000, storyCount: 50_002 }, 'user');
-    const nextAnchor = nodeFor({ messagePosition: 50_001 }, 'assistant');
-    const newer = nodeFor({ messagePosition: 50_001, storyIndex: 50_001, storyCount: 90_000 }, 'assistant');
-    assert.ok(sharedAnchor < older.anchorSeq && older.anchorSeq < nextAnchor.anchorSeq && nextAnchor.anchorSeq < sharedAnchor + 0.5);
-    assert.equal(newer.anchorSeq, nextAnchor.anchorSeq, 'story size and historical encoding must not move an existing scroll anchor');
-    assert.equal(older.data.seq, sharedAnchor);
-    assert.equal(nextAnchor.data.finalNode?.seq, sharedAnchor);
-    assert.equal(nodeFor({ messagePosition: 50_001, nativeMessageIds: ['native'] }, 'assistant').anchorSeq, sharedAnchor);
-  } finally {
-    if (root) await act(async () => root!.unmount());
-    for (const dispose of disposers) dispose();
-    for (const [name, descriptor] of globals) {
-      if (descriptor) Object.defineProperty(globalThis, name, descriptor);
-      else Reflect.deleteProperty(globalThis, name);
-    }
-    dom.window.close();
-    await rm(directory, { recursive: true, force: true });
-  }
-});
-
-test('turn-tail synthesizes closing action row when assistant reply used body tools without native text', async () => {
-  const directory = await mkdtemp(join(tmpdir(), 'airp-native-tail-'));
-  const dom = new JSDOM('<!doctype html><main></main>', { url: 'http://localhost/', pretendToBeVisual: true });
-  dom.window.matchMedia = ((media: string) => ({ media, matches: false, addEventListener() {}, removeEventListener() {} })) as typeof dom.window.matchMedia;
-  const globals = new Map<string, PropertyDescriptor | undefined>();
-  let root: Root | undefined;
-  const disposers: (() => void)[] = [];
-  try {
-    for (const name of ['window', 'document', 'navigator', 'HTMLElement', 'Node', 'MutationObserver', 'requestAnimationFrame', 'cancelAnimationFrame']) {
-      globals.set(name, Object.getOwnPropertyDescriptor(globalThis, name));
-      const value = Reflect.get(dom.window, name);
-      Object.defineProperty(globalThis, name, { configurable: true, writable: true, value: typeof value === 'function' && name.endsWith('AnimationFrame') ? value.bind(dom.window) : value });
-    }
-    globals.set('IS_REACT_ACT_ENVIRONMENT', Object.getOwnPropertyDescriptor(globalThis, 'IS_REACT_ACT_ENVIRONMENT'));
-    Object.defineProperty(globalThis, 'IS_REACT_ACT_ENVIRONMENT', { configurable: true, writable: true, value: true });
-    const bundled = await build({
-      stdin: {
-        contents: `
-          import { createElement } from 'react';
-          import { MarkdownText } from '@deepseek-ai/dsh-client-ui-primitives';
-          export { installNativeProjection } from ${JSON.stringify(resolve('src/client/chat/NativeProjection.tsx'))};
-          export { MessageActionIcons } from ${JSON.stringify(resolve('src/client/chat/MessageActions.tsx'))};
-          export { TurnTailNodeView } from '@deepseek-ai/dsh-client-ui-chat/src/client/chat/TurnTailNodeView.tsx';
-          function AssistantBody({ node }) {
-            return createElement('article', { 'data-assistant-body': true }, node.data.blocks.map((block, index) =>
-              block.kind === 'text' ? createElement(MarkdownText, { key: index, text: block.text })
-                : createElement('aside', { key: index }, block.text)));
-          }
-          export function AssistantView(props) { return createElement(AssistantBody, props); }
-          function UserBody({ node, renderFactorySlot }) {
-            const text = node.data.content.find(part => part.type === 'text').text;
-            const attachments = node.data.content.filter(part => part.type === 'image');
-            return createElement('article', { 'data-user-body': true },
-              renderFactorySlot('conversation.chat.user.content', { content: { text, attachments } }));
-          }
-          export function UserView(props) { return createElement(UserBody, { ...props, actions: () => null }); }
-        `,
-        resolveDir: process.cwd(),
-        loader: 'ts',
-      },
-      bundle: true, write: false, outfile: join(directory, 'tail.cjs'), format: 'cjs', platform: 'node', jsx: 'automatic',
-      loader: { '.css': 'local-css', '.svg': 'dataurl', '.png': 'dataurl' },
-      define: { 'process.env.NODE_ENV': '"test"', '__AIRP_FRAME_LIBRARIES__': '""' },
-      plugins: [
-        { name: 'shared-react-runtime', setup(builder) { builder.onResolve({ filter: /^react(?:-dom)?(?:\/.*)?$/ }, args => ({ path: require.resolve(args.path), external: true })); } },
-        { name: 'primitives-fixture', setup(builder) {
-          builder.onResolve({ filter: /^@deepseek-ai\/dsh-client-ui-primitives$/ }, () => ({ path: 'primitives', namespace: 'fixture' }));
-          builder.onLoad({ filter: /.*/, namespace: 'fixture' }, () => ({
-            contents: `
-              import React from 'react';
-              export const Button = ({ children, ...props }) => React.createElement('button', props, children);
-              export const Modal = () => null;
-              export const Tooltip = ({ children }) => children;
-              export const useClipboardCopy = (text) => { globalThis.__copiedText = text; return { copied: false, onCopy: () => {} }; };
-              export const useDismissOnOutsidePointer = () => {};
-              export const StateDot = () => null;
-              export const DisclosureRow = () => null;
-              export const IconChevronDownOutlineRegular = () => null;
-              export const IconDatabaseOutlineRegular = () => 'DB';
-              export const IconEditOutlineRegular = () => 'Edit';
-              export const IconChevronLeftOutlineRegular = () => 'Prev';
-              export const IconChevronRightOutlineRegular = () => 'Next';
-              export const IconPlusOutlineRegular = () => 'Add';
-              export const IconRefreshOutlineRegular = () => 'Regen';
-              export const IconBranchOutlineRegular = () => 'Branch';
-              export const IconCheckOutlineRegular = () => 'Check';
-              export const IconCopyOutlineRegular = () => 'Copy';
-              export const MarkdownText = ({ text }) => React.createElement('div', { 'data-md': true }, text);
-              export const UserMessageBubble = ({ children, ...props }) => React.createElement('div', props, children);
-            `,
-            loader: 'js',
-            resolveDir: process.cwd(),
-          }));
-        } },
-      ],
-    });
-    for (const file of bundled.outputFiles) await writeFile(file.path, file.contents);
-    const { installNativeProjection, MessageActionIcons, TurnTailNodeView, AssistantView, UserView } = require(join(directory, 'tail.cjs'));
     const projection = (seq: number, value: object): SessionEventLikeEntry => ({
       type: 'event',
       event: {
@@ -244,251 +148,263 @@ test('turn-tail synthesizes closing action row when assistant reply used body to
         data: createUserMessage({ source: { kind: 'dsh-airp-projection' }, content: [{ type: 'text', text: JSON.stringify(value) }] }),
       },
     });
-    const marker = {
-      type: 'dsh-airp/message',
-      sessionId: 'story',
-      messageId: 'canonical-reply',
-      role: 'assistant',
-      text: 'Before panel\n\n```html\n<html><body>rendered panel</body></html>\n```\n\nAfter panel\n\n```js\nconst sample = 1;\n```',
-      reasoning: 'Native reasoning',
-      time: 1000,
-      turn: 3,
-      step: 1,
-      status: 'settled',
-      deleted: false,
-      anchorSeq: 40,
-      nativeMessageIds: ['native-tool-step-1', 'native-tool-step-2'],
-    };
-    const userMarker = { ...marker, messageId: 'canonical-input', role: 'user', nativeMessageIds: ['native-input'] };
-    const projected = [projection(50, marker), projection(51, userMarker)];
-    const eventWindow: SessionEventWindow = {
-      entries: projected,
-      hasMore: false,
-      revision: 1,
-      change: { kind: 'replace', entries: projected },
-    };
-    const source: SessionEventSource = { getSnapshot: () => eventWindow, subscribe: () => () => {} };
-    const lifecycle = { running: false, awaitingFirstTurn: false, pendingSubmissions: [] };
-    const session = { subscribe: () => () => {}, getSnapshot: () => lifecycle };
-    const kinds = ['user', 'steering', 'assistant-step', 'tool-call', 'model-retry', 'turn-error', 'turn-max-tokens', 'unknown', 'turn-tail', 'turn-process', 'context', 'turn-trigger'];
-    const Original = ({ node }: { node: { id: string } }) => createElement('p', { 'data-native-id': node.id }, node.id);
-    const entries = kinds.map(key => ({
-      options: { key, priority: 0 },
-      locale: key === 'tool-call' ? 'conversation' : 'chat',
-      ...(['assistant-step', 'turn-tail', 'tool-call', 'steering'].includes(key) ? { inject: () => ({}) } : {}),
-      component: key === 'turn-tail' ? TurnTailNodeView : key === 'assistant-step' ? AssistantView : key === 'user' ? UserView : Original,
-    } satisfies StoredEntry));
-    const ctx = {
-      uiConversation: { events: { register: () => {} } },
-      sessions: { binding: () => ({ session, eventSource: source }) },
-      slots: { entries: () => entries, subscribe: () => () => {}, register: () => () => {}, inject: (_name: string, install: () => () => void) => { disposers.push(install()); } },
-      root: { get: () => undefined },
-    };
-    const controller = new Controller(async id => id, async () => {}, () => false);
+
+    const allMessages = [
+      { id: 'msg-0', sessionId: 'story', position: 0, revision: 1, role: 'assistant' as const, speaker: 'Mira', selectedCandidateId: 'c0', candidates: [{ id: 'c0', source: 'greeting' as const, text: 'Opening scene', createdAt: 1, stateAfter: { values: {} }, worldInfoTiming: {} }] },
+      { id: 'msg-1', sessionId: 'story', position: 1, revision: 1, role: 'user' as const, speaker: 'User', text: 'First question', extra: {} },
+      { id: 'msg-2', sessionId: 'story', position: 2, revision: 1, role: 'assistant' as const, speaker: 'Mira', selectedCandidateId: 'c2', candidates: [{ id: 'c2', source: 'model' as const, text: 'First answer', createdAt: 2, stateAfter: { values: {} }, worldInfoTiming: {} }] },
+      { id: 'msg-3', sessionId: 'story', position: 3, revision: 1, role: 'user' as const, speaker: 'User', text: 'Second question', extra: {} },
+      { id: 'msg-4', sessionId: 'story', position: 4, revision: 1, role: 'assistant' as const, speaker: 'Mira', selectedCandidateId: 'c4', candidates: [{ id: 'c4', source: 'model' as const, text: 'Regenerated answer', createdAt: 3, stateAfter: { values: {} }, worldInfoTiming: {} }] },
+    ];
+    const fullOutline = buildTurnOutlineFromMessages(allMessages);
+    const pageRequests: Array<{ beforePosition?: number; limit?: number }> = [];
+
+    const makeView = (messages: typeof allMessages, revision: number, hasMore: boolean, beforePosition: number | null, outline = fullOutline): SessionView => ({
+      session: {
+        id: 'story', revision, activeAttemptId: null, characterId: 'char',
+        metadata: { title: 'Story', worldbookIds: [], legacy: {} },
+        model: { provider: 'test', model: 'test' }, createdAt: 1, updatedAt: 1,
+        variableDefinition: { formatVersion: 1, schema: { type: 'object' } },
+        initialization: { sharedSource: 'empty', sharedState: { values: {} }, openings: [], openingId: null, stamp: { nowMs: 1, randomSeed: 't' } },
+      },
+      messages,
+      display: messages.map(m => ({ messageId: m.id, text: m.role === 'user' ? m.text : m.candidates[0]!.text })),
+      variables: {},
+      globals: {},
+      globalsRevision: 1,
+      warnings: [],
+      worldbooks: [],
+      hasMore,
+      beforePosition,
+      turnOutline: outline,
+    });
+
+    const controller = new Controller(
+      async id => id,
+      async () => {},
+      () => false,
+      (async (op: string, input: { beforePosition?: number; limit?: number }) => {
+        if (op === 'getMessagesPage') {
+          pageRequests.push(input);
+          const before = input.beforePosition ?? allMessages.length;
+          const older = allMessages.filter(m => m.position < before);
+          return makeView(older, 5, false, 0);
+        }
+        return makeView(allMessages.slice(3), 5, true, 3);
+      }) as never,
+    );
     Reflect.set(controller, 'selectedId', 'story');
+    // Start with only the last turn loaded (positions 3..4), turns 1..2 unloaded in turnOutline.
     controller.update({
       bootstrap: { sessions: [{ id: 'story' }] } as never,
-      current: {
-        session: { id: 'story', revision: 5, activeAttemptId: null, characterId: 'char', metadata: { title: 'Story' } },
-        messages: [
-          {
-            id: 'canonical-reply',
-            sessionId: 'story',
-            position: 1,
-            revision: 1,
-            role: 'assistant',
-            speaker: 'Mira',
-            selectedCandidateId: 'cand-1',
-            candidates: [{ id: 'cand-1', source: 'model', text: 'raw canonical text', createdAt: 1000, stateAfter: { values: {} }, worldInfoTiming: {} }],
-          },
-        ],
-        display: [{ messageId: 'canonical-reply', text: '<html><body>rendered panel</body></html>' }],
-        warnings: [],
-      } as never,
+      current: makeView(allMessages.slice(3), 5, true, 3),
     });
+
+    const capturedViewProps: {
+      railItems?: ReturnType<typeof mergeTurnRailItems>;
+      loadThrough?: ChatViewSlotProps['loadThrough'];
+      hasMore?: boolean;
+      firstSeq?: number | null;
+      otherPassedThrough?: boolean;
+    } = {};
+
+    const NativeChatView = (props: ChatViewSlotProps) => {
+      const loaded = props.useChat(s => s.navigation.items());
+      const outline = props.useProjection('turnOutline');
+      const order = props.useChat(s => s.order);
+      const nodes = props.useChat(s => s.nodes);
+      const hasMore = props.useSession(s => s.hasMore);
+      if (props.sessionId === 'story') {
+        capturedViewProps.railItems = mergeTurnRailItems(loaded, outline);
+        capturedViewProps.loadThrough = props.loadThrough;
+        capturedViewProps.hasMore = hasMore;
+        capturedViewProps.firstSeq = order[0] ? (nodes.get(order[0])?.anchorSeq ?? null) : null;
+      } else {
+        capturedViewProps.otherPassedThrough = outline === 'native-other-outline';
+      }
+      return createElement('div', { 'data-chat-view': props.sessionId });
+    };
+
+    const viewEntries: StoredEntry[] = [{ options: { id: 'chat', order: 0 }, component: NativeChatView }];
+    const flowEntries: StoredEntry[] = [{ options: { priority: 0 }, component: () => null }];
+    const slotMap: Record<string, StoredEntry[]> = {
+      'conversation.view': viewEntries,
+      'conversation.chat.flow': flowEntries,
+      'conversation.chat.node': [],
+    };
+    const ctx = {
+      sessions: { binding: () => ({ session: { subscribe: () => () => {}, getSnapshot: () => ({ running: false, awaitingFirstTurn: false, pendingSubmissions: [], openState: 'open', hasMore: false, loadingOlder: false, historyLoadStatus: 'idle', historyWasPartial: false }) }, eventSource: source }) },
+      slots: {
+        entries: (name: string) => slotMap[name] ?? [],
+        subscribe: () => () => {},
+        register: () => () => {},
+        spec: () => true,
+        inject: (_name: string, install: () => () => void) => { disposers.push(install()); },
+      },
+      root: { get: () => undefined },
+    };
+
     installNativeProjection(ctx, controller);
 
-    const tailEntry = entries.find(entry => entry.options.key === 'turn-tail')!;
-    const snap = {
-      timeline: { turnOrder: [3] },
-      locations: { getTurn: () => ['turn-tail:3'] },
-      nodes: new Map(),
-    };
-    const turnTailProps = {
-      sessionId: 'story',
-      node: {
-        id: '3',
-        key: 'turn-tail:3',
-        kind: 'turn-tail',
-        target: 'chat',
-        anchorSeq: 55.1,
-        visibility: 'visible',
-        location: { kind: 'turn', turn: { turn: 3, status: 'closed', start: { seq: 30, time: 1 }, end: { seq: 55, time: 2 } } },
-        data: { turn: 3, seq: 55, time: 2, closing: null, branchUnavailable: true },
+    // Native DSH has 9 polluted turns from regenerations & rollbacks, but AIRP should override them cleanly.
+    const pollutedNativeChat = createEmptyNativeChatSnapshot({
+      navigation: {
+        items: () => Array.from({ length: 9 }, (_, i) => ({ turn: i + 1, anchorKey: `native:${i}`, prompt: 'AIRP regenerate', response: 'stale' })),
       },
-      useInput: (select: (input: { draft: string }) => unknown) => select({ draft: '' }),
-      useAccess: () => true,
-      useChat: (select: (snapshot: typeof snap) => unknown) => select(snap),
-      usePerformanceUsage: (select: (mode: string) => unknown) => select('compact'),
-      renderSlot: (name: string, owner: { messageId?: string }) =>
-        name === 'conversation.chat.assistant-actions'
-          ? createElement('span', { 'data-airp-assistant-actions': owner.messageId }, createElement(MessageActionIcons, {
-              controller, ctx, sessionId: 'story', message: controller.snapshot().current!.messages[0], nativeRunning: false,
-            }))
-          : null,
-      openFile: () => {},
-      forkAt: () => {},
-      t: (key: string) => key,
+    });
+    const nativeSession = { running: false, awaitingFirstTurn: false, pendingSubmissions: [], openState: 'open', openError: null, hasMore: false, loadingOlder: false, historyLoadStatus: 'idle', historyWasPartial: false };
+    let observedRevision: NativeProjectionRevision | null = null;
+    let observedMarkers: readonly NativeMessageMarker[] = [];
+    const Observe = () => {
+      observedRevision = useNativeRevision(ctx, 'story');
+      observedMarkers = useNativeMarkers(ctx, 'story');
+      return null;
     };
+
+    const makeViewProps = (sessionId: string) => ({
+      sessionId,
+      useSession: (sel: (s: typeof nativeSession) => unknown) => sel(nativeSession),
+      useChat: (sel: (s: ChatSnapshot) => unknown) => sel(pollutedNativeChat),
+      useConversation: () => undefined,
+      useProjection: (key: string) => (sessionId === 'other' && key === 'turnOutline' ? 'native-other-outline' : [{ turn: 99, seq: 999, prompt: 'polluted', response: 'ghost' }]),
+      loadOlder: () => {},
+      consumeOlder: () => true,
+      loadThrough: async () => {},
+    });
+
     root = createRoot(dom.window.document.querySelector('main')!);
-    await act(async () => {
-      root!.render(createElement(tailEntry.component as never, turnTailProps as never));
-    });
-    const copiedText = String(Reflect.get(globalThis, '__copiedText') ?? '');
-    Reflect.deleteProperty(globalThis, '__copiedText');
+    const ViewComponent = viewEntries[0]!.component as never;
+    const render = () => root!.render(createElement('div', {},
+      createElement(Observe),
+      createElement(ViewComponent, makeViewProps('story') as never),
+      createElement(ViewComponent, makeViewProps('other') as never),
+    ));
 
-    const actionsSlot = dom.window.document.querySelector('[data-airp-assistant-actions="canonical-reply"]');
-    assert.ok(actionsSlot, 'tool-only assistant turn-tail must render AIRP assistant-actions');
-    const copyButton = dom.window.document.querySelector('button[aria-label="copy"]');
-    assert.ok(copyButton, 'tool-only assistant turn-tail must render native copy action');
-    const forkButton = dom.window.document.querySelector<HTMLButtonElement>('button[aria-label="从这里分支"]');
-    assert.ok(forkButton && !forkButton.disabled, 'tool-only assistant reply must allow AIRP branching');
-    assert.equal(dom.window.document.querySelector('button[aria-label="message.branch"]'), null, 'AIRP turns must not fork native logs alone');
-    const tailRoot = dom.window.document.querySelector('.airp-native-message-tail[data-airp-last-assistant="true"]');
-    assert.ok(tailRoot, 'last assistant turn-tail must keep its actions visible');
-    assert.equal(copiedText, 'raw canonical text', 'copy action must copy canonical message text rather than rendered HTML');
-
-    const assistant = entries.find(entry => entry.options.key === 'assistant-step')!;
-    const user = entries.find(entry => entry.options.key === 'user')!;
-    await act(async () => {
-      controller.update({ current: null });
-      root!.render(createElement('div', {},
-        createElement(assistant.component as never, {
-          ...turnTailProps,
-          node: { ...turnTailProps.node, id: marker.messageId, kind: 'assistant-step',
-            data: { turn: marker.turn, step: marker.step, status: 'settled', blocks: [
-              { kind: 'reasoning', text: marker.reasoning }, { kind: 'text', text: marker.text },
-            ] } },
-        } as never),
-        createElement(user.component as never, {
-          ...turnTailProps,
-          node: { ...turnTailProps.node, id: 'native-input', kind: 'user', data: { content: [
-            { type: 'text', text: userMarker.text }, { type: 'image' },
-          ] } },
-          renderFactorySlot: (_name: string, { content }: { content: { text: string; attachments: unknown[] } }) =>
-            createElement('div', { 'data-native-user-factory': true }, content.text,
-              content.attachments.length > 0 && createElement('span', { 'data-pending-attachment': true }, 'Attachment')),
-        } as never),
-      ));
-    });
-    const pendingParts = (body: string) => Array.from(
-      dom.window.document.querySelectorAll(`${body} [data-md], ${body} [role="status"]`),
-      element => element.getAttribute('aria-label') ?? element.textContent?.trim(),
+    await act(async () => render());
+    assert.equal(capturedViewProps.otherPassedThrough, true, 'non-AIRP sessions must keep native turnOutline untouched');
+    assert.equal(capturedViewProps.hasMore, true);
+    assert.equal(capturedViewProps.firstSeq, 3);
+    assert.deepEqual(
+      capturedViewProps.railItems?.map(item => ({ turn: item.turn, kind: item.anchor.kind, prompt: item.prompt, response: item.response })),
+      [
+        { turn: 1, kind: 'unloaded', prompt: '', response: 'Opening scene' },
+        { turn: 2, kind: 'unloaded', prompt: 'First question', response: 'First answer' },
+        { turn: 3, kind: 'loaded', prompt: 'Second question', response: 'Regenerated answer' },
+      ],
+      'rail must merge AIRP full outline with loaded window and suppress polluted native turns',
     );
-    const expectedParts = ['Before panel', '正在读取页面消息', 'After panel\n\n```js\nconst sample = 1;\n```'];
-    assert.deepEqual(pendingParts('[data-assistant-body]'), expectedParts, 'only the assistant HTML block waits in place');
-    assert.deepEqual(pendingParts('[data-user-body]'), expectedParts, 'only the user HTML block waits in place');
-    assert.equal(dom.window.document.querySelector('[data-assistant-body] aside')?.textContent, marker.reasoning);
-    assert.ok(dom.window.document.querySelector('[data-pending-attachment]'), 'the native attachment factory is still used');
-    assert.equal(dom.window.document.querySelectorAll('iframe').length, 0, 'without history, the HTML is not executed');
+    assert.deepEqual(capturedViewProps.railItems?.[2]?.anchor, { kind: 'loaded', key: airpRowKey('msg-3') });
+
+    // Clicking unloaded turn 1 invokes loadThrough(0) -> controller.loadThroughPosition -> all 3 turns become loaded.
+    await act(async () => {
+      await capturedViewProps.loadThrough!(SessionSeq(0));
+    });
+    assert.equal(pageRequests.length, 1);
+    assert.equal(pageRequests[0]?.beforePosition, 3);
+    assert.equal(capturedViewProps.hasMore, false);
+    assert.equal(capturedViewProps.firstSeq, 0);
+    assert.deepEqual(
+      capturedViewProps.railItems?.map(item => ({ turn: item.turn, anchor: item.anchor })),
+      [
+        { turn: 1, anchor: { kind: 'loaded', key: airpRowKey('msg-0') } },
+        { turn: 2, anchor: { kind: 'loaded', key: airpRowKey('msg-1') } },
+        { turn: 3, anchor: { kind: 'loaded', key: airpRowKey('msg-3') } },
+      ],
+    );
+
+    // Rolling back turn 3 immediately shrinks native TurnNavigator ticks from 3 to 2 with zero ghosts.
+    const rolledBack = allMessages.slice(0, 3);
+    await act(async () => {
+      controller.update({ current: makeView(rolledBack, 6, false, 0, buildTurnOutlineFromMessages(rolledBack)) });
+    });
+    assert.deepEqual(
+      capturedViewProps.railItems?.map(item => item.turn),
+      [1, 2],
+      'rollback must remove rolled-back turns from native TurnNavigator immediately',
+    );
+
+    // Revision-only append updates revision without invalidating markers reference.
+    const markersBefore = observedMarkers;
+    const rev = { type: 'dsh-airp/revision', sessionId: 'story', sessionRevision: 12, globalsRevision: 4 };
+    await act(async () => publish([projection(3, rev)], 'append'));
+    assert.deepEqual(observedRevision, rev);
+    assert.strictEqual(observedMarkers, markersBefore);
+    await act(async () => publish([projection(1, { ...rev, sessionRevision: 10, globalsRevision: 3 })], 'prepend'));
+    assert.deepEqual(observedRevision, rev);
   } finally {
     if (root) await act(async () => root!.unmount());
     for (const dispose of disposers) dispose();
-    for (const [name, descriptor] of globals) {
-      if (descriptor) Object.defineProperty(globalThis, name, descriptor);
-      else Reflect.deleteProperty(globalThis, name);
-    }
+    restoreGlobals();
     dom.window.close();
     await rm(directory, { recursive: true, force: true });
   }
 });
 
-test('user message rollback button deletes the turn and restores original text into the composer draft', async () => {
-  const directory = await mkdtemp(join(tmpdir(), 'airp-user-rollback-ui-'));
+test('AirpChatFlow renders canonical rows with data-chat-turn/anchor keys, assistant turn-tail actions, and user rollback draft restoration', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'airp-flow-ui-'));
   const dom = new JSDOM('<!doctype html><main></main>', { url: 'http://localhost/', pretendToBeVisual: true });
   dom.window.matchMedia = ((media: string) => ({ media, matches: false, addEventListener() {}, removeEventListener() {} })) as typeof dom.window.matchMedia;
-  const globals = new Map<string, PropertyDescriptor | undefined>();
+  const restoreGlobals = installDomGlobals(dom);
   let root: Root | undefined;
   const disposers: (() => void)[] = [];
   try {
-    for (const name of ['window', 'document', 'navigator', 'HTMLElement', 'Node', 'MutationObserver', 'requestAnimationFrame', 'cancelAnimationFrame']) {
-      globals.set(name, Object.getOwnPropertyDescriptor(globalThis, name));
-      const value = Reflect.get(dom.window, name);
-      Object.defineProperty(globalThis, name, { configurable: true, writable: true, value: typeof value === 'function' && name.endsWith('AnimationFrame') ? value.bind(dom.window) : value });
-    }
-    globals.set('IS_REACT_ACT_ENVIRONMENT', Object.getOwnPropertyDescriptor(globalThis, 'IS_REACT_ACT_ENVIRONMENT'));
-    Object.defineProperty(globalThis, 'IS_REACT_ACT_ENVIRONMENT', { configurable: true, writable: true, value: true });
-    const bundled = await build({
-      stdin: { contents: `export { installNativeProjection } from ${JSON.stringify(resolve('src/client/chat/NativeProjection.tsx'))};`, resolveDir: process.cwd(), loader: 'ts' },
-      bundle: true, write: false, outfile: join(directory, 'user-rollback.cjs'), format: 'cjs', platform: 'node', jsx: 'automatic',
-      loader: { '.css': 'local-css', '.svg': 'dataurl', '.png': 'dataurl' },
-      define: { 'process.env.NODE_ENV': '"test"', '__AIRP_FRAME_LIBRARIES__': '""' },
-      plugins: [
-        { name: 'shared-react-runtime', setup(builder) { builder.onResolve({ filter: /^react(?:-dom)?(?:\/.*)?$/ }, args => ({ path: require.resolve(args.path), external: true })); } },
-        {
-          name: 'primitives-stub',
-          setup(builder) {
-            builder.onResolve({ filter: /^@deepseek-ai\/dsh-client-ui-primitives$/ }, () => ({ path: 'primitives', namespace: 'stub' }));
-            builder.onLoad({ filter: /^primitives$/, namespace: 'stub' }, () => ({
-              contents: `
-                import React from 'react';
-                export const Button = ({ children, ...p }) => React.createElement('button', { type: 'button', ...p }, children);
-                export const Modal = ({ open, title, footer, children }) => open ? React.createElement('div', { role: 'dialog', 'aria-label': title }, children, footer) : null;
-                export const Tooltip = ({ children }) => children;
-                export const IconBranchOutlineRegular = () => 'Branch';
-                export const IconEditOutlineRegular = () => 'E';
-                export const IconChevronLeftOutlineRegular = () => '<';
-                export const IconChevronRightOutlineRegular = () => '>';
-                export const IconPlusOutlineRegular = () => '+';
-                export const IconRefreshOutlineRegular = () => 'R';
-                export const StateDot = () => null;
-                export const DisclosureRow = () => null;
-                export const IconChevronDownOutlineRegular = () => null;
-                export const MarkdownText = ({ text }) => React.createElement('div', null, text);
-                export const UserMessageBubble = ({ children, ...p }) => React.createElement('div', p, children);
-              `,
-              loader: 'js',
-              resolveDir: process.cwd(),
-            }));
-          },
-        },
-      ],
-    });
-    for (const file of bundled.outputFiles) await writeFile(file.path, file.contents);
-    const { installNativeProjection } = require(join(directory, 'user-rollback.cjs'));
-    const projection = (seq: number, value: object): SessionEventLikeEntry => ({ type: 'event', event: { type: 'user/message', seq: SessionSeq(seq), time: seq, surfaceOp: { op: 'replace', startSeq: SessionSeq(0), endSeq: SessionSeq(0) }, data: createUserMessage({ source: { kind: 'dsh-airp-projection' }, content: [{ type: 'text', text: JSON.stringify(value) }] }) } });
-    let eventWindow: SessionEventWindow = {
-      entries: [
-        projection(1, { type: 'dsh-airp/message', sessionId: 'story', messageId: 'user-msg', role: 'user', text: 'formatted prompt', reasoning: '', time: 1, turn: 2, step: 1, status: 'settled', deleted: false, nativeMessageIds: ['user-msg'] }),
-      ],
-      hasMore: false, revision: 1, change: { kind: 'replace', entries: [] },
+    const { installNativeProjection, MessageActionIcons, MarkdownText } = await bundleProjection(directory, 'flow.cjs', basicPrimitives);
+    const source: SessionEventSource = {
+      getSnapshot: () => ({ entries: [], hasMore: false, revision: 1, change: { kind: 'replace', entries: [] } }),
+      subscribe: () => () => {},
     };
-    const listeners = new Set<() => void>();
-    const source: SessionEventSource = { getSnapshot: () => eventWindow, subscribe: listener => { listeners.add(listener); return () => { listeners.delete(listener); }; } };
     const lifecycle = { running: false, awaitingFirstTurn: false, pendingSubmissions: [] };
     const session = { subscribe: () => () => {}, getSnapshot: () => lifecycle };
     let restoredDraft = '';
     let focused = false;
-    const IconRow = ({ extraActions }: { text?: string; extraActions?: unknown }) =>
-      createElement('div', { 'data-clock': 'start' }, createElement('button', { type: 'button', 'aria-label': 'copy' }, 'CP'), extraActions as never);
+    let copiedText = '';
+
+    const IconRow = ({ extraActions, text }: { text?: string; extraActions?: unknown }) =>
+      createElement('div', { 'data-clock': 'start' },
+        createElement('button', { type: 'button', 'aria-label': 'copy', onClick: () => { copiedText = text ?? ''; } }, 'CP'),
+        extraActions as never);
     const UserRenderer = ({ actions }: { actions?: (text: string) => unknown }) =>
       createElement('div', { 'data-user-row': true }, actions?.('text') as never);
     const OriginalUser = ({ node }: { node: { data: { content: { text: string }[] } } }) =>
-      createElement(UserRenderer, {
-        actions: (text: string) => createElement(IconRow, { text }),
-        node,
-      } as never);
-    const Original = ({ node }: { node: { id: string } }) => createElement('p', { 'data-native-id': node.id }, node.id);
+      createElement(UserRenderer, { actions: (text: string) => createElement(IconRow, { text }), node } as never);
+    const AssistantBody = ({ blocks }: { blocks: Array<{ kind: string; text: string }> }) =>
+      createElement('div', { 'data-assistant-body': true }, blocks.map((b, i) => createElement(MarkdownText, { key: i, text: b.text })));
+    const OriginalAssistant = ({ node }: { node: { data: { blocks: Array<{ kind: string; text: string }> } } }) =>
+      createElement(AssistantBody, { blocks: node.data.blocks });
+    const OriginalTail = ({ node, useAccess, renderSlot }: {
+      node: { data: { closing?: { finalNode: { messageId: string }; blocks: Array<{ text: string }> } } };
+      useAccess: (action: string) => boolean;
+      renderSlot: (name: string, owner: { messageId?: string }) => unknown;
+    }) => createElement(
+      'div',
+      { 'data-tail-rendered': node.data.closing?.finalNode.messageId },
+      useAccess('session/fork') ? createElement('button', { type: 'button', 'aria-label': 'message.branch' }, 'NativeFork') : null,
+      createElement('button', { type: 'button', 'aria-label': 'copy', onClick: () => { copiedText = node.data.closing?.blocks[0]?.text ?? ''; } }, 'Copy'),
+      renderSlot('conversation.chat.assistant-actions', { messageId: node.data.closing?.finalNode.messageId }) as never,
+    );
+    const OriginalNode = ({ node }: { node: { id: string } }) => createElement('p', { 'data-native-id': node.id }, node.id);
+
     const kinds = ['user', 'steering', 'assistant-step', 'tool-call', 'model-retry', 'turn-error', 'turn-max-tokens', 'unknown', 'turn-tail', 'turn-process', 'context', 'turn-trigger'];
-    const entries = kinds.map(key => ({
+    const nodeEntries: StoredEntry[] = kinds.map(key => ({
       options: { key, priority: 0 },
       locale: key === 'tool-call' ? 'conversation' : 'chat',
       ...(['assistant-step', 'turn-tail', 'tool-call', 'steering'].includes(key) ? { inject: () => ({}) } : {}),
-      component: key === 'user' ? OriginalUser : Original,
-    } satisfies StoredEntry));
+      component: key === 'user' ? OriginalUser : key === 'assistant-step' ? OriginalAssistant : key === 'turn-tail' ? OriginalTail : OriginalNode,
+    }));
+
+    let nativeFlowEntriesCount = -1;
+    const OriginalFlow = (props: ChatFlowSlotProps) => {
+      nativeFlowEntriesCount = props.entries.length;
+      return createElement('div', { 'data-native-flow-tail': props.entries.length });
+    };
+    const flowEntries: StoredEntry[] = [{ options: { priority: 0 }, component: OriginalFlow }];
+    const slotMap: Record<string, StoredEntry[]> = {
+      'conversation.view': [],
+      'conversation.chat.flow': flowEntries,
+      'conversation.chat.node': nodeEntries,
+    };
     const bindingCtx = { id: 'story-ctx' };
     const ctx = {
-      uiConversation: { events: { register: () => {} } },
       sessions: { binding: () => ({ session, eventSource: source, ctx: bindingCtx }) },
       conversation: {
         input: {
@@ -501,21 +417,48 @@ test('user message rollback button deletes the turn and restores original text i
           },
         },
       },
-      slots: { entries: () => entries, subscribe: () => () => {}, register: () => () => {}, inject: (_name: string, install: () => () => void) => { disposers.push(install()); } },
+      slots: {
+        entries: (name: string) => slotMap[name] ?? [],
+        subscribe: () => () => {},
+        register: () => () => {},
+        spec: () => true,
+        inject: (_name: string, install: () => () => void) => { disposers.push(install()); },
+      },
       root: { get: () => undefined },
     };
-    const rollbackRequests: unknown[] = [], forkRequests: unknown[] = [], opened: string[] = [];
-    const baseCurrent = {
-      session: { id: 'story', revision: 4, activeAttemptId: null, characterId: 'char', metadata: { title: 'Story' } },
-      messages: [
-        { id: 'user-msg', sessionId: 'story', position: 0, revision: 1, role: 'user', speaker: 'User', text: 'formatted prompt', sourceText: 'raw user input', extra: {} },
-        { id: 'reply-msg', sessionId: 'story', position: 1, revision: 1, role: 'assistant', speaker: 'Mira', selectedCandidateId: 'cand-1', candidates: [{ id: 'cand-1', source: 'model', text: 'reply', createdAt: 2, stateAfter: { values: {} }, worldInfoTiming: {} }] },
+
+    const rollbackRequests: unknown[] = [];
+    const forkRequests: unknown[] = [];
+    const opened: string[] = [];
+    const baseMessages = [
+      { id: 'opening-msg', sessionId: 'story', position: 0, revision: 1, role: 'assistant' as const, speaker: 'Mira', selectedCandidateId: 'c0', candidates: [{ id: 'c0', source: 'greeting' as const, text: 'Opening text', createdAt: 1, stateAfter: { values: {} }, worldInfoTiming: {} }] },
+      { id: 'user-msg', sessionId: 'story', position: 1, revision: 1, role: 'user' as const, speaker: 'User', text: 'formatted prompt', sourceText: 'raw user input', extra: {} },
+      { id: 'reply-msg', sessionId: 'story', position: 2, revision: 1, role: 'assistant' as const, speaker: 'Mira', selectedCandidateId: 'cand-1', candidates: [{ id: 'cand-1', source: 'model' as const, text: 'raw canonical text', createdAt: 2, stateAfter: { values: {} }, worldInfoTiming: {} }] },
+    ];
+    const baseCurrent: SessionView = {
+      session: {
+        id: 'story', revision: 4, activeAttemptId: null, characterId: 'char',
+        metadata: { title: 'Story', worldbookIds: [], legacy: {} },
+        model: { provider: 'test', model: 'test' }, createdAt: 1, updatedAt: 1,
+        variableDefinition: { formatVersion: 1, schema: { type: 'object' } },
+        initialization: { sharedSource: 'empty', sharedState: { values: {} }, openings: [], openingId: null, stamp: { nowMs: 1, randomSeed: 't' } },
+      },
+      messages: baseMessages,
+      display: [
+        { messageId: 'opening-msg', text: 'Opening text' },
+        { messageId: 'user-msg', text: 'formatted prompt' },
+        { messageId: 'reply-msg', text: 'rendered reply' },
       ],
-      display: [{ messageId: 'user-msg', text: 'formatted prompt' }, { messageId: 'reply-msg', text: 'reply' }],
-      warnings: [],
-      globalsRevision: 1,
+      variables: {},
       globals: {},
+      globalsRevision: 1,
+      warnings: [],
+      worldbooks: [],
+      hasMore: false,
+      beforePosition: 0,
+      turnOutline: buildTurnOutlineFromMessages(baseMessages),
     };
+
     const controller = new Controller(
       async id => { opened.push(id); return id; },
       async () => {},
@@ -523,81 +466,119 @@ test('user message rollback button deletes the turn and restores original text i
       (async (op: string, input: unknown) => {
         if (op === 'rollbackTo') {
           rollbackRequests.push(input);
-          return { ...baseCurrent, session: { ...baseCurrent.session, revision: 5 }, messages: [], display: [] };
+          const remaining = baseMessages.slice(0, 1);
+          return {
+            ...baseCurrent,
+            session: { ...baseCurrent.session, revision: 5 },
+            messages: remaining,
+            display: baseCurrent.display.slice(0, 1),
+            turnOutline: buildTurnOutlineFromMessages(remaining),
+          };
         }
         if (op === 'forkSessionAtMessage') {
           forkRequests.push(input);
           return { id: 'child' };
         }
         if (op === 'getSession' && (input as { sessionId: string }).sessionId === 'child')
-          return { ...baseCurrent, session: { ...baseCurrent.session, id: 'child' }, messages: [], display: [] };
+          return { ...baseCurrent, session: { ...baseCurrent.session, id: 'child' }, messages: [], display: [], turnOutline: [] };
         return baseCurrent;
       }) as never,
     );
     Reflect.set(controller, 'selectedId', 'story');
-    controller.update({ bootstrap: { sessions: [{ id: 'story' }] } as never, current: baseCurrent as never });
+    controller.update({ bootstrap: { sessions: [{ id: 'story' }], settings: { data: {} } } as never, current: baseCurrent });
     installNativeProjection(ctx, controller);
 
-    const userEntry = entries.find(entry => entry.options.key === 'user')!;
-    const toolEntry = entries.find(entry => entry.options.key === 'tool-call')!;
-    const userProps = {
-      sessionId: 'story',
-      node: {
-        id: 'user-msg', key: 'user-msg', kind: 'user', target: 'chat', anchorSeq: 1, visibility: 'visible',
-        location: { kind: 'turn', turn: { turn: 2, status: 'closed', start: { seq: 1, time: 1 }, end: { seq: 10, time: 2 } } },
-        data: { kind: 'user', seq: 1, time: 1, source: { kind: 'user' }, content: [{ type: 'text', text: 'formatted prompt' }] },
-      },
-      useInput: (select: (input: { draft: string }) => unknown) => select({ draft: '' }),
-      renderFactorySlot: () => null,
-      t: (key: string) => key,
+    const nativeSnap = createEmptyNativeChatSnapshot();
+    const renderNodeSlot = (_slot: string, owner: { node: { kind: string; id: string } }, opts: { entryKey: string }) => {
+      const entry = nodeEntries.find(e => e.options.key === opts.entryKey)!;
+      return createElement(entry.component as never, {
+        ...owner,
+        sessionId: 'story',
+        useAccess: () => true,
+        renderFactorySlot: () => null,
+        renderSlot: (name: string, childOwner: { messageId?: string }) =>
+          name === 'conversation.chat.assistant-actions'
+            ? createElement('span', { 'data-airp-assistant-actions': childOwner.messageId },
+                createElement(MessageActionIcons, {
+                  controller,
+                  ctx,
+                  sessionId: 'story',
+                  message: controller.snapshot().current!.messages.find(m => m.id === childOwner.messageId)!,
+                  nativeRunning: false,
+                }))
+            : null,
+        t: (key: string) => key,
+      } as never);
     };
-    const toolProps = {
+
+    const FlowComponent = flowEntries[0]!.component as never;
+    const flowProps = {
       sessionId: 'story',
-      node: {
-        id: 'tool-2', key: 'tool-2', kind: 'tool-call', target: 'chat', anchorSeq: 2, visibility: 'visible',
-        location: { kind: 'step', turn: { turn: 2, status: 'closed', start: { seq: 1, time: 1 }, end: { seq: 10, time: 2 } }, step: { step: 1, status: 'closed', data: new Map(), start: { seq: 2, time: 1 }, end: { seq: 9, time: 2 } } },
-        data: {},
-      },
-      useInput: (select: (input: { draft: string }) => unknown) => select({ draft: '' }),
-      t: (key: string) => key,
+      entries: [{ kind: 'node', key: 'stale-native-1' }, { kind: 'node', key: 'stale-native-2' }],
+      pendingInputs: [],
+      useSession: (sel: (s: typeof lifecycle) => unknown) => sel(lifecycle),
+      useChat: (sel: (s: ChatSnapshot) => unknown) => sel(nativeSnap),
+      renderSlot: renderNodeSlot,
+      useGroupAction: () => ({ current: null }),
     };
+
+    const rowCommits = new Set<string>();
     root = createRoot(dom.window.document.querySelector('main')!);
     await act(async () => {
-      root!.render(createElement('div', {}, createElement(userEntry.component as never, userProps as never), createElement(toolEntry.component as never, toolProps as never)));
+      root!.render(createElement(Profiler, { id: 'flow', onRender: id => rowCommits.add(id) },
+        createElement('div', { 'data-slot': 'conversation.chat.flow' }, createElement(FlowComponent, flowProps as never))));
     });
-    const forkButton = dom.window.document.querySelector<HTMLButtonElement>('button[aria-label="从这里分支"]');
-    assert.ok(forkButton && !forkButton.disabled, 'a historical user message must allow branching');
+
+    assert.equal(nativeFlowEntriesCount, 0, 'idle canonical flow must not mount stale native history entries');
+    const rows = [...dom.window.document.querySelectorAll('[data-slot="conversation.chat.flow"] > .airp-flow-item')];
+    assert.deepEqual(
+      rows.map(el => ({ key: el.getAttribute('data-chat-anchor-key'), turn: el.getAttribute('data-chat-turn'), kind: el.getAttribute('data-chat-flow-kind') })),
+      [
+        { key: 'airp:opening-msg', turn: '1', kind: 'assistant-step' },
+        { key: 'airp:opening-msg:tail', turn: '1', kind: 'turn-tail' },
+        { key: 'airp:user-msg', turn: '2', kind: 'user' },
+        { key: 'airp:reply-msg', turn: '2', kind: 'assistant-step' },
+        { key: 'airp:reply-msg:tail', turn: '2', kind: 'turn-tail' },
+      ],
+    );
+    assert.equal(dom.window.document.querySelector('button[aria-label="message.branch"]'), null, 'AIRP turns must disable native session/fork');
+    assert.ok(dom.window.document.querySelector('[data-airp-assistant-actions="reply-msg"]'), 'assistant turn-tail must render AIRP actions');
+    assert.ok(dom.window.document.querySelector('.airp-native-message-tail[data-airp-last-assistant="true"]'));
+
+    // Copy on last assistant copies raw canonical text.
+    const tailCopy = dom.window.document.querySelector('[data-tail-rendered="reply-msg"] button[aria-label="copy"]') as HTMLButtonElement;
+    await act(async () => { tailCopy.click(); });
+    assert.equal(copiedText, 'raw canonical text');
+
+    // Fork on user message creates child branch, then switch back and rollback user-msg.
+    const userRow = dom.window.document.querySelector('[data-chat-anchor-key="airp:user-msg"]')!;
+    const forkButton = userRow.querySelector<HTMLButtonElement>('button[aria-label="从这里分支"]')!;
     await act(async () => { forkButton.click(); });
     assert.deepEqual(forkRequests, [{ sessionId: 'story', expectedRevision: 4, messageId: 'user-msg' }]);
     assert.deepEqual(opened, ['child']);
-    assert.equal(controller.snapshot().current?.session.id, 'child');
-    assert.equal(controller.owns('child'), true);
     await act(async () => { await controller.select('story'); });
-    const rollbackButton = dom.window.document.querySelector('button[aria-label="回退到此处"]') as HTMLButtonElement | null;
-    assert.ok(rollbackButton && !rollbackButton.disabled, 'user message must render an enabled rollback button');
+
+    const rollbackButton = dom.window.document.querySelector('[data-chat-anchor-key="airp:user-msg"] button[aria-label="回退到此处"]') as HTMLButtonElement;
     await act(async () => { rollbackButton.click(); });
-    const confirmButton = [...dom.window.document.querySelectorAll('button')].find(button => button.textContent === '回退') as HTMLButtonElement | undefined;
-    assert.ok(confirmButton, 'clicking rollback on a user message must open the rollback confirmation dialog');
+    const confirmButton = [...dom.window.document.querySelectorAll('button')].find(button => button.textContent === '回退') as HTMLButtonElement;
     await act(async () => { confirmButton.click(); });
     assert.deepEqual(rollbackRequests, [{ sessionId: 'story', expectedRevision: 4, messageId: 'user-msg' }]);
-    assert.equal(restoredDraft, 'raw user input', 'user rollback must restore sourceText into the composer draft');
-    assert.equal(focused, true, 'user rollback must focus the composer');
-    assert.ok(dom.window.document.querySelector('[data-native-id="tool-2"]'), 'tool-call remains before tombstone publication');
-    eventWindow = {
-      entries: [
-        projection(2, { type: 'dsh-airp/message', sessionId: 'story', messageId: 'user-msg', role: 'user', text: 'formatted prompt', reasoning: '', time: 1, turn: 2, step: 1, status: 'settled', deleted: true, nativeMessageIds: ['user-msg'] }),
+    assert.equal(restoredDraft, 'raw user input');
+    assert.equal(focused, true);
+
+    const remainingRows = [...dom.window.document.querySelectorAll('[data-slot="conversation.chat.flow"] > .airp-flow-item')];
+    assert.deepEqual(
+      remainingRows.map(el => ({ key: el.getAttribute('data-chat-anchor-key'), turn: el.getAttribute('data-chat-turn') })),
+      [
+        { key: 'airp:opening-msg', turn: '1' },
+        { key: 'airp:opening-msg:tail', turn: '1' },
       ],
-      hasMore: false, revision: 2, change: { kind: 'replace', entries: [] },
-    };
-    await act(async () => { for (const listener of listeners) listener(); });
-    assert.equal(dom.window.document.querySelector('[data-native-id="tool-2"]'), null, 'deleted user turn must also suppress native tool-call rows for that turn');
+      'rollback must immediately drop deleted rows from ChatFlow without waiting for native tombstones',
+    );
   } finally {
     if (root) await act(async () => root!.unmount());
     for (const dispose of disposers) dispose();
-    for (const [name, descriptor] of globals) {
-      if (descriptor) Object.defineProperty(globalThis, name, descriptor);
-      else Reflect.deleteProperty(globalThis, name);
-    }
+    restoreGlobals();
     dom.window.close();
     await rm(directory, { recursive: true, force: true });
   }

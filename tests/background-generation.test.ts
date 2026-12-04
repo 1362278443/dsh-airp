@@ -106,10 +106,10 @@ test('AIRP returns a small receipt before the model finishes; disconnect and dup
       assert.equal(notice?.settlement?.candidateId, saved.selectedCandidateId);
     }
     const knownMessages = knownSessionMessages(original);
-    const projected = markers().findLast(marker => marker.messageId === messageId && marker.text === replyText);
-    assert.ok(projected?.textHash);
+    assert.ok(notice?.textHash, 'settlement marker must carry textHash for wire deduplication');
+    assert.equal(notice.text, replyText);
     const cache = new SnapshotWireCache();
-    cache.rememberText(projected.textHash, projected.text);
+    cache.rememberText(notice.textHash, notice.text);
     const confirmed = cache.capture();
     const refreshedBody = await (await post('rpc', { op: 'getSession', sessionId, snapshotCache: { messages: knownMessages, hashes: [...confirmed.keys()] } })).text();
     assert.ok(Buffer.byteLength(refreshedBody) < 16_384, 'refresh must not retransmit the native output, unchanged history, or host replay data');

@@ -5,6 +5,8 @@ import type { RuntimeMessage, RuntimeSnapshot } from './message-runtime.js';
 import type { AssistantMessage, Candidate, JsonObject, Message, MvuRuntimeMetadata, Session, UserMessage } from './model.js';
 import { SESSION_CANDIDATE_CACHE_LIMIT, SESSION_WINDOW_LIMIT } from './protocol.js';
 import type { KnownCandidate, KnownMessage, SessionView, SessionWindowBase, SessionWorldbook } from './protocol.js';
+import { mergeTurnOutlineWithMessages } from './turn-outline.js';
+import type { SessionTurnOutlineEntry } from './turn-outline.js';
 
 export const SESSION_WINDOW_HEADER = 'X-Airp-Session-Window';
 export const SESSION_WINDOW_VERSION = '2';
@@ -37,6 +39,7 @@ export interface SessionWindow {
   runtimeUnchanged?: true;
   variableSource?: RuntimeSnapshot['variableSource'];
   userStates?: Array<[string, State]>;
+  turnOutline?: SessionTurnOutlineEntry[];
 }
 const viewOperations = new Set(['getSession', 'getMessagesPage', 'createSession', 'updateSessionResources', 'editMessage', 'rollbackTo', 'selectVariant']);
 export const usesSessionWindow = (operation: string): boolean => viewOperations.has(operation);
@@ -107,7 +110,7 @@ export function packSessionWindow(
   const known = options.known ?? [];
   const base = options.base;
   const mutatedMessageId = options.mutatedMessageId;
-  const { session, messages, display, runtime, variables, mvu, globals, globalsRevision, warnings, worldbooks, hasMore, beforePosition } = view;
+  const { session, messages, display, runtime, variables, mvu, globals, globalsRevision, warnings, worldbooks, hasMore, beforePosition, turnOutline } = view;
   const sameBase = base?.sessionId === session.id ? base : undefined;
   const { revision, activeAttemptId, updatedAt, ...envelope }: Session = session;
   const envelopeHash = hashValue(JSON.stringify({ envelope, worldbooks }));
@@ -120,7 +123,14 @@ export function packSessionWindow(
   );
   const messagesHash = hashValue(JSON.stringify(messages.map(message => [message.id, message.revision])));
   const displayHash = hashValue(JSON.stringify(normalizedDisplay));
-
+  const unloadedTurnOutline =
+    turnOutline && hasMore && beforePosition !== null
+      ? turnOutline.filter(entry => entry.seq < beforePosition)
+      : undefined;
+  const turnOutlineHash =
+    unloadedTurnOutline && unloadedTurnOutline.length > 0
+      ? hashValue(JSON.stringify(unloadedTurnOutline))
+      : undefined;
   let runtimeHash: string | undefined;
   let userStatesHash: string | undefined;
   let variableSourceHash: string | undefined;
@@ -157,6 +167,7 @@ export function packSessionWindow(
     ...(variableSourceHash ? { variableSourceHash } : {}),
     variablesHash,
     globalsHash,
+    ...(turnOutlineHash ? { turnOutlineHash } : {}),
   };
 
   const packChangedMessage = (message: SessionView['messages'][number]): UserMessage | WindowAssistant => {
@@ -246,6 +257,9 @@ export function packSessionWindow(
     ...messagesField,
     ...displayField,
     ...runtimeField,
+    ...(unloadedTurnOutline && unloadedTurnOutline.length > 0 && sameBase?.turnOutlineHash !== turnOutlineHash
+      ? { turnOutline: unloadedTurnOutline }
+      : {}),
   };
 }
 
@@ -372,6 +386,13 @@ export function unpackSessionWindow(window: SessionWindow, base?: SessionView): 
     warnings: window.warnings,
     worldbooks,
     ...(snapshot ? { runtime: snapshot } : {}),
+    turnOutline: mergeTurnOutlineWithMessages(
+      window.turnOutline ??
+        (window.meta.turnOutlineHash && matchingBase?.turnOutline && window.beforePosition !== null
+          ? matchingBase.turnOutline.filter(entry => entry.seq < window.beforePosition!)
+          : []),
+      messages,
+    ),
   };
   viewBaseMeta.set(result, { base: window.meta, messages, normalizedDisplay, explicitStates });
   return result;

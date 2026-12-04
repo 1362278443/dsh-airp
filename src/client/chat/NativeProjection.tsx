@@ -1,30 +1,56 @@
 import { UserMessageBubble } from '@deepseek-ai/dsh-client-ui-primitives';
-import { cloneElement, useCallback, useEffect, useMemo, useRef, useSyncExternalStore } from 'react';
-import type { ComponentType, ReactNode } from 'react';
+import { cloneElement, useCallback, useMemo, useSyncExternalStore } from 'react';
+import type { ComponentType, ReactElement } from 'react';
 import type { Context } from '@deepseek-ai/cordis';
-import type { SessionEventLike, SessionEventSource } from '@deepseek-ai/dsh-api-session-controller/client';
-import type { ChatNode, ChatNodeViewProps, AssistantChatData, FinalAssistantChatData } from '@deepseek-ai/dsh-client-ui-chat/client';
-import type { AssistantBlock, ConversationNodeDefinition } from '@deepseek-ai/dsh-client-ui-conversation/client';
+import type { SessionEventLike, SessionEventSource, SessionSnapshot } from '@deepseek-ai/dsh-api-session-controller/client';
+import type {
+  AssistantChatData,
+  ChatFlowSlotProps,
+  ChatNode,
+  ChatNodeHookContext,
+  ChatNodeOwnerProps,
+  ChatNodeViewProps,
+  ChatSnapshot,
+  ChatViewSlotProps,
+  FinalAssistantChatData,
+} from '@deepseek-ai/dsh-client-ui-chat/client';
+import type { AssistantBlock, ConversationSnapshot } from '@deepseek-ai/dsh-client-ui-conversation/client';
 import type { StoredEntry } from '@deepseek-ai/dsh-client-ui-slots';
 import type { MessageId } from '@deepseek-ai/dsh-llm/brand';
-import type { SessionId } from '@deepseek-ai/dsh-session/types';
+import type { SessionId, SessionSeq } from '@deepseek-ai/dsh-session/types';
 import type { RuntimeSnapshot } from '../../shared/core/message-runtime.js';
-import type { NativeMessageMarker, NativeProjectionRevision } from '../../shared/core/protocol.js';
+import type { DisplayMessage } from '../../shared/core/compat.js';
+import type { NativeMessageMarker, NativeProjectionRevision, SessionView } from '../../shared/core/protocol.js';
 import { validateNativeGenerationSettlement } from '../../shared/core/protocol.js';
-import type { Controller } from '../core/controller.js';
+import { actionValue } from '../../shared/core/model.js';
+import type { Message } from '../../shared/core/model.js';
+import { messageText, selectedCandidate } from '../../shared/core/message.js';
+import { airpRowKey } from '../../shared/core/turn-outline.js';
+import type { Controller, PageState } from '../core/controller.js';
 import { NativeMessageContent } from './NativeMessageContent.js';
 import { MessageContent } from './MessageContent.js';
-import { splitMessageContent } from './message-parts.js';
-import { observeNativeMessageHistory } from './native-message-history.js';
 import { composeNativeUserFactory } from './native-content-composer.js';
 import { MessageActions, MessageActionIcons } from './MessageActions.js';
-import { actionValue } from '../../shared/core/model.js';
-import { selectedCandidate, messageText } from '../../shared/core/message.js';
 import { insertNativeActions, nativeUserBubble } from './native-user-actions.js';
-import type { PropsLocale } from '@deepseek-ai/dsh-client-ui-slots';
-import type { Message } from '../../shared/core/model.js';
+import {
+  EMPTY_NAVIGATION_MODEL,
+  activeStreamingMarker,
+  buildCanonicalNavigation,
+  buildCanonicalStubNodes,
+  createChatSnapshotAdapter,
+  createSessionSnapshotAdapter,
+  latestSettlementRevision,
+  selectLiveNativeEntries,
+  syntheticTurnLocation,
+} from './canonical-chat-adapter.js';
 
-const nativeUserRenderers = new WeakMap<Context, ComponentType<ChatNodeViewProps>>();
+const AIRP_ROW_PREFIX = 'airp:';
+const staticDisclosureReset = {
+  getSnapshot: () => 0,
+  subscribe: () => () => {},
+};
+const EMPTY_STRING_LIST: readonly string[] = [];
+const EMPTY_STUB_NODES: ReadonlyMap<string, ChatNode> = new Map();
 
 function restoreComposerDraft(ctx: Context, sessionId: string, text: string): void {
   const binding = ctx.sessions.binding(sessionId as SessionId);
@@ -65,31 +91,6 @@ function projectionMessage(event: SessionEventLike): NativeMessageMarker | null 
     typeof value.deleted !== 'boolean'
   )
     return null;
-  if (
-    value.messagePosition !== undefined &&
-    (!Number.isSafeInteger(value.messagePosition) || value.messagePosition < 0)
-  )
-    return null;
-  if (value.anchorSeq !== undefined && (!Number.isSafeInteger(value.anchorSeq) || value.anchorSeq < 0)) return null;
-  if ((value.storyIndex === undefined) !== (value.storyCount === undefined)) return null;
-  if (
-    value.storyIndex !== undefined &&
-    (!Number.isSafeInteger(value.storyIndex) ||
-      value.storyIndex < 0 ||
-      !Number.isSafeInteger(value.storyCount) ||
-      value.storyCount! <= value.storyIndex)
-  )
-    return null;
-  if (
-    value.supersededTurnStart !== undefined &&
-    (!Number.isSafeInteger(value.supersededTurnStart) ||
-      value.supersededTurnStart < 0 ||
-      value.supersededTurnStart > value.turn! ||
-      value.action !== 'regenerate')
-  )
-    return null;
-  for (const ids of [value.nativeMessageIds, value.nativeInputMessageIds])
-    if (ids !== undefined && (!Array.isArray(ids) || !ids.every(id => typeof id === 'string'))) return null;
   for (const id of [value.nativeAttemptId, value.attemptId, value.targetMessageId])
     if (id !== undefined && typeof id !== 'string') return null;
   if (value.action !== undefined) {
@@ -132,13 +133,6 @@ function projectionRevision(event: SessionEventLike): NativeProjectionRevision |
   } catch {
     return null;
   }
-}
-
-function visualAnchor(message: NativeMessageMarker, seq: number): number {
-  const position = message.messagePosition ?? message.storyIndex;
-  if (position === undefined || message.nativeMessageIds?.length) return seq;
-  const order = position + 1;
-  return seq + (order / (order + 1_000_000)) * 0.5;
 }
 
 const emptyMarkers: readonly NativeMessageMarker[] = [];
@@ -196,113 +190,107 @@ export function useNativeRevision(ctx: Context, sessionId: string): NativeProjec
   const source = ctx.sessions.binding(sessionId as SessionId)?.eventSource;
   const subscribe = useCallback((listener: () => void) => source?.subscribe(listener) ?? (() => {}), [source]);
   const snapshot = useCallback(
-    () => source ? (projectionFor(source).storyRevisions.get(sessionId) ?? null) : null,
+    () => (source ? (projectionFor(source).storyRevisions.get(sessionId) ?? null) : null),
     [source, sessionId],
   );
   return useSyncExternalStore(subscribe, snapshot);
 }
 
-/** Final canonical content uses native assistant rendering; DSH alone renders live chunks. */
-export function installNativeProjection(ctx: Context, controller: Controller): void {
-  const userDefinition: ConversationNodeDefinition<NativeMessageMarker> = {
-    kind: 'dsh-airp-user',
-    target: 'chat',
-    match(event) {
-      const message = projectionMessage(event);
-      return message?.role === 'user' ? { id: message.messageId, role: 'start' } : null;
-    },
-    start(_context, match) {
-      return projectionMessage(match.event)!;
-    },
-    update(_context, match) {
-      return projectionMessage(match.event)!;
-    },
-    buildViewNode(context) {
-      const message = context.state;
-      if (!message || !context.start) return null;
-      const seq = message.anchorSeq ?? context.start.event.seq;
-      const node: ChatNode<'user'> = {
-        key: context.key,
-        id: context.id,
-        kind: 'user',
-        target: 'chat',
-        anchorSeq: visualAnchor(message, seq),
-        location: { kind: 'session' },
-        visibility: message.deleted || !!message.nativeMessageIds?.length ? 'hidden' : 'visible',
-        data: {
-          kind: 'user',
-          seq,
-          time: message.time,
-          source: { kind: 'user' },
-          content: [{ type: 'text', text: message.text }],
-        },
-      };
-      return node;
-    },
-  };
-  ctx.uiConversation.events.register(userDefinition as ConversationNodeDefinition);
-  {
-    const definition: ConversationNodeDefinition<NativeMessageMarker> = {
-      kind: 'dsh-airp-assistant',
-      target: 'chat',
-      match(event) {
-        const message = projectionMessage(event);
-        return message?.role === 'assistant' ? { id: message.messageId, role: 'start' } : null;
-      },
-      start(_context, match) {
-        return projectionMessage(match.event)!;
-      },
-      update(_context, match) {
-        return projectionMessage(match.event)!;
-      },
-      buildViewNode(context) {
-        const message = context.state,
-          first = context.start;
-        if (!message || !first) return null;
-        const anchorSeq = message.anchorSeq ?? first.event.seq;
-        const blocks: AssistantBlock[] = [];
-        if (message.reasoning) blocks.push({ kind: 'reasoning', text: message.reasoning });
-        blocks.push({ kind: 'text', text: message.text });
-        const finalNode = {
-          kind: 'assistant' as const,
-          seq: anchorSeq,
-          messageId: message.messageId as MessageId,
-          time: message.time,
-          turn: message.turn,
-          step: message.step,
-          blocks,
-          ...(message.status === 'interrupted' ? { interrupted: true as const } : {}),
-        };
-        const data: AssistantChatData = {
-          status: message.status === 'interrupted' ? 'interrupted' : 'settled',
-          turn: message.turn,
-          step: message.step,
-          blocks,
-          time: message.time,
-          finalNode,
-        };
-        const hidden = message.deleted || message.status === 'streaming';
-        const node: ChatNode<'assistant-step'> = {
-          key: context.key,
-          id: context.id,
-          target: 'chat',
-          kind: 'assistant-step',
-          anchorSeq: visualAnchor(message, anchorSeq),
-          location: { kind: 'session' },
-          visibility: hidden ? 'hidden' : 'visible',
-          data,
-        };
-        return node;
-      },
+function decorateChatView(ctx: Context, controller: Controller): void {
+  ctx.slots.inject('conversation.view', () => {
+    let installed: { entry: StoredEntry; original: unknown; component: unknown } | null = null;
+    const refresh = (owner = ctx) => {
+      if ((owner !== ctx && !owner.get?.('slots')) || !owner.slots?.spec?.('conversation.view')) return;
+      owner.slots.register(
+        { name: 'conversation.view', id: 'dsh-airp:chat-refresh', order: 9999, label: '' },
+        () => null,
+      )();
     };
-    ctx.uiConversation.events.register(definition as ConversationNodeDefinition);
-  }
+    const reconcile = () => {
+      const entry = ctx.slots.entries('conversation.view').find(candidate => candidate.options.id === 'chat');
+      if (installed?.entry === entry) return;
+      if (installed && installed.entry.component === installed.component) installed.entry.component = installed.original;
+      installed = null;
+      if (!entry) return;
+      const Original = entry.component as ComponentType<ChatViewSlotProps>;
+      const Component = (props: ChatViewSlotProps) => {
+        const state = useSyncExternalStore(controller.subscribe, controller.snapshot);
+        if (!controller.owns(props.sessionId)) return <Original {...props} />;
+        return <AirpChatView {...props} Original={Original} controller={controller} state={state} />;
+      };
+      entry.component = Component;
+      installed = { entry, original: Original, component: Component };
+      refresh();
+    };
+    const unsubscribe = ctx.slots.subscribe('conversation.view', reconcile);
+    reconcile();
+    return () => {
+      unsubscribe();
+      if (installed && installed.entry.component === installed.component) {
+        installed.entry.component = installed.original;
+        installed = null;
+        refresh(ctx.root);
+      } else {
+        installed = null;
+      }
+    };
+  });
+}
+
+function decorateChatFlow(ctx: Context, controller: Controller): void {
+  ctx.slots.inject('conversation.chat.flow', () => {
+    let installed: { entry: StoredEntry; original: unknown; component: unknown } | null = null;
+    const refresh = (owner = ctx) => {
+      if ((owner !== ctx && !owner.get?.('slots')) || !owner.slots?.spec?.('conversation.chat.flow')) return;
+      const entries = owner.slots.entries('conversation.chat.flow');
+      const priority = Math.max(0, ...entries.map(entry => entry.options.priority ?? 0)) + 1;
+      owner.slots.register({ name: 'conversation.chat.flow', priority }, () => null)();
+    };
+    const reconcile = () => {
+      const entries = ctx.slots.entries('conversation.chat.flow');
+      const entry = entries
+        .filter(candidate => candidate.component)
+        .sort((a, b) => (a.options.priority ?? 0) - (b.options.priority ?? 0))[0];
+      if (installed?.entry === entry) return;
+      if (installed && installed.entry.component === installed.component) installed.entry.component = installed.original;
+      installed = null;
+      if (!entry) return;
+      const Original = entry.component as ComponentType<ChatFlowSlotProps>;
+      const Component = (props: ChatFlowSlotProps) => {
+        const state = useSyncExternalStore(controller.subscribe, controller.snapshot);
+        if (!controller.owns(props.sessionId)) return <Original {...props} />;
+        return <AirpChatFlow {...props} Original={Original} controller={controller} ctx={ctx} state={state} />;
+      };
+      entry.component = Component;
+      installed = { entry, original: Original, component: Component };
+      refresh();
+    };
+    const unsubscribe = ctx.slots.subscribe('conversation.chat.flow', reconcile);
+    reconcile();
+    return () => {
+      unsubscribe();
+      if (installed && installed.entry.component === installed.component) {
+        installed.entry.component = installed.original;
+        installed = null;
+        refresh(ctx.root);
+      } else {
+        installed = null;
+      }
+    };
+  });
+}
+
+/**
+ * Canonical AIRP messages render directly inside native ChatFlow and drive
+ * DSH's native TurnNavigator via ChatView; DSH owns live streaming chunks.
+ */
+export function installNativeProjection(ctx: Context, controller: Controller): void {
+  decorateChatView(ctx, controller);
+  decorateChatFlow(ctx, controller);
   // Decorate native renderers without replacing their icon rows or child slots.
   ctx.slots.inject('conversation.chat.node', () => {
     const installed = new Map<string, { entry: StoredEntry; original: unknown; component: unknown }>();
     const refresh = (owner = ctx) => {
-      // StoredEntry has no update API. A non-winning registration/disposal
-      // publishes its component change without taking any child-slot authority.
       const entries = ctx.slots.entries('conversation.chat.node');
       const priority = Math.max(0, ...entries.map(entry => entry.options.priority ?? 0)) + 1;
       const context = entries.find(entry => entry.options.key === 'context');
@@ -317,7 +305,19 @@ export function installNativeProjection(ctx: Context, controller: Controller): v
     const reconcile = () => {
       let changed = false;
       const entries = ctx.slots.entries('conversation.chat.node');
-      for (const key of ['user', 'turn-process', 'assistant-step', 'turn-tail', 'context', 'turn-trigger', 'tool-call', 'model-retry', 'turn-error', 'turn-max-tokens', 'unknown'] as const) {
+      for (const key of [
+        'user',
+        'turn-process',
+        'assistant-step',
+        'turn-tail',
+        'context',
+        'turn-trigger',
+        'tool-call',
+        'model-retry',
+        'turn-error',
+        'turn-max-tokens',
+        'unknown',
+      ] as const) {
         const active = installed.get(key);
         const entry = entries
           .filter(entry => entry.options.key === key)
@@ -330,7 +330,8 @@ export function installNativeProjection(ctx: Context, controller: Controller): v
         installed.delete(key);
         if (!entry) continue;
         const injected = key === 'assistant-step' || key === 'turn-tail' || key === 'tool-call';
-        const passthrough = key === 'tool-call' || key === 'model-retry' || key === 'turn-error' || key === 'turn-max-tokens' || key === 'unknown';
+        const passthrough =
+          key === 'tool-call' || key === 'model-retry' || key === 'turn-error' || key === 'turn-max-tokens' || key === 'unknown';
         if (
           entry.store ||
           entry.locale !== (key === 'tool-call' ? 'conversation' : 'chat') ||
@@ -338,36 +339,10 @@ export function installNativeProjection(ctx: Context, controller: Controller): v
         )
           throw new Error(`DSH ${key} renderer contract changed; AIRP cannot safely compose this renderer`);
         const Original = entry.component as ComponentType<ChatNodeViewProps>;
-        if (key === 'user') nativeUserRenderers.set(ctx, Original);
         const Component = (props: ChatNodeViewProps) => {
-          const markers = useNativeMarkers(ctx, props.sessionId).filter(marker => marker.sessionId === props.sessionId);
-          const location = props.node.location;
-          const turn = location.kind === 'turn' || location.kind === 'step' ? location.turn.turn : undefined;
-          if (
-            props.node.kind !== 'user' &&
-            props.node.kind !== 'steering' &&
-            turn !== undefined &&
-            markers.some(
-              marker =>
-                (marker.supersededTurnStart !== undefined && turn >= marker.supersededTurnStart && turn < marker.turn) ||
-                (marker.deleted && !!marker.nativeMessageIds?.length && marker.turn === turn),
-            )
-          )
-            return null;
           if (passthrough) return <Original {...props} />;
-          return (
-            <CanonicalNode
-              {...props}
-              controller={controller}
-              Original={Original}
-              ctx={ctx}
-              markers={markers}
-              userRenderer={() => installed.get('user')?.original as ComponentType<ChatNodeViewProps> | undefined}
-            />
-          );
+          return <CanonicalNode {...props} controller={controller} Original={Original} ctx={ctx} />;
         };
-        // Decorate only the component: DSH assembles the native entry's exact
-        // child render methods, session injection and presentation hooks.
         entry.component = Component;
         installed.set(key, { entry, original: Original, component: Component });
         changed = true;
@@ -390,79 +365,316 @@ export function installNativeProjection(ctx: Context, controller: Controller): v
   });
 }
 
-function NativeOpeningActions({
-  ctx,
+function AirpChatView({
+  Original,
   controller,
-  sessionId,
-  message,
-  nativeRunning,
-  t,
-}: PropsLocale<'chat'> & {
-  ctx: Context;
+  state,
+  ...props
+}: ChatViewSlotProps & {
+  Original: ComponentType<ChatViewSlotProps>;
   controller: Controller;
-  sessionId: string;
-  message: Message;
-  nativeRunning: boolean;
+  state: PageState;
 }) {
-  const Renderer = nativeUserRenderers.get(ctx);
-  if (!Renderer) return null;
-  const text = messageText(message);
-  const props = {
-    sessionId,
-    t,
-    node: {
-      kind: 'user',
-      data: {
-        time: message.role === 'assistant' ? selectedCandidate(message).createdAt : Date.now(),
-        content: [{ type: 'text', text }],
-      },
+  const current: SessionView | null = state.current?.session.id === props.sessionId ? state.current : null;
+  const nativeRunning = props.useSession(
+    (session: SessionSnapshot) => session.running || session.awaitingFirstTurn || session.pendingSubmissions.length > 0,
+  );
+  const nav = useMemo(
+    () => (current ? buildCanonicalNavigation(current.messages, current.display, current.turnOutline) : EMPTY_NAVIGATION_MODEL),
+    [current],
+  );
+  const canonicalOrder = useMemo(
+    () => (current ? current.messages.map((message: Message) => airpRowKey(message.id)) : EMPTY_STRING_LIST),
+    [current],
+  );
+  const canonicalStubNodes = useMemo(
+    () => (current ? buildCanonicalStubNodes(current.messages, current.session.createdAt) : EMPTY_STUB_NODES),
+    [current],
+  );
+  const adaptSession = useMemo(
+    () =>
+      createSessionSnapshotAdapter({
+        currentLoaded: current !== null,
+        hasMore: current?.hasMore ?? false,
+        loadingOlder: state.loading,
+        historyWasPartial: current ? current.hasMore || (current.beforePosition ?? 0) > 0 : false,
+        hasError: Boolean(state.error),
+      }),
+    [current, state.loading, state.error],
+  );
+  const adaptChat = useMemo(
+    () => createChatSnapshotAdapter(canonicalOrder, canonicalStubNodes, nav.loadedTurns, nativeRunning),
+    [canonicalOrder, canonicalStubNodes, nav.loadedTurns, nativeRunning],
+  );
+
+  const useAirpSession = useCallback<ChatViewSlotProps['useSession']>(
+    <T,>(selector: (snapshot: SessionSnapshot) => T): T =>
+      props.useSession((native: SessionSnapshot) => selector(adaptSession(native))),
+    [props.useSession, adaptSession],
+  );
+  const useAirpChat = useCallback<ChatViewSlotProps['useChat']>(
+    <T,>(selector: (snapshot: ChatSnapshot) => T): T =>
+      props.useChat((native: ChatSnapshot) => selector(adaptChat(native))),
+    [props.useChat, adaptChat],
+  );
+  const useAirpConversation = useCallback<ChatViewSlotProps['useConversation']>(
+    <T,>(selector: (snapshot: ConversationSnapshot) => T): T => {
+      props.useConversation(selector);
+      return undefined as T;
     },
-  } as ChatNodeViewProps;
-  const row = nativeUserBubble(Renderer, props).props.actions(text);
-  return insertNativeActions(
-    cloneElement(row, { clock: 'end' }),
-    <MessageActionIcons
-      controller={controller}
-      sessionId={sessionId}
-      message={message}
-      nativeRunning={nativeRunning}
-      ctx={ctx}
-      onRestoreDraft={value => restoreComposerDraft(ctx, sessionId, value)}
-    />,
+    [props.useConversation],
+  );
+  const useAirpProjection = useCallback<ChatViewSlotProps['useProjection']>(
+    ((key: Parameters<ChatViewSlotProps['useProjection']>[0]) => {
+      const nativeValue = props.useProjection(key);
+      return key === 'turnOutline' ? nav.wireOutline : nativeValue;
+    }) as ChatViewSlotProps['useProjection'],
+    [props.useProjection, nav.wireOutline],
+  );
+  const loadOlder = useCallback(() => {
+    void controller.loadOlder();
+  }, [controller]);
+  const consumeOlder = useCallback(() => true, []);
+  const loadThrough = useCallback(
+    (seq: SessionSeq) => controller.loadThroughPosition(props.sessionId, Number(seq)),
+    [controller, props.sessionId],
+  );
+
+  return (
+    <Original
+      {...props}
+      useSession={useAirpSession}
+      useChat={useAirpChat}
+      useConversation={useAirpConversation}
+      useProjection={useAirpProjection}
+      loadOlder={loadOlder}
+      consumeOlder={consumeOlder}
+      loadThrough={loadThrough}
+    />
   );
 }
 
-function PendingNativeBody({ text, fallback, children }: { text: string; fallback: ReactNode; children: ReactNode }) {
-  const hasFrame = useMemo(() => text.includes('<') && splitMessageContent(text).some(part => part.kind === 'frame'), [text]);
-  return hasFrame ? children : fallback;
-}
-
-function NativeHistoryRow({
+function AirpChatFlow({
+  Original,
   controller,
-  marker,
-  beforePosition,
-  children,
-}: {
+  ctx,
+  state,
+  ...props
+}: ChatFlowSlotProps & {
+  Original: ComponentType<ChatFlowSlotProps>;
   controller: Controller;
-  marker: NativeMessageMarker;
-  beforePosition: number | null;
-  children: ReactNode;
+  ctx: Context;
+  state: PageState;
 }) {
-  const ref = useRef<HTMLDivElement>(null);
-  useEffect(() => {
-    if (!ref.current || marker.messagePosition === undefined) return;
-    return observeNativeMessageHistory(
-      ref.current,
-      controller,
-      marker.sessionId,
-      marker.messageId,
-      marker.messagePosition,
-    );
-  }, [controller, marker.sessionId, marker.messageId, marker.messagePosition, beforePosition]);
+  const current: SessionView | null = state.current?.session.id === props.sessionId ? state.current : null;
+  const markers = useNativeMarkers(ctx, props.sessionId);
+  const nativeSnapshot = props.useChat((snapshot: ChatSnapshot) => snapshot);
+  const nativeRunning = props.useSession(
+    (session: SessionSnapshot) => session.running || session.awaitingFirstTurn || session.pendingSubmissions.length > 0,
+  );
+  const streaming = useMemo(() => activeStreamingMarker(markers, props.sessionId), [markers, props.sessionId]);
+  const settledRev = useMemo(() => latestSettlementRevision(markers, props.sessionId), [markers, props.sessionId]);
+  const awaitingCanonicalCatchup =
+    settledRev !== undefined && (!current || current.session.revision < settledRev);
+  const showLive = nativeRunning || awaitingCanonicalCatchup;
+  const liveTurn = streaming?.turn ?? nativeSnapshot.timeline.turnOrder.at(-1);
+
+  const nav = useMemo(
+    () => (current ? buildCanonicalNavigation(current.messages, current.display, current.turnOutline) : EMPTY_NAVIGATION_MODEL),
+    [current],
+  );
+  const displayById = useMemo(
+    () => new Map<string, DisplayMessage>(current?.display.map((item: DisplayMessage) => [item.messageId, item]) ?? []),
+    [current],
+  );
+  const canonicalIds = useMemo(
+    () => new Set<string>(current?.messages.map((message: Message) => message.id) ?? []),
+    [current],
+  );
+  const nativeUserTimes = useMemo(() => {
+    const times = new Map<string, number>();
+    for (const node of nativeSnapshot.nodes.values()) {
+      const chatNode = node as ChatNode;
+      if (chatNode.kind === 'user') times.set(chatNode.id, chatNode.data.time);
+    }
+    return times;
+  }, [nativeSnapshot]);
+
+  const liveEntries = useMemo(
+    () => selectLiveNativeEntries(nativeSnapshot, liveTurn, canonicalIds, showLive),
+    [nativeSnapshot, liveTurn, canonicalIds, showLive],
+  );
+
+  const nodeOwner = useMemo<ChatNodeOwnerProps>(
+    () => ({
+      cwd: props.cwd,
+      openFile: props.openFile,
+      inspectCall: props.inspectCall,
+      forkAt: props.forkAt,
+      loadImage: props.loadImage,
+    }),
+    [props.cwd, props.openFile, props.inspectCall, props.forkAt, props.loadImage],
+  );
+
+  const canonicalRows: ReactElement[] = [];
+  if (current) {
+    for (const message of current.messages) {
+      const turnIndex = nav.turnByMessageId.get(message.id) ?? 1;
+      const rowKey = airpRowKey(message.id);
+      const display = displayById.get(message.id);
+
+      if (message.role === 'user') {
+        const text = display?.text ?? message.text;
+        const userNode: ChatNode<'user'> = {
+          key: rowKey,
+          id: message.id,
+          kind: 'user',
+          target: 'chat',
+          anchorSeq: message.position,
+          location: { kind: 'session' },
+          visibility: 'visible',
+          data: {
+            kind: 'user',
+            seq: message.position,
+            time: nativeUserTimes.get(message.id) ?? current.session.createdAt,
+            source: { kind: 'user' },
+            content: [{ type: 'text', text }],
+          },
+        };
+        const hookContext: ChatNodeHookContext = {
+          turnData: undefined,
+          disclosureReset: staticDisclosureReset,
+          useGroupAction: props.useGroupAction,
+        };
+        canonicalRows.push(
+          <div
+            key={rowKey}
+            className="airp-flow-item"
+            data-chat-anchor-key={rowKey}
+            data-chat-flow-key={rowKey}
+            data-chat-paging-anchor=""
+            data-chat-node-key={rowKey}
+            data-chat-flow-kind="user"
+            data-chat-turn={turnIndex}
+          >
+            {props.renderSlot('conversation.chat.node', { ...nodeOwner, node: userNode }, { entryKey: 'user', hookContext })}
+          </div>,
+        );
+        continue;
+      }
+
+      if (showLive && streaming?.targetMessageId === message.id) continue;
+
+      const candidate = selectedCandidate(message);
+      const text = display?.text ?? candidate.text;
+      const reasoning = display?.reasoning ?? candidate.reasoning ?? '';
+      const blocks: AssistantBlock[] = [];
+      if (reasoning) blocks.push({ kind: 'reasoning', text: reasoning });
+      blocks.push({ kind: 'text', text });
+
+      const turnLocation = syntheticTurnLocation(turnIndex);
+      const finalNode = {
+        kind: 'assistant' as const,
+        seq: message.position,
+        messageId: message.id as MessageId,
+        time: candidate.createdAt,
+        turn: turnIndex,
+        step: 1,
+        blocks,
+      };
+      const assistantData: AssistantChatData = {
+        status: 'settled',
+        turn: turnIndex,
+        step: 1,
+        blocks,
+        time: candidate.createdAt,
+        finalNode,
+      };
+      const assistantNode: ChatNode<'assistant-step'> = {
+        key: rowKey,
+        id: message.id,
+        kind: 'assistant-step',
+        target: 'chat',
+        anchorSeq: message.position,
+        location: { kind: 'turn', turn: turnLocation },
+        visibility: 'visible',
+        data: assistantData,
+      };
+      const closing: FinalAssistantChatData = {
+        status: 'settled',
+        turn: turnIndex,
+        step: 1,
+        blocks: [{ kind: 'text', text: messageText(message) }],
+        time: candidate.createdAt,
+        finalNode: {
+          ...finalNode,
+          blocks: [{ kind: 'text', text: messageText(message) }],
+        },
+      };
+      const tailKey = `${rowKey}:tail`;
+      const tailNode: ChatNode<'turn-tail'> = {
+        key: tailKey,
+        id: `${message.id}:tail`,
+        kind: 'turn-tail',
+        target: 'chat',
+        anchorSeq: message.position,
+        location: { kind: 'turn', turn: turnLocation },
+        visibility: 'visible',
+        data: {
+          turn: turnIndex,
+          seq: message.position,
+          time: candidate.createdAt,
+          closing,
+          branchUnavailable: true,
+        },
+      };
+      const hookContext: ChatNodeHookContext = {
+        turnData: turnLocation.data,
+        disclosureReset: staticDisclosureReset,
+        useGroupAction: props.useGroupAction,
+      };
+      canonicalRows.push(
+        <div
+          key={rowKey}
+          className="airp-flow-item"
+          data-chat-anchor-key={rowKey}
+          data-chat-flow-key={rowKey}
+          data-chat-paging-anchor=""
+          data-chat-node-key={rowKey}
+          data-chat-flow-kind="assistant-step"
+          data-chat-turn={turnIndex}
+        >
+          {props.renderSlot(
+            'conversation.chat.node',
+            { ...nodeOwner, node: assistantNode },
+            { entryKey: 'assistant-step', hookContext },
+          )}
+        </div>,
+        <div
+          key={tailKey}
+          className="airp-flow-item"
+          data-chat-anchor-key={tailKey}
+          data-chat-flow-key={tailKey}
+          data-chat-paging-anchor=""
+          data-chat-node-key={tailKey}
+          data-chat-flow-kind="turn-tail"
+          data-chat-turn={turnIndex}
+        >
+          {props.renderSlot(
+            'conversation.chat.node',
+            { ...nodeOwner, node: tailNode },
+            { entryKey: 'turn-tail', hookContext },
+          )}
+        </div>,
+      );
+    }
+  }
+
   return (
-    <div ref={ref} data-airp-history-row>
-      {children}
-    </div>
+    <>
+      {canonicalRows}
+      <Original {...props} entries={liveEntries} />
+    </>
   );
 }
 
@@ -471,16 +683,15 @@ function CanonicalNode(
     controller: Controller;
     Original: ComponentType<ChatNodeViewProps>;
     ctx: Context;
-    userRenderer: () => ComponentType<ChatNodeViewProps> | undefined;
-    markers: readonly NativeMessageMarker[];
   },
 ) {
-  const { controller, Original, ctx, userRenderer, markers, ...nativeProps } = props;
+  const { controller, Original, ctx, ...nativeProps } = props;
   const state = useSyncExternalStore(controller.subscribe, controller.snapshot);
-  const owned = controller.owns(props.sessionId) || markers.length > 0;
-  const native: ChatNodeViewProps = owned && nativeProps.node.kind === 'turn-tail'
-    ? { ...nativeProps, useAccess: action => nativeProps.useAccess(action) && action !== 'session/fork' }
-    : nativeProps;
+  const owned = controller.owns(props.sessionId);
+  const native: ChatNodeViewProps =
+    owned && nativeProps.node.kind === 'turn-tail'
+      ? { ...nativeProps, useAccess: action => nativeProps.useAccess(action) && action !== 'session/fork' }
+      : nativeProps;
   const session = ctx.sessions.binding(props.sessionId as SessionId)?.session;
   const subscribe = useCallback((listener: () => void) => session?.subscribe(listener) ?? (() => {}), [session]);
   const snapshot = useCallback(() => session?.getSnapshot(), [session]);
@@ -488,17 +699,7 @@ function CanonicalNode(
   const nativeRunning =
     !!lifecycle && (lifecycle.running || lifecycle.awaitingFirstTurn || lifecycle.pendingSubmissions.length > 0);
   const current = state.current?.session.id === props.sessionId ? state.current : null;
-  const unloaded = (marker: NativeMessageMarker, content: ReactNode = <Original {...native} />) =>
-    current && marker.messagePosition !== undefined ? (
-      <NativeHistoryRow controller={controller} marker={marker} beforePosition={current.beforePosition}>
-        {content}
-      </NativeHistoryRow>
-    ) : (
-      content
-    );
-  const unloadedBody = (marker: NativeMessageMarker, content: ReactNode) => unloaded(marker, (
-    <PendingNativeBody text={marker.text} fallback={<Original {...native} />}>{content}</PendingNativeBody>
-  ));
+
   if (
     (native.node.kind === 'context' || native.node.kind === 'turn-trigger') &&
     ['dsh-airp-operation', 'dsh-airp-projection'].includes(
@@ -508,169 +709,84 @@ function CanonicalNode(
     return null;
   if (!owned) return <Original {...native} />;
   if (native.node.kind === 'turn-process') return null;
+
+  const isCanonicalRow = native.node.key.startsWith(AIRP_ROW_PREFIX);
+
   if (native.node.kind === 'turn-tail') {
-    const data = native.node.data;
-    const id = data.closing?.finalNode.messageId;
-    const marker =
-      (id !== undefined
-        ? markers.find(
-            marker => marker.role === 'assistant' && (marker.messageId === id || marker.nativeMessageIds?.includes(id)),
-          )
-        : undefined) ??
-      markers.find(
-        marker =>
-          marker.role === 'assistant' &&
-          !marker.deleted &&
-          marker.status === 'settled' &&
-          marker.turn === data.turn &&
-          !!marker.nativeMessageIds?.length,
-      );
-    if (!marker) return <Original {...native} />;
-    if (
-      marker.deleted ||
-      marker.turn !== data.turn ||
-      marker.status !== 'settled' ||
-      markers.some(candidate => candidate.status === 'streaming' && candidate.targetMessageId === marker.messageId)
-    )
-      return null;
-    const message = current?.messages.find(message => message.id === marker.messageId);
-    if (!message) return unloaded(marker);
-    const text = messageText(message);
-    const blocks: AssistantBlock[] = [{ kind: 'text', text }];
-    const closing: FinalAssistantChatData = data.closing
-      ? { ...data.closing, blocks, finalNode: { ...data.closing.finalNode, blocks } }
-      : {
-          status: 'settled',
-          turn: data.turn,
-          step: marker.step,
-          blocks,
-          time: marker.time,
-          finalNode: {
-            kind: 'assistant',
-            seq: marker.anchorSeq ?? data.seq,
-            messageId: marker.messageId as MessageId,
-            time: marker.time,
-            turn: data.turn,
-            step: marker.step,
-            blocks,
-          },
-        };
+    if (!isCanonicalRow) return null;
+    const messageId = native.node.data.closing?.finalNode.messageId;
+    const message = messageId ? current?.messages.find(item => item.id === messageId) : undefined;
+    if (!message) return null;
     const lastAssistant = current?.messages.at(-1)?.id === message.id;
     return (
       <div data-airp data-airp-last-assistant={lastAssistant || undefined} className="airp-native-message-tail">
-        <Original {...native} node={{ ...native.node, data: { ...data, closing } }} />
+        <Original {...native} />
       </div>
     );
   }
+
   if (native.node.kind === 'assistant-step') {
-    const marker = markers.find(marker => marker.messageId === native.node.id);
-    if (marker) {
-      if (markers.some(marker => marker.status === 'streaming' && marker.targetMessageId === native.node.id))
-        return null;
-      const message = current?.messages.find(message => message.id === marker.messageId);
-      if (marker.status !== 'settled' || (!message && marker.deleted)) return <Original {...native} />;
-      const display = message ? current?.display.find(item => item.messageId === marker.messageId) : undefined;
-      const blocks: AssistantBlock[] = [];
-      const reasoning = display?.reasoning ?? marker.reasoning;
-      if (reasoning) blocks.push({ kind: 'reasoning', text: reasoning });
-      blocks.push({ kind: 'text', text: display?.text ?? marker.text });
-      const data = native.node.data;
-      const rendered = {
-        ...native,
-        node: {
-          ...native.node,
-          data: { ...data, blocks, ...(data.finalNode ? { finalNode: { ...data.finalNode, blocks } } : {}) },
-        },
-      };
-      const body = (
-        <NativeMessageContent
-          Original={Original}
-          controller={controller}
-          sessionId={props.sessionId}
-          messageId={marker.messageId}
-          candidateId={message?.role === 'assistant' ? message.selectedCandidateId : marker.messageId}
-          snapshot={message ? current?.runtime : undefined}
-          native={rendered}
-        />
-      );
-      if (!message) return unloadedBody(marker, body);
-      const Renderer = userRenderer();
-      const opening =
-        Renderer && !marker.nativeMessageIds?.length && native.node.location.kind === 'session';
-      const actions = opening ? (
-        <NativeOpeningActions
-          ctx={ctx}
-          controller={controller}
-          sessionId={props.sessionId}
-          message={message}
-          nativeRunning={nativeRunning}
-          t={native.t}
-        />
-      ) : null;
-      return (
-        <>
-          <MessageActions
-            controller={controller}
-            sessionId={props.sessionId}
-            message={message}
-            nativeRunning={nativeRunning}
-          >
-            {body}
-          </MessageActions>
-          {actions && <div className="airp-opening-actions">{actions}</div>}
-        </>
-      );
-    }
-    const data = native.node.data;
-    const nativeMessageId = data.finalNode?.messageId;
-    if (
-      markers.some(
-        marker =>
-          marker.role === 'assistant' &&
-          ((nativeMessageId !== undefined && marker.nativeMessageIds?.includes(nativeMessageId)) ||
-            (!!marker.nativeMessageIds?.length &&
-              marker.status !== 'streaming' &&
-              marker.nativeAttemptId !== undefined &&
-              marker.turn === data.turn &&
-              marker.step === data.step)),
-      )
-    )
-      return null;
+    if (!isCanonicalRow) return <Original {...native} />;
+    const message = current?.messages.find(item => item.id === native.node.id);
+    if (!message || message.role !== 'assistant') return null;
+    const body = (
+      <NativeMessageContent
+        Original={Original}
+        controller={controller}
+        sessionId={props.sessionId}
+        messageId={message.id}
+        candidateId={message.selectedCandidateId}
+        snapshot={current?.runtime}
+        native={native}
+      />
+    );
+    return (
+      <MessageActions
+        controller={controller}
+        sessionId={props.sessionId}
+        message={message}
+        nativeRunning={nativeRunning}
+      >
+        {body}
+      </MessageActions>
+    );
+  }
+
+  if (native.node.kind !== 'user') return <Original {...native} />;
+  if (!isCanonicalRow) {
+    const sourceKind = (native.node.data.source as { kind?: string } | null)?.kind;
+    if (sourceKind === 'dsh-airp-operation' || sourceKind === 'dsh-airp-projection') return null;
     return <Original {...native} />;
   }
-  if (native.node.kind !== 'user') return <Original {...native} />;
-  if (markers.some(marker => marker.nativeInputMessageIds?.includes(native.node.id))) return null;
-  const marker = markers.find(
-    marker =>
-      marker.role === 'user' &&
-      (marker.messageId === native.node.id || marker.nativeMessageIds?.includes(native.node.id)),
-  );
-  if (marker?.deleted) return null;
-  if (!marker) return <Original {...native} />;
-  const message = current?.messages.find(message => message.id === marker.messageId);
-  const display = message ? current?.display.find(item => item.messageId === marker.messageId) : undefined;
-  const text = display?.text ?? marker.text;
-  const node = message
-    ? { ...native.node, data: { ...native.node.data, content: [{ type: 'text' as const, text }] } }
-    : native.node;
-  const body = (
+  const message = current?.messages.find(item => item.id === native.node.id);
+  if (!message || message.role !== 'user') return null;
+  const display = current?.display.find(item => item.messageId === message.id);
+  const text = display?.text ?? message.text;
+  return (
     <ProjectedUserMessage
       Original={Original}
-      native={{ ...native, node }}
+      native={native}
       controller={controller}
       ctx={ctx}
-      messageId={marker.messageId}
+      messageId={message.id}
       message={message}
       text={text}
-      snapshot={message ? current?.runtime : undefined}
+      snapshot={current?.runtime}
       nativeRunning={nativeRunning}
     />
   );
-  return message ? body : unloadedBody(marker, body);
 }
 
 function ProjectedUserMessage({
-  Original, native, controller, ctx, messageId, message, text, snapshot, nativeRunning,
+  Original,
+  native,
+  controller,
+  ctx,
+  messageId,
+  message,
+  text,
+  snapshot,
+  nativeRunning,
 }: {
   Original: ComponentType<ChatNodeViewProps>;
   native: ChatNodeViewProps;
@@ -723,5 +839,7 @@ function ProjectedUserMessage({
     <MessageActions controller={controller} sessionId={sessionId} message={message} nativeRunning={nativeRunning}>
       {body}
     </MessageActions>
-  ) : body;
+  ) : (
+    body
+  );
 }
