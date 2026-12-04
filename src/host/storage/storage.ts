@@ -832,13 +832,7 @@ export class Storage {
       checkRevision(this.getSession(sessionId).revision, expectedRevision);
       this.assertMessageMutable(sessionId);
       const target = this.getMessage(sessionId, messageId);
-      if (target.role === 'assistant') {
-        const last = this.getLastMessage(sessionId);
-        if (!last || last.id !== messageId) throw new ContractError('只能删除末尾助手回复');
-        this.db.prepare('DELETE FROM messages WHERE session_id=? AND id=?').run(sessionId, messageId);
-      } else {
-        this.db.prepare('DELETE FROM messages WHERE session_id=? AND position>=?').run(sessionId, target.position);
-      }
+      this.db.prepare('DELETE FROM messages WHERE session_id=? AND position>=?').run(sessionId, target.position);
       this.touchSession(sessionId);
     });
   }

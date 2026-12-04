@@ -148,13 +148,31 @@ test('last reply deletion retains users and resolves the preceding selected assi
   storage.insertMessage(sessionId, { id: lastId, sessionId, position: 2, revision: 1, role: 'assistant', speaker: 'Mira', selectedCandidateId: lastCandidate, candidates: [{ id: lastCandidate, text: 'last', source: 'model', createdAt: 2, stateAfter: { values: { a: 2 } }, worldInfoTiming: { clock: 2 } }] });
   const before = storage.getSession(sessionId), globals = storage.saveGlobals(1, { keep: 8 });
   await assert.rejects(sessions.selectVariant({ sessionId, expectedRevision: before.revision, messageId: firstId, variantId: firstCandidate }), { code: 'invalid-request' });
-  await assert.rejects(sessions.rollbackTo(sessionId, before.revision, firstId), { code: 'invalid-request' });
   const removed = await sessions.rollbackTo(sessionId, before.revision, lastId);
   assert.deepEqual(removed.messages.map(message => message.id), [firstId, userId]);
   assert.deepEqual(removed.variables, { a: 1 });
   assert.deepEqual((await storage.getWorkingState(sessionId)).worldInfoTiming, { clock: 1 });
   assert.deepEqual(storage.getGlobals(), globals);
   await assert.rejects(sessions.selectVariant({ sessionId, expectedRevision: removed.session.revision, messageId: firstId, variantId: firstCandidate }), { code: 'invalid-request' });
+ } finally { await runner.close(); storage.close(); await rm(root, { recursive: true, force: true }); }
+});
+test('assistant rollback deletes the target reply and every later message', async () => {
+ const root = await mkdtemp(join(tmpdir(), 'airp-assistant-rollback-')), storage = await Storage.open(root), assets = new AssetService(storage), runner = new CompatRunner();
+ const sessions = new Sessions(storage, assets, runner, { defaultSelection: () => ({ provider: 'deepseek-official', model: 'test' }), validate: async () => ({}) });
+ try {
+  const character = (await assets.importAsset('character', new TextEncoder().encode(JSON.stringify({ name: 'Mira', first_mes: '' })), 'json')).assets[0];
+  const created = await sessions.createSession({ characterId: character.id }), sessionId = created.session.id;
+  const openingId = randomUUID(), openingCandidate = randomUUID(), user1Id = randomUUID(), reply1Id = randomUUID(), reply1Candidate = randomUUID(), user2Id = randomUUID(), reply2Id = randomUUID(), reply2Candidate = randomUUID();
+  storage.insertMessage(sessionId, { id: openingId, sessionId, position: 0, revision: 1, role: 'assistant', speaker: 'Mira', selectedCandidateId: openingCandidate, candidates: [{ id: openingCandidate, text: 'opening', source: 'greeting', createdAt: 1, stateAfter: { values: { stage: 0 } }, worldInfoTiming: { clock: 0 } }] });
+  storage.insertMessage(sessionId, { id: user1Id, sessionId, position: 1, revision: 1, role: 'user', speaker: 'User', text: 'first prompt', extra: {} });
+  storage.insertMessage(sessionId, { id: reply1Id, sessionId, position: 2, revision: 1, role: 'assistant', speaker: 'Mira', selectedCandidateId: reply1Candidate, candidates: [{ id: reply1Candidate, text: 'reply 1', source: 'model', createdAt: 2, stateAfter: { values: { stage: 1 } }, worldInfoTiming: { clock: 1 } }] });
+  storage.insertMessage(sessionId, { id: user2Id, sessionId, position: 3, revision: 1, role: 'user', speaker: 'User', text: 'second prompt', extra: {} });
+  storage.insertMessage(sessionId, { id: reply2Id, sessionId, position: 4, revision: 1, role: 'assistant', speaker: 'Mira', selectedCandidateId: reply2Candidate, candidates: [{ id: reply2Candidate, text: 'reply 2', source: 'model', createdAt: 3, stateAfter: { values: { stage: 2 } }, worldInfoTiming: { clock: 2 } }] });
+  const before = storage.getSession(sessionId);
+  const rolledBack = await sessions.rollbackTo(sessionId, before.revision, reply1Id);
+  assert.deepEqual(rolledBack.messages.map(message => message.id), [openingId, user1Id]);
+  assert.deepEqual(rolledBack.variables, { stage: 0 });
+  assert.deepEqual((await storage.getWorkingState(sessionId)).worldInfoTiming, { clock: 0 });
  } finally { await runner.close(); storage.close(); await rm(root, { recursive: true, force: true }); }
 });
 test('user message rollback deletes the target user message and all subsequent messages while restoring prior snapshot', async () => {

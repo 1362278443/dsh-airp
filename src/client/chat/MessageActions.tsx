@@ -373,7 +373,7 @@ export function MessageActionIcons(props: MessageActionIconsProps) {
   const actionDisabled = disabled || !!draft || !!confirmation;
   const isUser = canonical?.role === 'user';
   const lastAssistant = canonical?.role === 'assistant' && current?.messages.at(-1)?.id === canonical.id;
-  const canRollback = isUser || lastAssistant;
+  const canRollback = isUser || canonical?.role === 'assistant';
   return (
     <>
       <button
@@ -408,8 +408,8 @@ export function MessageActionIcons(props: MessageActionIconsProps) {
         type="button"
         data-airp-message-action
         className="airp-message-action-icon"
-        aria-label={isUser ? '回退到此处' : '删除回复'}
-        title={isUser ? '回退：删除这条消息及之后的所有消息，并将原文填回输入框' : '删除这条回复及所有备选'}
+        aria-label="回退到此处"
+        title={isUser ? '回退：删除这条消息及之后的所有消息，并将原文填回输入框' : '回退：删除这条助手消息及之后的所有消息'}
         disabled={actionDisabled || !canRollback}
         onClick={() =>
           update({
@@ -487,7 +487,7 @@ export function MessageActionIcons(props: MessageActionIconsProps) {
       <Modal
         open={!!confirmation}
         tone="warning"
-        title={isUser ? '回退到这条消息？' : '删除回复？'}
+        title="回退到这条消息？"
         closeLabel="关闭"
         onClose={() => {
           if (!pending) update({ confirmation: null });
@@ -515,15 +515,13 @@ export function MessageActionIcons(props: MessageActionIconsProps) {
                 );
               }}
             >
-              {pending ? (isUser ? '回退中…' : '删除中…') : isUser ? '回退' : '删除'}
+              {pending ? '回退中…' : '回退'}
             </Button>
           </>
         }
       >
         <p className="airp-confirm-note">
-          {isUser
-            ? '将删除这条消息及其之后的所有消息，并把这条消息填入输入框，无法撤销。'
-            : '将删除这条回复及所有备选，聊天状态会回到上一轮，无法撤销。'}
+          将删除这条消息及其之后的所有消息{isUser ? '，并把这条消息填入输入框' : ''}，无法撤销。
         </p>
       </Modal>
     </>
