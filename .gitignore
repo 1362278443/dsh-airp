@@ -5,3 +5,7 @@ lib/
 references/
 .scratch/
 __pycache__/
+.agents
+.aws
+.codex
+docs/adr
