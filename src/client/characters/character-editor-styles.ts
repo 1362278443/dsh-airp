@@ -115,6 +115,7 @@ export const characterEditorStyles = `
   min-width: 0;
   min-height: 0;
   padding: 24px 28px 28px;
+  --airp-scroll-content-inset: 28px;
   box-sizing: border-box;
   container-type: inline-size;
   overflow-y: auto;
@@ -526,7 +527,6 @@ export const characterEditorStyles = `
   overflow-y: auto;
   overflow-x: hidden;
   overscroll-behavior: contain;
-  padding-right: 2px;
 }
 .airp-workspace-tree,
 .airp-workspace-tree ul {
@@ -1460,6 +1460,7 @@ export const characterEditorStyles = `
   }
   .airp-editor-panel .airp-editor-fields {
     padding: 20px 16px 24px;
+    --airp-scroll-content-inset: 16px;
   }
   .airp-editor-panel > .airp-character-editor-content + div {
     padding: 16px;

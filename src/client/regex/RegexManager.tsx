@@ -177,8 +177,9 @@ export function RegexManager({
           <LoadingSkeleton variant="list" rows={4} label="正在加载正则来源" />
         </div>
       ) : (
+        <div className="airp-regex-manager-scroll">
         <fieldset
-          className="airp-resource-fieldset airp-regex-manager-scroll"
+          className="airp-resource-fieldset"
           disabled={state.saving || state.loading || !catalog}
         >
           {(['global', 'preset', 'character'] as const).map(kind => {
@@ -269,6 +270,7 @@ export function RegexManager({
             );
           })}
         </fieldset>
+        </div>
       )}
       {moving && (
         <Modal

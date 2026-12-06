@@ -155,7 +155,7 @@ export function ResourceLibrary({
       {draft && screen ? (
         <div
           key={draft.key}
-          className="airp-resource-scroll airp-resource-editor-scroll"
+          className="airp-resource-scroll"
           ref={scroll}
           onScroll={event => controller.setScreen(draft.key, { scrollTop: event.currentTarget.scrollTop })}
         >

@@ -28,6 +28,7 @@ import { replayableText } from '../../shared/core/message.js';
 import { asObject } from '../../shared/preset/spreset.js';
 import type { SPresetPrepared } from '../../shared/preset/spreset.js';
 
+import type { AuxiliaryCompletionInput } from '../images/planner.js';
 /** SPreset final requests own their role order, boundaries and synthetic tool history. */
 export function toSPresetMessages(
   request: JsonObject,
@@ -218,6 +219,33 @@ export interface BridgeResult {
 }
 export class ModelBridge {
   constructor(private readonly ctx: Context) {}
+  async listAvailableModels(): Promise<Array<{ provider: string; model: string; label?: string }>> {
+    const groups = await Promise.all(this.ctx.llm.listProviders().map(async provider =>
+      (await this.ctx.llm.listModels(provider.id)).map(model => ({ provider: provider.id, model: model.id, label: model.name }))));
+    return groups.flat();
+  }
+  async completeAuxiliary(input: AuxiliaryCompletionInput): Promise<string> {
+    const info = await this.ctx.llm.resolveModelInfo(input.selection.provider, input.selection.model, input.signal);
+    const effort = input.selection.reasoningEffort;
+    const supportsEffort = effort !== undefined && info.reasoning?.efforts.some(value => value.id === effort);
+    let text = '';
+    const completedCalls = new Set<string>();
+    for await (const chunk of this.ctx.llm.stream({
+      provider: input.selection.provider, model: input.selection.model,
+      sessionId: SessionId('dsh-airp-image-planner:' + input.sessionId), purpose: input.purpose ?? 'dsh-airp-image-plan',
+      system: input.system, messages: input.messages, tools: input.tools, signal: input.signal,
+      ...(supportsEffort ? { reasoningEffort: ReasoningEffortId(effort!) } : {}),
+    })) {
+      if (chunk.type === 'text-delta') text += chunk.text;
+      else if (chunk.type === 'block-end' && chunk.block.type === 'tool-call' && !completedCalls.has(chunk.block.id)) {
+        completedCalls.add(chunk.block.id);
+        await input.onToolCall?.(chunk.block.name, JSON.parse(chunk.block.arguments));
+      }
+      else if (chunk.type === 'finish' && (chunk.reason.kind === 'error' || chunk.reason.kind === 'aborted'))
+        throw new ContractError(chunk.reason.failure.message, chunk.reason.kind === 'aborted' ? 'cancelled' : 'model-error');
+    }
+    return text;
+  }
   defaultSelection(): ModelSelection {
     try {
       return validateModelSelection(this.ctx.agentDefaultModel.currentSelection());
@@ -311,7 +339,7 @@ export class ModelBridge {
     // Re-enter the public stream waterfall with an identity-guarded clone.
     const { system: _system, toolHistory, tools: nativeTools, ...options } = native;
     const connected = new Set(nativeTools?.map(tool => tool.name));
-    const isVariableTool = (name: string) => VARIABLE_TOOL_NAMES.some(variableName => variableName === name);
+    const isVariableTool = (name: string) => VARIABLE_TOOL_NAMES.some(variableName => variableName === name) || name === 'generate_image' || name === 'update_character_appearance';
     const tools = [
       ...(call.tools ?? []).filter(tool => !isVariableTool(tool.name) && connected.has(tool.name)),
       ...(nativeTools ?? []).filter(tool => isVariableTool(tool.name)),

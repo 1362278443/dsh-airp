@@ -14,10 +14,13 @@ export const tokensStyles = `
   --airp-scrim-bg: color-mix(in srgb, var(--dsw-alias-bg-layer-1) 82%, transparent);
   --airp-scrim-hover: color-mix(in srgb, var(--dsw-alias-bg-layer-1) 94%, transparent);
   color: var(--dsw-alias-label-primary);
-  font: inherit;
+  font-family: var(--dsw-font-family, Inter, -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", system-ui, sans-serif);
   font-size: 14px;
   line-height: 22px;
   min-width: 0;
+}
+:where([data-airp], .airp-modal) :is(button, input, select, textarea) {
+  font-family: inherit;
 }
 :where([data-airp], .airp-modal) :is(button, input, select, textarea, summary, [tabindex]:not([tabindex="-1"])):focus-visible {
   outline: var(--dsw-focus-ring-width, 2px) solid var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary));
@@ -318,6 +321,12 @@ export const tokensStyles = `
   gap: 8px;
   flex-wrap: wrap;
   margin-left: auto;
+}
+.airp-editor-footer[data-compact="true"][data-status="saved"] {
+  justify-content: flex-end;
+}
+.airp-editor-footer[data-compact="true"][data-status="saved"] .airp-editor-footer-status {
+  color: var(--dsw-alias-label-secondary);
 }
 .airp-modal button.airp-danger-action,
 [data-airp] button.airp-danger-action {

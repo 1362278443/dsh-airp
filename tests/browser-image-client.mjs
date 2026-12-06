@@ -1,0 +1,319 @@
+import { build } from 'esbuild';
+import { chromium } from '@playwright/test';
+import { createServer } from 'node:http';
+import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
+import { dirname } from 'node:path';
+
+const bundle = await build({
+  entryPoints: ['tests/fixtures/image-client-browser.tsx'],
+  bundle: true,
+  write: false,
+  platform: 'browser',
+  format: 'iife',
+  jsx: 'automatic',
+  outfile: 'image-client.js',
+  define: { __AIRP_FRAME_LIBRARIES__: '""' },
+  loader: { '.woff2': 'dataurl', '.woff': 'dataurl', '.ttf': 'dataurl' },
+  plugins: [
+    {
+      name: 'native-css-modules',
+      setup(builder) {
+        builder.onLoad({ filter: /\.module\.css$/ }, async args => ({
+          loader: 'local-css',
+          contents: await readFile(args.path, 'utf8'),
+          resolveDir: dirname(args.path),
+        }));
+      },
+    },
+  ],
+});
+
+// 240x320 clean SVG-like PNG placeholder so screenshots show realistic proportions too
+const png = Buffer.from(
+  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aP1sAAAAASUVORK5CYII=',
+  'base64',
+);
+
+const server = createServer((request, response) => {
+  if (request.url === '/app.js') {
+    response.setHeader('Content-Type', 'application/javascript');
+    response.end(bundle.outputFiles.find(file => file.path.endsWith('.js')).text);
+  } else if (request.url === '/app.css') {
+    response.setHeader('Content-Type', 'text/css');
+    response.end(bundle.outputFiles.find(file => file.path.endsWith('.css'))?.text ?? '');
+  } else if (request.url === '/ordinary.png' || request.url.startsWith('/api/airp/generated-image')) {
+    response.setHeader('Content-Type', 'image/png');
+    response.end(png);
+  } else {
+    response.setHeader('Content-Type', 'text/html; charset=utf-8');
+    response.end(
+      '<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><link rel="stylesheet" href="/app.css"></head><body style="margin:0"><main id="root"></main><script src="/app.js"></script></body></html>',
+    );
+  }
+});
+
+const listening = Promise.withResolvers();
+server.listen(0, '127.0.0.1', listening.resolve);
+await listening.promise;
+
+async function selectMenuOption(page, scope, ariaLabel, optionLabel) {
+  await scope.getByRole('combobox', { name: ariaLabel, exact: true }).click();
+  const menu = page.locator('[role="menu"], .airp-select-surface').last();
+  await menu.waitFor({ state: 'visible' });
+  await menu.getByText(optionLabel, { exact: true }).first().click();
+}
+
+async function assertUnifiedFontsAndNoClipping(page, selector) {
+  const issues = await page.evaluate(rootSelector => {
+    const root = document.querySelector(rootSelector);
+    if (!root) return ['Missing root'];
+    const baseFont = getComputedStyle(root.querySelector('[data-airp]') ?? root).fontFamily;
+    const problems = [];
+    for (const el of root.querySelectorAll('input:not([type="color"]):not([type="file"]):not([type="checkbox"]), .airp-select-trigger')) {
+      const rect = el.getBoundingClientRect();
+      if (rect.width === 0 || rect.height === 0) continue;
+      const style = getComputedStyle(el);
+      const isCode = Boolean(el.closest('.airp-code, .airp-code-input'));
+      if (!isCode && style.fontFamily !== baseFont) {
+        problems.push(`Font mismatch on ${el.tagName}.${el.className}: ${style.fontFamily} !== ${baseFont}`);
+      }
+      const lh = parseFloat(style.lineHeight) || 20;
+      const padTop = parseFloat(style.paddingTop) || 0;
+      const padBottom = parseFloat(style.paddingBottom) || 0;
+      const inner = el.clientHeight - padTop - padBottom;
+      if (inner + 1 < lh) {
+        problems.push(`Vertical text clipping on ${el.tagName}.${el.className}: innerHeight=${inner} < lineHeight=${lh}`);
+      }
+    }
+    return problems;
+  }, selector);
+  assert.deepEqual(issues, []);
+}
+
+const browser = await chromium.launch({ headless: true });
+try {
+  const page = await browser.newPage({ viewport: { width: 1180, height: 920 } });
+  const errors = [];
+  page.on('pageerror', error => errors.push(error.message));
+  await page.goto(`http://127.0.0.1:${server.address().port}`);
+
+  // 1. Plugin Settings: ONLY the module toggle switch is present (no backend/preset clutter)
+  const pluginSettings = page.locator('#plugin-settings');
+  await pluginSettings.getByRole('switch', { name: '剧情配图', exact: true }).waitFor();
+  assert.equal(await pluginSettings.getByText('绘图服务与方案').count(), 0);
+  assert.equal(await pluginSettings.getByText('画面构思预设').count(), 0);
+  assert.equal(await pluginSettings.locator('.airp-settings-page-footer').count(), 0, 'untouched settings have no save bar');
+  assert.equal(await page.evaluate(() => window.imageFixture.settings().enabled), false);
+  await pluginSettings.getByRole('switch', { name: '剧情配图', exact: true }).click();
+  await pluginSettings.getByRole('button', { name: '打开配图管理', exact: true }).waitFor();
+  assert.equal(await page.evaluate(() => window.imageFixture.settings().enabled), true);
+  await pluginSettings.getByRole('button', { name: '打开配图管理', exact: true }).click();
+  assert.equal(await page.evaluate(() => window.imageFixture.studioOpenedCount()), 1);
+  assert.equal(await pluginSettings.locator('.airp-settings-page-footer').count(), 0, 'immediate module toggle does not stage unrelated settings');
+  await pluginSettings.getByRole('radio', { name: '琥珀', exact: true }).click();
+  const pluginFooter = pluginSettings.locator('.airp-settings-page-footer');
+  await pluginFooter.getByRole('button', { name: '保存', exact: true }).waitFor();
+  assert.equal(await pluginFooter.evaluate(element => getComputedStyle(element).backgroundColor), 'rgba(0, 0, 0, 0)');
+  await pluginFooter.getByRole('button', { name: '撤销修改', exact: true }).click();
+  assert.equal(await pluginSettings.locator('.airp-settings-page-footer').count(), 0, 'discard restores the clean settings surface');
+
+  // 2. Chat Pure-Image Display: minimal pending strip -> pure unadorned image at rest
+  const card = page.locator('#message [data-image-slot="slot"]');
+  await card.locator('[role="status"]').filter({ hasText: '正在生成' }).waitFor();
+  assert.equal(await page.locator('#message [data-native-unknown]').count(), 0);
+  assert.equal(await page.locator('#message [data-original-image]').count(), 2);
+  assert.ok(!(await page.locator('#message').innerText()).includes('private image prompt'));
+
+  await page.evaluate(() => window.imageFixture.complete());
+  await page.waitForFunction(() => document.querySelector('#message [data-image-status="ready"] img')?.naturalWidth === 1);
+  // Pure image focus: no card header text or permanent button bar text in resting state!
+  assert.equal((await card.innerText()).trim(), '');
+  assert.equal(await card.evaluate(el => getComputedStyle(el.querySelector('.airp-img-hover-bar')).opacity), '0');
+
+  if (process.env.AIRP_IMAGE_SCREENSHOT) {
+    await page.screenshot({ path: process.env.AIRP_IMAGE_SCREENSHOT, fullPage: true });
+  }
+
+  // Click pure image -> opens dark-stage Lightbox
+  await card.getByRole('button', { name: '查看原图', exact: true }).click();
+  const imageDialog = page.getByRole('dialog', { name: '剧情图片', exact: true });
+  await imageDialog.waitFor({ state: 'visible' });
+  await imageDialog.getByRole('button', { name: '生成信息', exact: true }).click();
+  await imageDialog.getByText('private image prompt', { exact: true }).waitFor();
+
+  // Mobile viewport check on Lightbox
+  await page.setViewportSize({ width: 390, height: 844 });
+  const mobileBox = await imageDialog.boundingBox();
+  assert.ok(mobileBox && mobileBox.x >= -1 && mobileBox.x + mobileBox.width <= 391);
+  assert.equal(await imageDialog.locator('.airp-img-viewer-img').evaluate(img => getComputedStyle(img).touchAction), 'auto');
+  await imageDialog.getByRole('button', { name: '关闭', exact: true }).click();
+  await imageDialog.waitFor({ state: 'hidden' });
+  await page.setViewportSize({ width: 1180, height: 920 });
+
+  // Hover pure image on desktop -> click 修改画面描述
+  await card.hover();
+  await card.getByRole('button', { name: '修改画面描述', exact: true }).click();
+  const promptDialog = page.getByRole('dialog', { name: '修改画面描述' });
+  await promptDialog.waitFor({ state: 'visible' });
+  assert.equal(await promptDialog.getByLabel('画面描述', { exact: true }).count(), 1);
+  assert.equal(await promptDialog.getByLabel(/自然语言|\bnl\b/).count(), 0);
+  await promptDialog.getByLabel('画面描述', { exact: true }).fill('edited single prompt');
+  await promptDialog.getByRole('button', { name: '仅保存描述', exact: true }).click();
+  await promptDialog.waitFor({ state: 'hidden' });
+
+  // 3. Unified ImageStudioPage — check font consistency & zero clipping
+  const studio = page.locator('#studio');
+  await assertUnifiedFontsAndNoClipping(page, '#plugin-settings');
+  await assertUnifiedFontsAndNoClipping(page, '#studio');
+  assert.equal(await studio.locator('.airp-studio-footer').count(), 0);
+  const spacing = await studio.evaluate(element => {
+    const scroll = element.querySelector('.airp-studio-page-body');
+    const group = scroll.querySelector('.airp-studio-group');
+    const controls = [...group.querySelectorAll('.airp-global-settings-control .airp-select-trigger')];
+    const picker = scroll.querySelector('.airp-studio-service-picker .airp-select-trigger');
+    return {
+      widths: [...controls, picker].map(control => control.getBoundingClientRect().width),
+      edges: [...controls, picker].map(control => control.getBoundingClientRect().right),
+      gap: scroll.getBoundingClientRect().right - group.getBoundingClientRect().right,
+      gutter: scroll.offsetWidth - scroll.clientWidth,
+      edgeInset: scroll.parentElement.getBoundingClientRect().right - scroll.getBoundingClientRect().right,
+      scrollable: scroll.scrollHeight > scroll.clientHeight,
+      lastRowBorder: getComputedStyle(group.querySelector('.airp-global-settings').lastElementChild).borderBottomWidth,
+    };
+  });
+  assert.equal(spacing.scrollable, true, 'exercise the actual scrollable management pane');
+  assert.equal(spacing.gap, spacing.gutter, 'content uses the native reserved gutter without extra image-only padding');
+  assert.equal(spacing.edgeInset, 2, 'scrollbar stays 2px inside the pane edge, matching DSH');
+  assert.ok(spacing.widths.every(width => Math.abs(width - 240) < 1), `uniform selector widths: ${spacing.widths}`);
+  assert.ok(Math.max(...spacing.edges) - Math.min(...spacing.edges) < 1, 'selector right edges align');
+  assert.equal(spacing.lastRowBorder, '0px', 'section divider does not stack with a trailing row divider');
+  assert.ok(await studio.evaluate(element => {
+    const connection = element.querySelector('.airp-studio-subsection');
+    const plan = [...element.querySelectorAll('[role="combobox"]')].find(control => control.getAttribute('aria-label') === '当前启用方案');
+    return Boolean(connection.compareDocumentPosition(plan) & Node.DOCUMENT_POSITION_FOLLOWING);
+  }), 'NovelAI connections precede generation plans');
+
+  // Tab 2: 配图预设 (drag reorder + SelectMenu + Switch + worldbook exclusion inputs)
+  await studio.getByRole('tab', { name: '配图预设', exact: true }).click();
+  const second = studio.locator('[data-row-key="b"]');
+  await second.getByLabel('排除世界书（按书名匹配，可选）', { exact: true }).fill('^private');
+  await second.getByLabel('排除条目（按标题匹配，可选）', { exact: true }).fill('spoiler');
+  await selectMenuOption(page, second, '消息身份', '助手示例');
+  await second.getByRole('switch', { name: '启用 Second', exact: true }).click();
+
+  const firstGrip = studio.getByRole('button', { name: '拖动 First', exact: true });
+  await firstGrip.scrollIntoViewIfNeeded();
+  const from = await firstGrip.boundingBox();
+  const to = await second.boundingBox();
+  await page.mouse.move(from.x + from.width / 2, from.y + from.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(to.x + to.width / 2, to.y + to.height - 5, { steps: 12 });
+  await page.mouse.up();
+  await page.waitForFunction(() => document.querySelector('#studio [data-row-key]')?.getAttribute('data-row-key') === 'b');
+  assert.equal(await second.getByLabel('排除世界书（按书名匹配，可选）', { exact: true }).inputValue(), '^private');
+
+  // Tab 1: 生图设置 (shared draft preserved across tabs! ComfyUI catalog + Online Gemini save)
+  await studio.getByRole('tab', { name: '生图设置', exact: true }).click();
+  assert.equal(await studio.getByLabel('NovelAI 接口密钥', { exact: true }).getAttribute('type'), 'password');
+  await selectMenuOption(page, studio, '生图后端', 'ComfyUI（本地 / 自建）');
+  assert.ok(await studio.evaluate(element => {
+    const connection = element.querySelector('.airp-studio-section-box');
+    const plan = [...element.querySelectorAll('[role="combobox"]')].find(control => control.getAttribute('aria-label') === '当前工作流');
+    return Boolean(connection.compareDocumentPosition(plan) & Node.DOCUMENT_POSITION_FOLLOWING);
+  }), 'ComfyUI uses the same connection-before-plan order');
+  await studio.getByRole('button', { name: '保存并刷新模型列表', exact: true }).click();
+  await studio.getByText('已读取 ComfyUI 模型与采样列表，可在下方输入框中直接联想选择。', { exact: true }).waitFor();
+  await studio.getByRole('button', { name: '添加工作流', exact: true }).click();
+  const checkpoint = studio.getByLabel('主模型', { exact: true });
+  await checkpoint.fill('checkpoint.safetensors');
+  const listId = await checkpoint.getAttribute('list');
+  assert.ok(listId);
+  assert.equal(await studio.locator(`datalist[id="${listId}"] option[value="checkpoint.safetensors"]`).count(), 1);
+
+  await selectMenuOption(page, studio, '生图后端', 'OpenAI 兼容生图');
+  await studio.getByRole('button', { name: '添加在线渠道', exact: true }).click();
+  await selectMenuOption(page, studio, '协议', 'Gemini 原生接口');
+  await assertUnifiedFontsAndNoClipping(page, '#studio');
+  await studio.getByRole('button', { name: '保存设置', exact: true }).click();
+  await studio.locator('.airp-editor-footer-status').getByText('已保存', { exact: true }).waitFor();
+  assert.equal(await page.evaluate(() => window.imageFixture.settings().activeBackend), 'gemini');
+  const savedFooter = studio.locator('.airp-studio-footer');
+  assert.equal(await savedFooter.getByRole('button').count(), 0, 'saved state has no disabled actions');
+  assert.equal(await savedFooter.locator('svg').count(), 1, 'saved state shows one checkmark');
+  const themeRoot = page.locator('#root > div');
+  const lightStyles = await themeRoot.getAttribute('style');
+  for (const theme of ['light', 'dark']) {
+    await themeRoot.evaluate((element, args) => {
+      element.setAttribute('style', args.lightStyles);
+      if (args.theme === 'dark') {
+        const tokens = {
+          '--dsw-alias-bg-layer-1': '#242630',
+          '--dsw-alias-bg-layer-2': '#2d303d',
+          '--dsw-alias-bg-module-platform': '#333744',
+          '--dsw-alias-settings-card-fill': '#272a35',
+          '--dsw-alias-settings-card-stroke': '#414651',
+          '--dsw-alias-border-l2': '#383c47',
+          '--dsw-alias-border-l3': '#4d5361',
+          '--dsw-alias-border-l4': '#61687a',
+          '--dsw-alias-label-primary': '#e3e7f2',
+          '--dsw-alias-label-secondary': '#aeb6cc',
+          '--dsw-alias-label-tertiary': '#8b94aa',
+        };
+        for (const [key, value] of Object.entries(tokens)) element.style.setProperty(key, value);
+        element.style.background = '#242630';
+      }
+    }, { theme, lightStyles });
+    for (const width of [1180, 390]) {
+      await page.setViewportSize({ width, height: 920 });
+      await savedFooter.scrollIntoViewIfNeeded();
+      assert.equal(await savedFooter.evaluate(element => getComputedStyle(element).backgroundColor), 'rgba(0, 0, 0, 0)');
+      assert.equal(await studio.evaluate(element => element.scrollWidth <= element.clientWidth + 1), true, `${theme} ${width}px has no horizontal overflow`);
+      await assertUnifiedFontsAndNoClipping(page, '#studio');
+      if (process.env.AIRP_IMAGE_SCREENSHOT) await studio.screenshot({ path: process.env.AIRP_IMAGE_SCREENSHOT.replace(/\.png$/, `-${theme}-${width}.png`) });
+    }
+  }
+  await themeRoot.evaluate((element, style) => element.setAttribute('style', style), lightStyles);
+  await page.setViewportSize({ width: 1180, height: 920 });
+
+  // Tab 3: 角色形象 (Global profile creation without jargon)
+  await studio.getByRole('tab', { name: '角色形象', exact: true }).click();
+  await studio.getByRole('button', { name: '新建角色形象', exact: true }).first().click();
+  const profileModal = page.getByRole('dialog', { name: '新建全局角色形象', exact: true });
+  await profileModal.waitFor({ state: 'visible' });
+  await profileModal.getByLabel('角色姓名', { exact: true }).fill('测试女主');
+  await profileModal.getByLabel('发型与发色', { exact: true }).fill('银白长发');
+  await profileModal.getByRole('button', { name: '保存角色形象', exact: true }).click();
+  await profileModal.waitFor({ state: 'hidden' });
+  await studio.getByText('测试女主', { exact: true }).waitFor();
+  assert.ok(!(await studio.innerText()).includes('[locked]'));
+
+  // Tab 4: 参考图库 (Upload modal check)
+  await studio.getByRole('tab', { name: '参考图库', exact: true }).click();
+  await studio.getByRole('button', { name: '上传参考图', exact: true }).first().click();
+  const uploadModal = page.getByRole('dialog', { name: '上传参考图', exact: true });
+  await uploadModal.waitFor({ state: 'visible' });
+  await uploadModal.getByRole('button', { name: '取消', exact: true }).click();
+  await uploadModal.waitFor({ state: 'hidden' });
+
+  // Tab 5: 作品图库 (Batch manage & permanent delete -> chat missing state & redraw)
+  await studio.getByRole('tab', { name: '作品图库', exact: true }).click();
+  await studio.getByRole('button', { name: '批量管理', exact: true }).click();
+  await studio.getByRole('button', { name: '全选筛选结果', exact: true }).click();
+  await studio.getByRole('button', { name: '永久删除（1）', exact: true }).click();
+  await page.getByRole('dialog', { name: '永久删除图片文件' }).getByRole('button', { name: '永久删除', exact: true }).click();
+
+  await page.locator('#message [data-image-status="missing"]').waitFor();
+  assert.equal(await card.locator('img').count(), 0);
+  assert.equal(await page.locator('#message [data-original-image]').count(), 2);
+  await card.getByRole('button', { name: '生成图片', exact: true }).click();
+  await page.waitForFunction(() => window.imageFixture.redrawCount() === 1);
+  await page.locator('#message [data-image-status="pending"]').waitFor();
+
+  assert.deepEqual(errors, []);
+  await page.evaluate(() => window.imageFixture.dispose());
+  console.log('Image studio, plugin switch, pure-image chat view, and zero-clipping typography passed');
+} finally {
+  await browser.close();
+  await new Promise(resolve => server.close(resolve));
+}

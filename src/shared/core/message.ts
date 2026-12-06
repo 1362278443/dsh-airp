@@ -143,6 +143,7 @@ const sessionFields = {
   variableDefinition: validateVariableDefinition,
   initialization: validateInitialization,
   forkedFrom: optional(objectOf({ sessionId: sessionIdValue, messageId: uuidValue })),
+  imageCharTags: optional(jsonObject),
 };
 export const validateSessionData = objectOf<SessionData>(sessionFields);
 export const validateSession: Validator<Session> = (value, path) => {

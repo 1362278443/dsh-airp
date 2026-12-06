@@ -5,9 +5,13 @@ import { GlobalSettings } from './GlobalSettings.js';
 import { LoadingSkeleton } from '../ui/LoadingSkeleton.js';
 import { NoticeBar } from '../ui/NoticeBar.js';
 import { formatUserError, type UserError } from '../ui/error-copy.js';
-
-/** Refresh the available resources and settings whenever the DSH section opens. */
-export function AirpSettings({ controller, close }: { controller: Controller; close: () => void }) {
+import type { ImageController } from '../images/image-controller.js';
+export function AirpSettings({ controller, imageController, onOpenImageStudio, close }: {
+  controller: Controller;
+  imageController: ImageController;
+  onOpenImageStudio?: () => void;
+  close: () => void;
+}) {
   const state = useSyncExternalStore(controller.subscribe, controller.snapshot);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<UserError | null>(null);
@@ -47,5 +51,17 @@ export function AirpSettings({ controller, close }: { controller: Controller; cl
       </div>
     );
   if (!state.bootstrap) return null;
-  return <GlobalSettings state={state} controller={controller} close={close} inline />;
+  return (
+    <GlobalSettings
+      state={state}
+      controller={controller}
+      imageController={imageController}
+      onOpenImageStudio={() => {
+        close();
+        onOpenImageStudio?.();
+      }}
+      close={close}
+      inline
+    />
+  );
 }

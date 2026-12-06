@@ -9,6 +9,7 @@ import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { Controller } from '../src/client/core/controller.js';
+import { ImageController } from '../src/client/images/image-controller.js';
 import type { SessionEventLikeEntry, SessionEventSource, SessionEventWindow } from '@deepseek-ai/dsh-api-session-controller/client';
 import { SessionSeq } from '@deepseek-ai/dsh-session';
 import { createUserMessage } from '@deepseek-ai/dsh-llm';
@@ -80,16 +81,26 @@ const basicPrimitives = `
   export const Button = ({ children, ...p }) => React.createElement('button', { type: 'button', ...p }, children);
   export const Modal = ({ open, title, footer, children }) => open ? React.createElement('div', { role: 'dialog', 'aria-label': title }, children, footer) : null;
   export const Tooltip = ({ children }) => children;
+  export const Input = (p) => React.createElement('input', p);
+  export const TextShimmer = ({ children }) => React.createElement('span', null, children);
+  export const useClipboardCopy = () => ({ copied: false, onCopy: () => {} });
   export const IconBranchOutlineRegular = () => 'Branch';
   export const IconEditOutlineRegular = () => 'E';
   export const IconChevronLeftOutlineRegular = () => '<';
   export const IconChevronRightOutlineRegular = () => '>';
+  export const IconCloseOutlineRegular = () => 'X';
+  export const IconCopyOutlineRegular = () => 'C';
+  export const IconDownloadOutlineRegular = () => 'D';
+  export const IconInfoOutlineRegular = () => 'I';
   export const IconPlusOutlineRegular = () => '+';
   export const IconRefreshOutlineRegular = () => 'R';
+  export const IconSparkleRegular = () => '*';
+  export const IconTrashOutlineRegular = () => 'T';
   export const StateDot = () => null;
   export const DisclosureRow = () => null;
   export const IconChevronDownOutlineRegular = () => null;
   export const MarkdownText = ({ text }) => React.createElement('div', { 'data-md': true }, text);
+  export const JsonBlock = ({ payload }) => React.createElement('pre', null, JSON.stringify(payload));
   export const UserMessageBubble = ({ children, ...p }) => React.createElement('div', p, children);
 `;
 
@@ -244,7 +255,7 @@ test('AirpChatView drives native TurnNavigator from canonical turnOutline across
       root: { get: () => undefined },
     };
 
-    installNativeProjection(ctx, controller);
+    installNativeProjection(ctx, controller, new ImageController(async () => ({ jobs: [], slots: [] }) as never));
 
     // Native DSH has 9 polluted turns from regenerations & rollbacks, but AIRP should override them cleanly.
     const pollutedNativeChat = createEmptyNativeChatSnapshot({
@@ -486,7 +497,7 @@ test('AirpChatFlow renders canonical rows with data-chat-turn/anchor keys, assis
     );
     Reflect.set(controller, 'selectedId', 'story');
     controller.update({ bootstrap: { sessions: [{ id: 'story' }], settings: { data: {} } } as never, current: baseCurrent });
-    installNativeProjection(ctx, controller);
+    installNativeProjection(ctx, controller, new ImageController(async () => ({ jobs: [], slots: [] }) as never));
 
     const nativeSnap = createEmptyNativeChatSnapshot();
     const renderNodeSlot = (_slot: string, owner: { node: { kind: string; id: string } }, opts: { entryKey: string }) => {

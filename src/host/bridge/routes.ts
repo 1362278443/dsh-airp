@@ -39,6 +39,8 @@ import { regexCatalog, saveRegexes } from '../assets/regex-management.js';
 import { deleteAssetWithNativeArchive } from '../storage/resource-deletion.js';
 import type { VariableWrite } from '../../shared/variables/variables.js';
 import { variableWriteResponse } from '../../shared/variables/variables.js';
+import { ImageService } from '../images/service.js';
+import { stringValue } from '../../shared/core/model.js';
 import {
   RESPONSE_HEADERS as headers,
   failureResponse as failure,
@@ -59,6 +61,7 @@ export class Routes {
     private readonly generation: Generation,
     private readonly native: HostNativeBridge,
     private readonly previewRunner?: CompatRunner,
+    private readonly images?: ImageService,
   ) {}
   private async publishVariables(result: VariableWrite, sessionId?: string): Promise<VariableWrite> {
     if (!result.succeeded.length) return result;
@@ -101,6 +104,46 @@ export class Routes {
         }),
       );
     };
+    register('/api/airp/generated-image', ['GET'], 'buffered', async request => {
+      if (!this.images) throw new ContractError('剧情生图服务不可用');
+      const query = new URL(request.url).searchParams;
+      const id = uuidValue(query.get('id'));
+      const thumbnail = query.get('thumbnail');
+      const size = COVER_THUMBNAIL_SIZES.find(value => String(value) === thumbnail);
+      if (thumbnail !== null && !size) throw new ContractError('无效的缩略图尺寸');
+      const render = this.images.gallery.getRenderMeta(id), bytes = this.images.gallery.readRenderBytes(id);
+      if (!render || !bytes) throw new ContractError('图片不存在', 'not-found');
+      const pngThumbnail = size && render.mediaType === 'image/png';
+      const etag = `"${pngThumbnail ? `thumb-square-${size}-` : ''}${contentHash(bytes)}"`;
+      const imageHeaders = { ...headers, 'Cache-Control': 'private, no-cache', 'Content-Type': render.mediaType, ETag: etag };
+      if (request.headers.get('If-None-Match')?.split(',').some(value => ['*', etag].includes(value.trim().replace(/^W\//, '')))) return new Response(null, { status: 304, headers: imageHeaders });
+      if (!pngThumbnail) return new Response(bytes, { headers: imageHeaders });
+      let body = this.thumbnails.get(etag);
+      if (body) this.thumbnails.delete(etag);
+      else { body = makeCoverThumbnail(bytes, size); this.thumbnailBytes += body.byteLength; }
+      this.thumbnails.set(etag, body);
+      while (this.thumbnails.size > 64 || this.thumbnailBytes > 16 * 1024 * 1024) {
+        const oldest = this.thumbnails.keys().next().value!; this.thumbnailBytes -= this.thumbnails.get(oldest)!.byteLength; this.thumbnails.delete(oldest);
+      }
+      return new Response(body, { headers: imageHeaders });
+    });
+    register('/api/airp/image-asset', ['GET'], 'buffered', async request => {
+      if (!this.images) throw new ContractError('剧情生图服务不可用');
+      const query = new URL(request.url).searchParams;
+      const kind = enumValue(['reference', 'artist-preview', 'vibe-thumb'] as const)(query.get('kind'));
+      const image = this.images.imageAsset(kind, stringValue(query.get('id')));
+      return new Response(image.bytes, { headers: { ...headers, 'Content-Type': image.mediaType } });
+    });
+    register('/api/airp/image-upload', ['POST'], 'streaming', async request => {
+      if (!this.images) throw new ContractError('剧情生图服务不可用');
+      const query = new URL(request.url).searchParams;
+      const kind = enumValue(['reference', 'artist-preview', 'vibe-thumb'] as const)(query.get('kind'));
+      const bytes = await readUpload(request, '图片超过 32 MiB');
+      if (!bytes?.byteLength) throw new ContractError('上传图片为空');
+      const tags = arrayOf(stringValue)(JSON.parse(query.get('tags') ?? '[]'));
+      const value = await this.images.upload({ kind, id: query.get('id') ?? undefined, name: query.get('name') ?? '', group: query.get('group') ?? '', tags, bytes });
+      return Response.json({ ok: true, value }, { headers });
+    });
     register('/api/airp/rpc', ['POST'], 'buffered', async request => {
       const { snapshotCache, ...body } = objectValue(await readJson(request));
       const sessionWindow = typeof body.op === 'string' && usesSessionWindow(body.op);
@@ -118,6 +161,15 @@ export class Routes {
       const signal = AbortSignal.any([request.signal, this.shutdown.signal]);
       let value: unknown;
       switch (rpc.op) {
+        case 'image.getSettings': case 'image.saveSettings': case 'image.testChannel': case 'image.listAvailableModels':
+        case 'image.planMessage': case 'image.generateSlot': case 'image.updateSlotPrompt': case 'image.rewriteSlotPrompt':
+        case 'image.selectSlotRender': case 'image.deleteSlot': case 'image.cancelJob': case 'image.runtimeStatus':
+        case 'image.getRenderMeta': case 'image.listGallery': case 'image.deleteGalleryRenders': case 'image.listAppearances':
+        case 'image.saveAppearance': case 'image.deleteAppearance': case 'image.rollbackAppearance': case 'image.promoteAppearance':
+        case 'image.listReferences': case 'image.deleteReference': case 'image.extractAppearanceFromReference':
+          if (!this.images) throw new ContractError('剧情生图服务不可用');
+          value = await this.images.handle(rpc, signal);
+          break;
         case 'messageRuntime': {
           const { op: _op, ...input } = rpc;
           value = await this.sessions.messageRuntime(input, signal);

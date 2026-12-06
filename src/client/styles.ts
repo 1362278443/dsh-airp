@@ -10,6 +10,8 @@ import { variableStyles } from './session/session-variable-styles.js';
 import { recordStyles } from './session/session-record-styles.js';
 import { statusBarStyles } from './session/status-bar-styles.js';
 import { sessionResourceStyles } from './session/session-resource-styles.js';
+import { imageStyles } from './images/image-styles.js';
+import { scrollStyles } from './ui/scroll-styles.js';
 
 export const styles = [
   tokensStyles,
@@ -24,4 +26,6 @@ export const styles = [
   sessionResourceStyles,
   pageLayoutStyles,
   characterEditorStyles,
+  imageStyles,
+  scrollStyles,
 ].join('\n');

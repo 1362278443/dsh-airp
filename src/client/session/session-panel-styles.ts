@@ -30,8 +30,7 @@ export const sessionPanelStyles = `
   overflow-y: auto;
   overflow-x: hidden;
   overscroll-behavior: contain;
-  scrollbar-gutter: stable;
-  padding: 2px 4px 4px 0;
+  padding: 2px 0 4px;
   font-size: 14px;
   line-height: 22px;
 }

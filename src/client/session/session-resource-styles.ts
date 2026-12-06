@@ -12,6 +12,7 @@ export const sessionResourceStyles = `
   overflow: auto;
   overscroll-behavior: contain;
   padding: 12px;
+  --airp-scroll-content-inset: 12px;
 }
 .airp-session-resource-hint {
   margin: 0 0 8px;

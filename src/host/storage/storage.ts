@@ -69,6 +69,8 @@ import {
 } from './sqlite-schema.js';
 import type { Row } from './sqlite-schema.js';
 import { SESSION_WINDOW_LIMIT } from '../../shared/core/protocol.js';
+import { validateSessionCharAppearanceBaseline } from '../../shared/images/index.js';
+import type { SessionCharAppearanceBaseline } from '../../shared/images/index.js';
 export { RevisionConflict } from './file-json.js';
 export { DEFAULT_SETTINGS } from './sqlite-schema.js';
 export interface StorageSnapshot {
@@ -718,6 +720,44 @@ export class Storage {
   }
   private touchSession(sessionId: string): void {
     this.db.prepare('UPDATE sessions SET revision=revision+1,updated_at=? WHERE id=?').run(Date.now(), sessionId);
+  }
+  /** Image metadata can change during a turn without invalidating its story checkpoint. */
+  private touchImageSession(sessionId: string, changedMessageId?: string): void {
+    const before = this.getSession(sessionId);
+    this.touchSession(sessionId);
+    if (!before.activeAttemptId) return;
+    const attempt = this.findAttempt(before.activeAttemptId);
+    if (attempt?.status !== 'running' || attempt.startedRevision !== before.revision) return;
+    attempt.startedRevision = before.revision + 1;
+    if (attempt.execution) {
+      attempt.execution.sessionRevision = typeof attempt.execution.sessionRevision === 'number' ? attempt.execution.sessionRevision + 1 : attempt.startedRevision;
+      const revisions = attempt.execution.messageRevisions;
+      if (changedMessageId && revisions && typeof revisions === 'object' && !Array.isArray(revisions) && typeof revisions[changedMessageId] === 'number')
+        revisions[changedMessageId] += 1;
+    }
+    this.saveAttempt(attempt);
+  }
+  updateCandidateImageExtra(sessionId: string, messageId: string, candidateId: string, updater: (extra: JsonObject) => JsonObject): void {
+    this.transaction(() => {
+      const message = this.getMessage(sessionId, messageId);
+      if (message.role !== 'assistant' || !message.candidates.some(candidate => candidate.id === candidateId))
+        throw new ContractError('候选不存在', 'not-found');
+      const row = this.db.prepare('SELECT body_json FROM candidates WHERE id=? AND message_id=?').get(candidateId, messageId)!;
+      const body = jsonObject(JSON.parse(String(row.body_json)));
+      body.extra = jsonObject(updater(body.extra === undefined ? {} : jsonObject(body.extra)));
+      this.db.prepare('UPDATE candidates SET body_json=? WHERE id=? AND message_id=?').run(JSON.stringify(body), candidateId, messageId);
+      this.db.prepare('UPDATE messages SET revision=revision+1 WHERE id=? AND session_id=?').run(messageId, sessionId);
+      this.touchImageSession(sessionId, messageId);
+    });
+  }
+  updateSessionCharTags(sessionId: string, baseline: SessionCharAppearanceBaseline): void {
+    const value = validateSessionCharAppearanceBaseline(baseline);
+    this.transaction(() => {
+      const session = this.getSession(sessionId);
+      session.imageCharTags = jsonObject(value);
+      this.db.prepare('UPDATE sessions SET json=? WHERE id=?').run(this.sessionJson(session), sessionId);
+      this.touchImageSession(sessionId);
+    });
   }
   private assertMessageMutable(sessionId: string, allowActiveAttempt = false): void {
     if (this.getSession(sessionId).activeAttemptId && !allowActiveAttempt)

@@ -10,6 +10,9 @@ import { Generation } from './host/generation/generation.js';
 import { ModelBridge } from './host/generation/model-bridge.js';
 import { Routes } from './host/bridge/routes.js';
 import { HostNativeBridge } from './host/bridge/native-bridge.js';
+import type {} from '@deepseek-ai/dsh-credentials';
+import type {} from '@deepseek-ai/dsh-attachment';
+import { ImageService } from './host/images/service.js';
 
 export const inject = [
   'connection',
@@ -38,15 +41,28 @@ export async function apply(ctx: Context): Promise<void> {
   const assets = new AssetService(storage, previewRunner);
   const models = new ModelBridge(ctx);
   const sessions = new Sessions(storage, assets, runner, models);
-  const generation = new Generation(storage, runner, models, sessions);
-  const native = new HostNativeBridge(ctx, storage, sessions, generation);
-  const routes = new Routes(ctx, storage, assets, sessions, generation, native, previewRunner);
+  let images: ImageService;
+  let native: HostNativeBridge;
+  const generation = new Generation(storage, runner, models, sessions, (sessionId, messageId, candidateId) => images.onCandidateSettled(sessionId, messageId, candidateId));
+  const attachments = ctx.get('attachments');
+  images = new ImageService(storage, {
+    completeAuxiliary: input => models.completeAuxiliary(input),
+    listAvailableModels: () => models.listAvailableModels(),
+    defaultSelection: () => models.defaultSelection(),
+    credentials: ctx.get('credentials'),
+    ...(attachments ? { saveAttachmentImage: input => attachments.saveImage(input) } : {}),
+    onSessionMutated: sessionId => native.sync(sessionId),
+  });
+  native = new HostNativeBridge(ctx, storage, sessions, generation, images);
+  const routes = new Routes(ctx, storage, assets, sessions, generation, native, previewRunner, images);
   try {
     await assets.ensureDefaults();
     await native.register();
+    await images.initialize();
     routes.register();
   } catch (error) {
     await routes.close();
+    await images.close();
     await previewRunner.close();
     await runner.close();
     storage.close();
@@ -54,6 +70,7 @@ export async function apply(ctx: Context): Promise<void> {
   }
   ctx.effect(() => async () => {
     await routes.close();
+    await images.close();
     await previewRunner.close();
     await runner.close();
     storage.close();

@@ -57,6 +57,7 @@ export class Generation {
     private readonly runner: CompatRunner,
     private readonly models: ModelBridge,
     private readonly sessions: Sessions,
+    onCandidateSettled?: (sessionId: string, messageId: string, candidateId: string) => void | Promise<void>,
   ) {
     this.settlement = new GenerationSettlement(
       storage,
@@ -67,6 +68,7 @@ export class Generation {
           ? owner.withGlobals(operation)
           : storage.withGlobalsLock(operation, signal);
       },
+      onCandidateSettled,
     );
   }
 
@@ -514,10 +516,10 @@ export class Generation {
     reason?: string,
     signal?: AbortSignal,
   ): Promise<void> {
-    const working = run.working,
-      attempt = run.attempt,
-      checkpoint = working.checkpoint;
+    const working = run.working, attempt = run.attempt;
     if (!working.canWrite()) return;
+    const checkpoint = working.checkpoint, startedRevision = attempt.startedRevision;
+    const messageRevisions = checkpoint.messageRevisions ?? Object.fromEntries(this.storage.getMessagesForPrompt(attempt.sessionId).map(message => [message.id, message.revision]));
     const processingSignal = signal ? AbortSignal.any([working.signal, signal]) : working.signal;
     const { raw, output, hold, state } = checkpoint.body;
     const session = this.storage.getSession(attempt.sessionId);
@@ -525,9 +527,7 @@ export class Generation {
       sessionId: attempt.sessionId,
       sessionRevision: checkpoint.sessionRevision ?? attempt.startedRevision,
       globalsRevision: checkpoint.globals.revision,
-      messageRevisions:
-        checkpoint.messageRevisions ??
-        Object.fromEntries(this.storage.getMessagesForPrompt(attempt.sessionId).map(m => [m.id, m.revision])),
+      messageRevisions,
       state: { values: working.state.values, ...(working.state.mvu ? { mvu: working.state.mvu } : {}) },
       globals: checkpoint.globals.values,
       templateState: checkpoint.templateState,
@@ -653,8 +653,18 @@ export class Generation {
         current.globals.values = outputGlobals;
       }
       if (result.variables) {
-        current.sessionRevision = result.variables.sessionRevision;
-        if (result.variables.messageRevisions) current.messageRevisions = result.variables.messageRevisions;
+        // VM revisions include simulated writes; SQL startedRevision alone is the
+        // canonical fence. Carry image-only deltas that arrived while this worker
+        // was running, without accepting an unrelated canonical edit.
+        if (this.storage.getSession(attempt.sessionId).revision !== attempt.startedRevision)
+          throw new ContractError('生成正文检查点版本已变化', 'storage-error');
+        current.sessionRevision = result.variables.sessionRevision + (attempt.startedRevision - startedRevision);
+        if (result.variables.messageRevisions) {
+          const revisions = current.messageRevisions ?? {};
+          for (const [id, revision] of Object.entries(result.variables.messageRevisions))
+            revisions[id] = revision + ((revisions[id] ?? messageRevisions[id] ?? revision) - (messageRevisions[id] ?? revision));
+          current.messageRevisions = revisions;
+        }
         if (result.variables.resourceVariables) current.resourceVariables = result.variables.resourceVariables;
         if (result.variables.resourceWrites) current.resourceWrites = result.variables.resourceWrites;
         if (result.variables.resourceSuccessCount !== undefined)

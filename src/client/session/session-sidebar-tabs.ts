@@ -32,8 +32,8 @@ interface SidebarRightTabRegistry {
   }): () => void;
 }
 
-export function installSessionSidebarTab(ctx: Context, tab: SidebarTab): void {
-  ctx.inject(['sidebarRightTabs' as never], scope => {
+export function installSessionSidebarTab(ctx: Context, tab: SidebarTab): () => void {
+  const fiber = ctx.inject(['sidebarRightTabs' as never], scope => {
     const registry = scope.get('sidebarRightTabs' as never) as SidebarRightTabRegistry | undefined;
     if (!registry) return;
     scope.effect(() => registry.register({
@@ -53,6 +53,9 @@ export function installSessionSidebarTab(ctx: Context, tab: SidebarTab): void {
     register('sidebar.right.pane.tab', tab.body);
     if (tab.tabTitle) register('sidebar.right.pane.tab.title', tab.tabTitle);
   });
+  return () => {
+    fiber.dispose();
+  };
 }
 
 export function sessionSidebar(ctx: Context): { openTab(id: string): void } | undefined {

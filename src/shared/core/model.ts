@@ -149,6 +149,7 @@ export interface SessionData {
   variableDefinition: VariableDefinition;
   initialization: SessionInitialization;
   forkedFrom?: { sessionId: string; messageId: string };
+  imageCharTags?: JsonObject;
 }
 export interface Session extends SessionData {
   id: string;

@@ -23,6 +23,16 @@ import {
   validateGenerationFinish,
   validateSettingsData,
 } from './model.js';
+import { recordOf, validateModelSelection } from './model.js';
+import type { ModelSelection } from './model.js';
+import {
+  imageBackendKindValue, validateImageSettingsData, validateCharacterAppearanceEntry,
+} from '../images/index.js';
+import type {
+  CharacterAppearanceEntry, CharacterAppearanceFields, CharAppearanceFloorDelta, GalleryRenderRecord,
+  GenerationMeta, GenerateImageArgs, IllustrationSlot, ImageBackendKind, ImageJobStatus,
+  ImageSettingsData, ReferenceImageEntry, SessionCharAppearanceBaseline,
+} from '../images/index.js';
 import { validateMvuRuntimeMetadata } from './model.js';
 import type { SessionTurnOutlineEntry } from './turn-outline.js';
 export type { SessionTurnOutlineEntry } from './turn-outline.js';
@@ -73,7 +83,13 @@ import type { RegexCatalog, RegexSaveInput } from '../resources/regex-management
 import type { PresetLabInput, PresetLabResult } from '../preset/preset-lab.js';
 import type { VariableRuntimeState } from './model.js';
 import type { VariableDefinitionView } from '../variables/variable-definition-view.js';
+export type ImageAuxiliaryPurpose = 'dsh-airp-image-plan' | 'dsh-airp-image-rewrite' | 'dsh-airp-image-appearance-extraction';
 declare module '@deepseek-ai/dsh-llm' {
+  interface LlmRequestPurposeMap {
+    'dsh-airp-image-plan': unknown;
+    'dsh-airp-image-rewrite': unknown;
+    'dsh-airp-image-appearance-extraction': unknown;
+  }
   interface MessageSourceMap {
     'dsh-airp-projection': { kind: 'dsh-airp-projection' };
     'dsh-airp-operation': {
@@ -102,6 +118,7 @@ export interface NativeMessageMarker {
   action?: GenerationAction;
   nativeAttemptId?: string;
   targetMessageId?: string;
+  targetCandidateId?: string;
   settlement?: NativeGenerationSettlement;
 }
 export interface NativeProjectionRevision {
@@ -237,7 +254,47 @@ export interface CharacterVariablePreview {
   definition: VariableDefinitionView;
   sources: Array<{ id: string; name: string; entries: Array<{ key: string; title: string }> }>;
 }
-export interface RpcOperations {
+export interface ImageMessageTarget { sessionId: string; messageId: string; candidateId: string }
+export interface ImageSlotTarget extends ImageMessageTarget { slotId: string }
+export interface ImagePlanResult extends ImageMessageTarget { key: string; slotIds: string[]; completedAt: number; error?: string }
+export interface ImageRuntimeStatus {
+  jobs: ImageJobStatus[];
+  slots: Array<ImageMessageTarget & { sessionRevision: number; slots: IllustrationSlot[] }>;
+  planResults: ImagePlanResult[];
+}
+export interface AppearanceDelta { messageId: string; candidateId: string; delta: CharAppearanceFloorDelta }
+export interface AppearanceLayers {
+  global: Record<string, CharacterAppearanceEntry>;
+  baseline: SessionCharAppearanceBaseline;
+  deltas: AppearanceDelta[];
+}
+export interface ImageRpcOperations {
+  'image.getSettings': { request: Record<string, never>; result: { settings: ImageSettingsData; revision: string } };
+  'image.saveSettings': { request: { settings: ImageSettingsData; expectedRevision: string; secrets?: Record<string, string>; clearSecrets?: string[] }; result: { settings: ImageSettingsData; revision: string } };
+  'image.testChannel': { request: { backend: ImageBackendKind; channelId?: string }; result: { ok: boolean; message: string } };
+  'image.listAvailableModels': { request: Record<string, never>; result: { models: Array<ModelSelection & { label?: string }> } };
+  'image.comfyCatalog': { request: Record<string, never>; result: { options: { checkpoints: string[]; vaes: string[]; clips: string[]; loras: string[]; samplers: string[]; schedulers: string[] } } };
+  'image.planMessage': { request: ImageMessageTarget & { instruction?: string }; result: { jobs: ImageJobStatus[] } };
+  'image.generateSlot': { request: ImageSlotTarget; result: { jobs: ImageJobStatus[] } };
+  'image.updateSlotPrompt': { request: ImageSlotTarget & GenerateImageArgs; result: { slot: IllustrationSlot } };
+  'image.rewriteSlotPrompt': { request: ImageSlotTarget & { instruction?: string }; result: { slot: IllustrationSlot } };
+  'image.selectSlotRender': { request: ImageSlotTarget & { renderId: string }; result: { slot: IllustrationSlot } };
+  'image.deleteSlot': { request: ImageSlotTarget; result: { ok: boolean } };
+  'image.cancelJob': { request: { key: string }; result: { ok: boolean } };
+  'image.runtimeStatus': { request: { sessionId?: string }; result: ImageRuntimeStatus };
+  'image.getRenderMeta': { request: { renderId: string }; result: { meta: GenerationMeta } };
+  'image.listGallery': { request: { sessionId?: string; characterId?: string }; result: { renders: GalleryRenderRecord[] } };
+  'image.deleteGalleryRenders': { request: { renderIds: string[] }; result: { deleted: string[] } };
+  'image.listAppearances': { request: { sessionId: string }; result: AppearanceLayers };
+  'image.saveAppearance': { request: { sessionId?: string; entry: CharacterAppearanceEntry }; result: { entry: CharacterAppearanceEntry } };
+  'image.deleteAppearance': { request: { sessionId?: string; scope: 'global' | 'session'; name: string }; result: { ok: boolean } };
+  'image.rollbackAppearance': { request: ImageMessageTarget & { opIndex: number }; result: { ok: boolean } };
+  'image.promoteAppearance': { request: { sessionId: string; name: string }; result: { entry: CharacterAppearanceEntry } };
+  'image.listReferences': { request: Record<string, never>; result: { references: ReferenceImageEntry[] } };
+  'image.deleteReference': { request: { id: string }; result: { ok: boolean } };
+  'image.extractAppearanceFromReference': { request: { referenceId: string; name?: string; model?: ModelSelection }; result: { fields: CharacterAppearanceFields } };
+}
+export interface RpcOperations extends ImageRpcOperations {
   messageRuntime: { request: MessageRuntimeRequest; result: MessageRuntimeResult };
   getRuntimeHistoryPage: {
     request: { sessionId: string; expectedRevision: number; beforePosition: number };
@@ -335,7 +392,8 @@ export interface RpcOperations {
   'variables.replace': { request: VariableReplaceRequest & { sessionId?: string }; result: VariableWriteResult };
 }
 export type RpcOperation = keyof RpcOperations;
-export type RpcRequest = { [K in RpcOperation]: { op: K } & RpcOperations[K]['request'] }[RpcOperation];
+type RpcInput<K extends RpcOperation> = RpcOperations[K]['request'] extends Record<string, never> ? { op: K } : { op: K } & RpcOperations[K]['request'];
+export type RpcRequest = { [K in RpcOperation]: RpcInput<K> }[RpcOperation];
 export type ApiResponse<T> = { ok: true; value: T } | { ok: false; error: ApiError };
 export type GenerationEvent =
   | { type: 'started'; attemptId: string; revision: number }
@@ -391,6 +449,9 @@ export const API_PATHS = {
   asset: 'api/airp/asset',
   cover: 'api/airp/cover',
   exportMany: 'api/airp/export-many',
+  generatedImage: 'api/airp/generated-image',
+  imageAsset: 'api/airp/image-asset',
+  imageUpload: 'api/airp/image-upload',
 } as const;
 export const validateSessionView = objectOf<SessionView>({
   session: validateSession,
@@ -481,7 +542,33 @@ export const validateSessionWindowBase = objectOf<SessionWindowBase>({
   globalsHash: candidateHash,
   turnOutlineHash: optional(candidateHash),
 });
-const rpcValidators: { [K in RpcOperation]: Validator<{ op: K } & RpcOperations[K]['request']> } = {
+const imageMessageTarget = { sessionId: sessionIdValue, messageId: uuidValue, candidateId: uuidValue };
+const imageSlotTarget = { ...imageMessageTarget, slotId: uuidValue };
+const rpcValidators: { [K in RpcOperation]: Validator<RpcInput<K>> } = {
+  'image.getSettings': objectOf({ op: literalValue('image.getSettings') }),
+  'image.saveSettings': objectOf({ op: literalValue('image.saveSettings'), settings: validateImageSettingsData, expectedRevision: stringValue, secrets: optional(recordOf(stringValue)), clearSecrets: optional(arrayOf(stringValue)) }),
+  'image.testChannel': objectOf({ op: literalValue('image.testChannel'), backend: imageBackendKindValue, channelId: optional(stringValue) }),
+  'image.listAvailableModels': objectOf({ op: literalValue('image.listAvailableModels') }),
+  'image.comfyCatalog': objectOf({ op: literalValue('image.comfyCatalog') }),
+  'image.planMessage': objectOf({ op: literalValue('image.planMessage'), ...imageMessageTarget, instruction: optional(stringValue) }),
+  'image.generateSlot': objectOf({ op: literalValue('image.generateSlot'), ...imageSlotTarget }),
+  'image.updateSlotPrompt': objectOf({ op: literalValue('image.updateSlotPrompt'), ...imageSlotTarget, prompt: stringValue, negative: optional(stringValue), characters: optional(arrayOf(objectOf({ name: stringValue, prompt: stringValue }))), paragraph: optional(stringValue) }),
+  'image.rewriteSlotPrompt': objectOf({ op: literalValue('image.rewriteSlotPrompt'), ...imageSlotTarget, instruction: optional(stringValue) }),
+  'image.selectSlotRender': objectOf({ op: literalValue('image.selectSlotRender'), ...imageSlotTarget, renderId: uuidValue }),
+  'image.deleteSlot': objectOf({ op: literalValue('image.deleteSlot'), ...imageSlotTarget }),
+  'image.cancelJob': objectOf({ op: literalValue('image.cancelJob'), key: stringValue }),
+  'image.runtimeStatus': objectOf({ op: literalValue('image.runtimeStatus'), sessionId: optional(sessionIdValue) }),
+  'image.getRenderMeta': objectOf({ op: literalValue('image.getRenderMeta'), renderId: uuidValue }),
+  'image.listGallery': objectOf({ op: literalValue('image.listGallery'), sessionId: optional(sessionIdValue), characterId: optional(uuidValue) }),
+  'image.deleteGalleryRenders': objectOf({ op: literalValue('image.deleteGalleryRenders'), renderIds: arrayOf(uuidValue) }),
+  'image.listAppearances': objectOf({ op: literalValue('image.listAppearances'), sessionId: sessionIdValue }),
+  'image.saveAppearance': objectOf({ op: literalValue('image.saveAppearance'), sessionId: optional(sessionIdValue), entry: validateCharacterAppearanceEntry }),
+  'image.deleteAppearance': objectOf({ op: literalValue('image.deleteAppearance'), sessionId: optional(sessionIdValue), scope: enumValue(['global', 'session'] as const), name: stringValue }),
+  'image.rollbackAppearance': objectOf({ op: literalValue('image.rollbackAppearance'), ...imageMessageTarget, opIndex: nonnegativeInteger }),
+  'image.promoteAppearance': objectOf({ op: literalValue('image.promoteAppearance'), sessionId: sessionIdValue, name: stringValue }),
+  'image.listReferences': objectOf({ op: literalValue('image.listReferences') }),
+  'image.deleteReference': objectOf({ op: literalValue('image.deleteReference'), id: uuidValue }),
+  'image.extractAppearanceFromReference': objectOf({ op: literalValue('image.extractAppearanceFromReference'), referenceId: uuidValue, name: optional(stringValue), model: optional(validateModelSelection) }),
   messageRuntime: objectOf({
     op: literalValue('messageRuntime'),
     ...sessionCas,

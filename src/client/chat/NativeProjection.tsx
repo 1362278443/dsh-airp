@@ -1,5 +1,5 @@
 import { UserMessageBubble } from '@deepseek-ai/dsh-client-ui-primitives';
-import { cloneElement, useCallback, useMemo, useSyncExternalStore } from 'react';
+import { cloneElement, useCallback, useEffect, useMemo, useSyncExternalStore } from 'react';
 import type { ComponentType, ReactElement } from 'react';
 import type { Context } from '@deepseek-ai/cordis';
 import type { SessionEventLike, SessionEventSource, SessionSnapshot } from '@deepseek-ai/dsh-api-session-controller/client';
@@ -18,6 +18,7 @@ import type { AssistantBlock, ConversationSnapshot } from '@deepseek-ai/dsh-clie
 import type { StoredEntry } from '@deepseek-ai/dsh-client-ui-slots';
 import type { MessageId } from '@deepseek-ai/dsh-llm/brand';
 import type { SessionId, SessionSeq } from '@deepseek-ai/dsh-session/types';
+import type { ImageAttachmentRef } from '@deepseek-ai/dsh-attachment';
 import type { RuntimeSnapshot } from '../../shared/core/message-runtime.js';
 import type { DisplayMessage } from '../../shared/core/compat.js';
 import type { NativeMessageMarker, NativeProjectionRevision, SessionView } from '../../shared/core/protocol.js';
@@ -32,6 +33,8 @@ import { MessageContent } from './MessageContent.js';
 import { composeNativeUserFactory } from './native-content-composer.js';
 import { MessageActions, MessageActionIcons } from './MessageActions.js';
 import { insertNativeActions, nativeUserBubble } from './native-user-actions.js';
+import { imageAttachmentTarget, illustrationBlock, illustrationSlots, projectIllustrations, runtimeIllustrations } from '../images/image-projection.js';
+import { generatedImageUrl, useImageState, type ImageController, type ImageMessageTarget } from '../images/image-controller.js';
 import {
   EMPTY_NAVIGATION_MODEL,
   activeStreamingMarker,
@@ -51,6 +54,7 @@ const staticDisclosureReset = {
 };
 const EMPTY_STRING_LIST: readonly string[] = [];
 const EMPTY_STUB_NODES: ReadonlyMap<string, ChatNode> = new Map();
+const liveIllustrationTargets = new WeakMap<ChatNode, ImageMessageTarget>();
 
 function restoreComposerDraft(ctx: Context, sessionId: string, text: string): void {
   const binding = ctx.sessions.binding(sessionId as SessionId);
@@ -91,7 +95,7 @@ function projectionMessage(event: SessionEventLike): NativeMessageMarker | null 
     typeof value.deleted !== 'boolean'
   )
     return null;
-  for (const id of [value.nativeAttemptId, value.attemptId, value.targetMessageId])
+  for (const id of [value.nativeAttemptId, value.attemptId, value.targetMessageId, value.targetCandidateId])
     if (id !== undefined && typeof id !== 'string') return null;
   if (value.action !== undefined) {
     try {
@@ -237,7 +241,7 @@ function decorateChatView(ctx: Context, controller: Controller): void {
   });
 }
 
-function decorateChatFlow(ctx: Context, controller: Controller): void {
+function decorateChatFlow(ctx: Context, controller: Controller, imageController: ImageController): void {
   ctx.slots.inject('conversation.chat.flow', () => {
     let installed: { entry: StoredEntry; original: unknown; component: unknown } | null = null;
     const refresh = (owner = ctx) => {
@@ -259,7 +263,7 @@ function decorateChatFlow(ctx: Context, controller: Controller): void {
       const Component = (props: ChatFlowSlotProps) => {
         const state = useSyncExternalStore(controller.subscribe, controller.snapshot);
         if (!controller.owns(props.sessionId)) return <Original {...props} />;
-        return <AirpChatFlow {...props} Original={Original} controller={controller} ctx={ctx} state={state} />;
+        return <AirpChatFlow {...props} Original={Original} controller={controller} imageController={imageController} ctx={ctx} state={state} />;
       };
       entry.component = Component;
       installed = { entry, original: Original, component: Component };
@@ -284,9 +288,9 @@ function decorateChatFlow(ctx: Context, controller: Controller): void {
  * Canonical AIRP messages render directly inside native ChatFlow and drive
  * DSH's native TurnNavigator via ChatView; DSH owns live streaming chunks.
  */
-export function installNativeProjection(ctx: Context, controller: Controller): void {
+export function installNativeProjection(ctx: Context, controller: Controller, imageController: ImageController): void {
   decorateChatView(ctx, controller);
-  decorateChatFlow(ctx, controller);
+  decorateChatFlow(ctx, controller, imageController);
   // Decorate native renderers without replacing their icon rows or child slots.
   ctx.slots.inject('conversation.chat.node', () => {
     const installed = new Map<string, { entry: StoredEntry; original: unknown; component: unknown }>();
@@ -341,7 +345,7 @@ export function installNativeProjection(ctx: Context, controller: Controller): v
         const Original = entry.component as ComponentType<ChatNodeViewProps>;
         const Component = (props: ChatNodeViewProps) => {
           if (passthrough) return <Original {...props} />;
-          return <CanonicalNode {...props} controller={controller} Original={Original} ctx={ctx} />;
+          return <CanonicalNode {...props} controller={controller} imageController={imageController} Original={Original} ctx={ctx} />;
         };
         entry.component = Component;
         installed.set(key, { entry, original: Original, component: Component });
@@ -427,7 +431,9 @@ function AirpChatView({
   const useAirpProjection = useCallback<ChatViewSlotProps['useProjection']>(
     ((key: Parameters<ChatViewSlotProps['useProjection']>[0]) => {
       const nativeValue = props.useProjection(key);
-      return key === 'turnOutline' ? nav.wireOutline : nativeValue;
+      // The installed ChatView requests turnOutline, which its published projection map omits.
+      const projectionName: string = key;
+      return projectionName === 'turnOutline' ? nav.wireOutline : nativeValue;
     }) as ChatViewSlotProps['useProjection'],
     [props.useProjection, nav.wireOutline],
   );
@@ -454,26 +460,35 @@ function AirpChatView({
   );
 }
 
+
 function AirpChatFlow({
   Original,
   controller,
+  imageController,
   ctx,
   state,
   ...props
 }: ChatFlowSlotProps & {
   Original: ComponentType<ChatFlowSlotProps>;
   controller: Controller;
+  imageController: ImageController;
   ctx: Context;
   state: PageState;
 }) {
   const current: SessionView | null = state.current?.session.id === props.sessionId ? state.current : null;
+  const imageState = useImageState(imageController);
   const markers = useNativeMarkers(ctx, props.sessionId);
   const nativeSnapshot = props.useChat((snapshot: ChatSnapshot) => snapshot);
   const nativeRunning = props.useSession(
     (session: SessionSnapshot) => session.running || session.awaitingFirstTurn || session.pendingSubmissions.length > 0,
   );
+  useEffect(() => {
+    imageController.observeNativeRun(props.sessionId, nativeRunning);
+    return () => imageController.observeNativeRun(props.sessionId, false);
+  }, [imageController, props.sessionId, nativeRunning]);
   const streaming = useMemo(() => activeStreamingMarker(markers, props.sessionId), [markers, props.sessionId]);
   const settledRev = useMemo(() => latestSettlementRevision(markers, props.sessionId), [markers, props.sessionId]);
+  useEffect(() => { void imageController.refreshRuntime(props.sessionId); }, [imageController, props.sessionId, current?.session.revision, settledRev]);
   const awaitingCanonicalCatchup =
     settledRev !== undefined && (!current || current.session.revision < settledRev);
   const showLive = nativeRunning || awaitingCanonicalCatchup;
@@ -511,7 +526,10 @@ function AirpChatFlow({
       openFile: props.openFile,
       inspectCall: props.inspectCall,
       forkAt: props.forkAt,
-      loadImage: props.loadImage,
+      loadImage: Object.assign(
+        (attachment: ImageAttachmentRef) => imageAttachmentTarget(attachment) ? Promise.resolve(generatedImageUrl(attachment.attachmentId)) : props.loadImage(attachment),
+        { peek: (attachment: ImageAttachmentRef) => imageAttachmentTarget(attachment) ? generatedImageUrl(attachment.attachmentId) : props.loadImage.peek?.(attachment) },
+      ),
     }),
     [props.cwd, props.openFile, props.inspectCall, props.forkAt, props.loadImage],
   );
@@ -570,7 +588,9 @@ function AirpChatFlow({
       const reasoning = display?.reasoning ?? candidate.reasoning ?? '';
       const blocks: AssistantBlock[] = [];
       if (reasoning) blocks.push({ kind: 'reasoning', text: reasoning });
-      blocks.push({ kind: 'text', text });
+      const target = { sessionId: props.sessionId, messageId: message.id, candidateId: candidate.id };
+      const slots = runtimeIllustrations(imageState.slots, target, current.session.revision) ?? illustrationSlots(candidate.extra?.airpImages);
+      blocks.push(...projectIllustrations(text, slots, target, imageState.missingRenders));
 
       const turnLocation = syntheticTurnLocation(turnIndex);
       const finalNode = {
@@ -674,6 +694,24 @@ function AirpChatFlow({
     <>
       {canonicalRows}
       <Original {...props} entries={liveEntries} />
+      {imageState.slots.filter(item => item.sessionId === props.sessionId && showLive && streaming?.targetMessageId === item.messageId && streaming?.targetCandidateId === item.candidateId).map(item => {
+        const turn = liveTurn ?? 1;
+        const turnLocation = syntheticTurnLocation(turn);
+        const node: ChatNode<'assistant-step'> = {
+          key: `airp-illustrations:${item.messageId}:${item.candidateId}`, id: item.messageId,
+          kind: 'assistant-step', target: 'chat', anchorSeq: 0,
+          location: { kind: 'turn', turn: turnLocation }, visibility: 'visible',
+          data: {
+            status: 'settled', turn, step: 1, time: current?.session.createdAt ?? 0,
+            blocks: item.slots.map(slot => illustrationBlock(slot, { ...item, slotId: slot.id }, imageState.missingRenders)),
+          },
+        };
+        liveIllustrationTargets.set(node, item);
+        const hookContext: ChatNodeHookContext = { turnData: turnLocation.data, disclosureReset: staticDisclosureReset, useGroupAction: props.useGroupAction };
+        return <div key={`${item.messageId}:${item.candidateId}`} data-airp-live-illustrations>
+          {props.renderSlot('conversation.chat.node', { ...nodeOwner, node }, { entryKey: 'assistant-step', hookContext })}
+        </div>;
+      })}
     </>
   );
 }
@@ -681,11 +719,12 @@ function AirpChatFlow({
 function CanonicalNode(
   props: ChatNodeViewProps & {
     controller: Controller;
+    imageController: ImageController;
     Original: ComponentType<ChatNodeViewProps>;
     ctx: Context;
   },
 ) {
-  const { controller, Original, ctx, ...nativeProps } = props;
+  const { controller, imageController, Original, ctx, ...nativeProps } = props;
   const state = useSyncExternalStore(controller.subscribe, controller.snapshot);
   const owned = controller.owns(props.sessionId);
   const native: ChatNodeViewProps =
@@ -709,6 +748,9 @@ function CanonicalNode(
     return null;
   if (!owned) return <Original {...native} />;
   if (native.node.kind === 'turn-process') return null;
+  const liveTarget = liveIllustrationTargets.get(native.node);
+  if (liveTarget) return <NativeMessageContent Original={Original} controller={controller} imageController={imageController}
+    sessionId={liveTarget.sessionId} messageId={liveTarget.messageId} candidateId={liveTarget.candidateId} native={native} />;
 
   const isCanonicalRow = native.node.key.startsWith(AIRP_ROW_PREFIX);
 
@@ -733,6 +775,7 @@ function CanonicalNode(
       <NativeMessageContent
         Original={Original}
         controller={controller}
+        imageController={imageController}
         sessionId={props.sessionId}
         messageId={message.id}
         candidateId={message.selectedCandidateId}

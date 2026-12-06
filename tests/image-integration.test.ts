@@ -1,0 +1,503 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { createServer } from 'node:http';
+import { EventEmitter, once } from 'node:events';
+import { randomUUID } from 'node:crypto';
+import { writeFile, readFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import { AttachmentId } from '@deepseek-ai/dsh-attachment';
+import { ToolCallId } from '@deepseek-ai/dsh-llm';
+import { Storage } from '../src/host/storage/storage.js';
+import { contentHash } from '../src/host/storage/file-json.js';
+import { inspectRaster } from '../src/host/images/raster.js';
+import type { AppearanceLayers, ImageRuntimeStatus, RpcOperations } from '../src/shared/core/protocol.js';
+import { ImageService } from '../src/host/images/service.js';
+import { HostNativeBridge } from '../src/host/bridge/native-bridge.js';
+import { ModelBridge } from '../src/host/generation/model-bridge.js';
+import { selectedCandidate } from '../src/shared/core/message.js';
+import { defaultView } from '../src/host/runtime/sessions.js';
+import { validateIllustrationSlot } from '../src/shared/images/index.js';
+import type { IllustrationSlot, ImageSettingsData } from '../src/shared/images/index.js';
+import { deriveAppearances } from '../src/shared/images/index.js';
+import { CompatRunner } from '../src/host/runtime/compat-runner.js';
+import type { CompatOperation } from '../src/shared/core/compat.js';
+import type { EvaluationStamp } from '../src/shared/core/model.js';
+import { Generation } from '../src/host/generation/generation.js';
+import { fixture as spresetFixture, toolCode } from './helpers/spreset-fixture.js';
+import type { AuxiliaryCompletionInput } from '../src/host/images/planner.js';
+import { nativeGeneration } from './helpers/native-generation.js';
+import { settlementFixture } from './helpers/generation-settlement.js';
+
+const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aN2QAAAAASUVORK5CYII=', 'base64');
+const signal = () => new AbortController().signal;
+async function endpoint() {
+  const requests: Array<Record<string, unknown>> = [], events = new EventEmitter();
+  let gate: PromiseWithResolvers<void> | undefined;
+  const server = createServer(async (req, res) => {
+    const parts: Buffer[] = []; for await (const part of req) parts.push(Buffer.from(part));
+    requests.push(JSON.parse(Buffer.concat(parts).toString())); events.emit('request-received');
+    await gate?.promise;
+    res.setHeader('Content-Type', 'application/json'); res.end(JSON.stringify({ data: [{ b64_json: png.toString('base64') }] }));
+  });
+  server.listen(0, '127.0.0.1'); await once(server, 'listening');
+  const address = server.address(); assert.ok(address && typeof address !== 'string');
+  return {
+    url: `http://127.0.0.1:${address.port}`, requests,
+    delay() { gate = Promise.withResolvers<void>(); },
+    release() { gate?.resolve(); gate = undefined; },
+    async waitForRequests(count: number, images: ImageService) {
+      const controller = new AbortController();
+      try {
+        await Promise.race([
+          (async () => { while (requests.length < count) await once(events, 'request-received', { signal: controller.signal }); })(),
+          images.idle().then(() => { assert.ok(requests.length >= count, 'image operation ended before sending its expected local request'); }),
+        ]);
+      } finally { controller.abort(); }
+    },
+    async close() { gate?.resolve(); server.closeAllConnections(); const closed = once(server, 'close'); server.close(); await closed; },
+  };
+}
+async function configure(images: ImageService, url: string, patch: Partial<ImageSettingsData> = {}) {
+  const current = await images.settings.getRedactedSettings();
+  const channelId = current.data.onlineChannels.find(channel => channel.baseUrl === url)?.id ?? randomUUID();
+  await images.settings.saveSettings({ ...current, data: { ...current.data, enabled: true, autoMode: 'off', activeBackend: 'openai-images', activeOnlineChannelId: channelId, onlineChannels: [{ id: channelId, name: 'Local', protocol: 'openai-images', baseUrl: url, model: 'local-image', authMode: 'none', width: 512, height: 768, quality: 'low', promptPresetId: current.data.promptPresets[0].id }], ...patch } });
+}
+function slots(storage: Storage, target: { sessionId: string; messageId: string; candidateId: string }): IllustrationSlot[] {
+  const message = storage.getMessage(target.sessionId, target.messageId);
+  const value = message.role === 'assistant' ? message.candidates.find(candidate => candidate.id === target.candidateId)?.extra?.airpImages : undefined;
+  return Array.isArray(value) ? value.map(item => validateIllustrationSlot(item)) : [];
+}
+async function fixture(plan: (input: AuxiliaryCompletionInput) => Promise<string> = async () => '') {
+  const f = await nativeGeneration(async function* () { yield { type: 'finish', reason: { kind: 'stop' } }; }, undefined, { registerBridge: false });
+  const images = new ImageService(f.storage, { completeAuxiliary: plan, listAvailableModels: async () => [], defaultSelection: () => f.view.session.model, onSessionMutated: () => {} });
+  const messageId = randomUUID(), candidateId = randomUUID(), sessionId = f.view.session.id;
+  f.storage.insertMessage(sessionId, { id: messageId, sessionId, position: 0, revision: 1, role: 'assistant', speaker: 'Mira', candidates: [{ id: candidateId, text: 'Mira opens the door.\n\nShe walks into the garden.', stateAfter: { values: { affinity: 20, nullable: null } }, worldInfoTiming: {}, source: 'model', createdAt: 1 }], selectedCandidateId: candidateId });
+  return { ...f, images, target: { sessionId, messageId, candidateId }, close: async () => { await images.close(); await f.close(); } };
+}
+
+for (const mode of ['manual', 'background'] as const) for (const count of [0, 2]) test(`${mode} accepts ${count} streamed tool calls and permits bounded manual replan`, async () => {
+  const http = await endpoint(); let calls = 0;
+  const f = await fixture(async input => { calls++; for (let index = 0; index < count; index++) await input.onToolCall?.('generate_image', { prompt: 'garden ' + calls + index, negative: 'blur', paragraph: 'P' + (index + 1) }); return ''; });
+  try {
+    await configure(f.images, http.url, { maxImagesPerFloor: 2, autoMode: mode === 'background' ? 'background' : 'off' });
+    if (mode === 'background') await f.images.onCandidateSettled(f.target.sessionId, f.target.messageId, f.target.candidateId);
+    else await f.images.handle({ op: 'image.planMessage', ...f.target }, signal());
+    await f.images.idle();
+    assert.equal(slots(f.storage, f.target).length, count);
+    assert.equal(http.requests.length, count);
+    if (count) {
+      const old = slots(f.storage, f.target).map(slot => slot.currentRenderId);
+      http.delay(); await f.images.handle({ op: 'image.planMessage', ...f.target, instruction: 'Reselect scenes' }, signal());
+      await http.waitForRequests(count + 1, f.images);
+      assert.deepEqual(slots(f.storage, f.target).map(slot => slot.currentRenderId), old);
+      http.release(); await f.images.idle();
+      assert.equal(slots(f.storage, f.target).length, count);
+      assert.equal(http.requests.length, count * 2);
+      const record = slots(f.storage, f.target)[0].renders.at(-1)!;
+      assert.equal(record.mediaType, 'image/png'); assert.equal(record.width, 1); assert.equal(record.height, 1); assert.equal(record.bytes, png.length);
+      assert.equal(http.requests[0].size, '512x768');
+    }
+  } finally { await f.close(); await http.close(); }
+});
+
+for (const mode of ['manual', 'background'] as const) test(`${mode} invalid paragraph produces bounded terminal error without a paid request`, async () => {
+  const http = await endpoint(), f = await fixture(async input => { await input.onToolCall?.('generate_image', { prompt: 'garden', paragraph: 'P9' }); return ''; });
+  try {
+    await configure(f.images, http.url, { autoMode: mode === 'background' ? 'background' : 'off' });
+    if (mode === 'background') await f.images.onCandidateSettled(f.target.sessionId, f.target.messageId, f.target.candidateId);
+    else await f.images.handle({ op: 'image.planMessage', ...f.target }, signal());
+    await f.images.idle();
+    const runtime = await f.images.handle({ op: 'image.runtimeStatus', sessionId: f.target.sessionId }, signal()) as ImageRuntimeStatus;
+    assert.match(runtime.planResults.at(-1)!.error!, /段落/); assert.equal(http.requests.length, 0);
+  } finally { await f.close(); await http.close(); }
+});
+
+test('foreground admission is queued immediately; late completion cannot replace edited prompt or deleted slot', async () => {
+  const http = await endpoint(), f = await fixture();
+  try {
+    await configure(f.images, http.url, { autoMode: 'foreground' }); http.delay();
+    const admitted = await f.images.admitForegroundGenerateImage(f.target.sessionId, f.target.messageId, f.target.candidateId, 0, 'Mira opens the door.', { prompt: 'original' });
+    assert.equal(admitted.status, 'queued'); await http.waitForRequests(1, f.images);
+    const target = { ...f.target, slotId: admitted.slotId };
+    await f.images.handle({ op: 'image.updateSlotPrompt', ...target, prompt: 'edited' }, signal());
+    http.release(); await f.images.idle();
+    assert.equal(slots(f.storage, f.target)[0].prompt, 'edited'); assert.equal(slots(f.storage, f.target)[0].currentRenderId, null);
+    http.delay(); await f.images.handle({ op: 'image.generateSlot', ...target }, signal()); await http.waitForRequests(2, f.images);
+    await f.images.handle({ op: 'image.deleteSlot', ...target }, signal()); http.release();
+    await f.images.idle(); assert.deepEqual(slots(f.storage, f.target), []);
+  } finally { await f.close(); await http.close(); }
+});
+
+test('background events are candidate-version idempotent; off does not auto-plan', async () => {
+  const http = await endpoint(); let plans = 0;
+  const f = await fixture(async input => { plans++; await input.onToolCall?.('generate_image', { prompt: 'garden', paragraph: 'P1' }); return ''; });
+  try {
+    await configure(f.images, http.url);
+    await f.images.onCandidateSettled(f.target.sessionId, f.target.messageId, f.target.candidateId); assert.equal(plans, 0);
+    await configure(f.images, http.url, { autoMode: 'background' });
+    await Promise.all([f.images.onCandidateSettled(f.target.sessionId, f.target.messageId, f.target.candidateId), f.images.onCandidateSettled(f.target.sessionId, f.target.messageId, f.target.candidateId)]);
+    await f.images.idle(); assert.equal(plans, 1); assert.equal(http.requests.length, 1);
+  } finally { await f.close(); await http.close(); }
+});
+
+test('image-only update during primary turn preserves strict story checkpoint settlement', async () => {
+  const f = await settlementFixture('candidate');
+  try {
+    f.run.working.save(() => { f.run.working.checkpoint.body.text = 'accepted'; f.run.working.checkpoint.body.finalized = true; });
+    const previous = f.run.attempt.startedRevision;
+    f.storage.updateCandidateImageExtra(f.view.session.id, f.priorId, f.priorCandidateId, extra => ({ ...extra, airpImages: [] }));
+    assert.equal(f.storage.getAttempt(f.view.session.id)!.startedRevision, previous + 1);
+    await f.generation.settle(f.run.attempt, f.event(), 'completed');
+    assert.equal(f.storage.getAttempt(f.view.session.id)!.status, 'completed'); assert.equal(selectedCandidate(f.storage.getLastMessage(f.view.session.id)!).text, 'accepted');
+  } finally { await f.close(); }
+});
+
+test('manual baseline edits and promotion remove obsolete floor deltas while preserving locks', async () => {
+  const f = await fixture();
+  try {
+    f.storage.updateCandidateImageExtra(f.target.sessionId, f.target.messageId, f.target.candidateId, extra => ({ ...extra, airpCharChanges: { v: 1, ops: [{ op: 'new', name: 'Mira', fields: { hair: 'black' }, createdAt: 1 }, { op: 'set', name: 'Mira', fields: { hair: 'red' }, createdAt: 2 }] } }));
+    await f.images.handle({ op: 'image.saveAppearance', sessionId: f.target.sessionId, entry: { name: 'Mira', fields: { hair: 'blue' }, scope: 'session', updatedAt: 1 } }, signal());
+    let layers = await f.images.handle({ op: 'image.listAppearances', sessionId: f.target.sessionId }, signal()) as AppearanceLayers;
+    assert.equal(layers.baseline.entries.Mira.fields.hair, 'blue'); assert.equal(layers.deltas.flatMap(value => value.delta.ops).length, 0);
+    await f.images.handle({ op: 'image.promoteAppearance', sessionId: f.target.sessionId, name: 'Mira' }, signal());
+    layers = await f.images.handle({ op: 'image.listAppearances', sessionId: f.target.sessionId }, signal()) as AppearanceLayers;
+    assert.equal(layers.global.Mira.locked, true); assert.equal(layers.baseline.entries.Mira, undefined);
+  } finally { await f.close(); }
+});
+
+test('reference extraction uses genuine attachment and returns only declared draft fields', async () => {
+  const f = await fixture(); let captured: AuxiliaryCompletionInput | undefined;
+  const images = new ImageService(f.storage, {
+    completeAuxiliary: async input => { captured = input; return JSON.stringify({ hair: 'silver' }); },
+    saveAttachmentImage: async input => {
+      const raster = await inspectRaster(input.data), attachmentId = AttachmentId(contentHash(input.data));
+      await writeFile(join(f.storage.root, attachmentId + '.png'), input.data, { mode: 0o600 });
+      assert.equal(raster.mediaType, 'image/png');
+      return { attachmentId, mediaType: 'image/png' as const, width: raster.width, height: raster.height, bytes: input.data.byteLength, name: input.name };
+    },
+    listAvailableModels: async () => [], defaultSelection: () => f.view.session.model, onSessionMutated: () => {},
+  });
+  try {
+    const reference = await images.references.saveReference({ name: 'Mira', group: '', tags: [], bytes: png, mediaType: 'image/png' });
+    const result = await images.handle({ op: 'image.extractAppearanceFromReference', referenceId: reference.id }, signal()) as RpcOperations['image.extractAppearanceFromReference']['result'];
+    assert.deepEqual(result.fields, { hair: 'silver' }); assert.equal(Object.hasOwn(result.fields, 'nl'), false);
+    const content = captured!.messages[0].content; assert.ok(Array.isArray(content));
+    const image = content[1]; assert.equal(image.type, 'image');
+    if (image.type === 'image') assert.deepEqual(await readFile(join(f.storage.root, image.attachment.attachmentId + '.png')), png);
+    const layers = await images.handle({ op: 'image.listAppearances', sessionId: f.target.sessionId }, signal()) as AppearanceLayers;
+    assert.deepEqual(layers.baseline.entries, {});
+  } finally { await images.close(); await f.close(); }
+});
+
+test('native foreground tools survive mode changes and multiple native steps while paid HTTP remains asynchronous', async () => {
+  const http = await endpoint(); http.delay();
+  const secondStep = Promise.withResolvers<void>(), finishStory = Promise.withResolvers<void>();
+  const f = await nativeGeneration(async function* (_options, index) {
+    if (index === 1) {
+      yield { type: 'text-delta', index: 0, text: 'Mira opens the door.' };
+      yield { type: 'block-end', index: 0, block: { type: 'text', text: 'Mira opens the door.' } };
+      yield { type: 'block-end', index: 1, block: { type: 'tool-call', id: ToolCallId('appearance-new'), name: 'update_character_appearance', arguments: JSON.stringify({ op: 'new', name: 'Mira', fields: { hair: 'silver' } }) } };
+      yield { type: 'block-end', index: 2, block: { type: 'tool-call', id: ToolCallId('appearance-set'), name: 'update_character_appearance', arguments: JSON.stringify({ op: 'set', name: 'Mira', fields: { outfit: 'coat' } }) } };
+      yield { type: 'block-end', index: 3, block: { type: 'tool-call', id: ToolCallId('draw'), name: 'generate_image', arguments: JSON.stringify({ prompt: 'door scene' }) } };
+      yield { type: 'finish', reason: { kind: 'tool-calls' } };
+    } else { if (index === 2) { secondStep.resolve(); await finishStory.promise; } yield { type: 'block-end', index: 0, block: { type: 'text', text: 'She continues walking.' } }; yield { type: 'finish', reason: { kind: 'stop' } }; }
+  }, undefined, { registerBridge: false });
+  const models = new ModelBridge(f.ctx);
+  let bridge: HostNativeBridge;
+  const images = new ImageService(f.storage, { completeAuxiliary: input => models.completeAuxiliary(input), listAvailableModels: async () => [], defaultSelection: () => f.view.session.model, onSessionMutated: sessionId => bridge.sync(sessionId) });
+  bridge = new HostNativeBridge(f.ctx, f.storage, f.sessions, f.generation, images);
+  try {
+    await configure(images, http.url, { autoMode: 'off' }); await bridge.register();
+    await configure(images, http.url, { autoMode: 'foreground' });
+    const submitted = bridge.submit({ sessionId: f.view.session.id, expectedRevision: f.storage.getSession(f.view.session.id).revision, requestId: randomUUID(), action: 'normal', input: 'Begin', view: defaultView() }, async () => {}, signal());
+    await Promise.race([secondStep.promise, submitted.then(() => { throw Error('foreground turn ended before continuing after the queued tool'); })]);
+    const runtime = await images.handle({ op: 'image.runtimeStatus', sessionId: f.view.session.id }, signal()) as ImageRuntimeStatus;
+    assert.equal(f.storage.getAttempt(f.view.session.id)!.status, 'running');
+    const live = runtime.slots.find(value => value.slots.length > 0);
+    assert.ok(live, JSON.stringify(f.agent.session.snapshotEvents().filter(event => event.type === 'tool/result')));
+    assert.equal(live.sessionRevision, f.storage.getSession(f.view.session.id).revision); assert.equal(live.slots[0].status, 'pending');
+    assert.equal(f.storage.getMessagesForPrompt(f.view.session.id).some(message => message.id === live.messageId), false, 'live image target is not a fake persisted message');
+    finishStory.resolve(); await submitted;
+    assert.equal(f.storage.getAttempt(f.view.session.id)!.status, 'completed'); assert.equal(f.requests.length, 2);
+    assert.ok(f.requests.every(request => request.tools?.some(tool => tool.name === 'generate_image')));
+    const candidate = selectedCandidate(f.storage.getLastMessage(f.view.session.id)!);
+    assert.match(candidate.text, /continues/); assert.equal(validateIllustrationSlot((candidate.extra!.airpImages as unknown[])[0]).status, 'pending');
+    http.release(); await images.idle();
+    assert.equal(validateIllustrationSlot((selectedCandidate(f.storage.getLastMessage(f.view.session.id)!).extra!.airpImages as unknown[])[0]).status, 'ready');
+    const appearances = await images.handle({ op: 'image.listAppearances', sessionId: f.view.session.id }, signal()) as AppearanceLayers;
+    assert.equal(deriveAppearances(appearances.global, appearances.baseline, appearances.deltas.map(value => value.delta)).Mira.fields.outfit, 'coat');
+    assert.equal(deriveAppearances(appearances.global, appearances.baseline, appearances.deltas.map(value => value.delta)).Mira.fields.hair, 'silver');
+    await configure(images, http.url, { autoMode: 'off' });
+    await bridge.submit({ sessionId: f.view.session.id, expectedRevision: f.storage.getSession(f.view.session.id).revision, requestId: randomUUID(), action: 'normal', input: 'Continue', view: defaultView() }, async () => {}, signal());
+    assert.equal(f.requests[2].tools?.some(tool => tool.name === 'generate_image' || tool.name === 'update_character_appearance'), false);
+  } finally { finishStory.resolve(); http.release(); await images.close(); await bridge.close(); await f.close(); await http.close(); }
+});
+
+test('a genuine concurrent session edit remains stale after an image-only update', async () => {
+  const f = await settlementFixture('candidate');
+  try {
+    const session = f.storage.getSession(f.view.session.id), fence = f.run.attempt.startedRevision;
+    session.metadata.title = 'user edit';
+    f.storage.saveSession(session.id, session.revision, session, { allowActiveAttempt: true });
+    f.storage.updateCandidateImageExtra(session.id, f.priorId, f.priorCandidateId, extra => ({ ...extra, airpImages: [] }));
+    assert.equal(f.storage.getAttempt(session.id)!.startedRevision, fence);
+    await assert.rejects(f.generation.settle(f.run.attempt, f.event(), 'completed'), { code: 'storage-error' });
+    assert.equal(f.storage.getSession(session.id).metadata.title, 'user edit');
+  } finally { await f.close(); }
+});
+
+test('candidate switching isolates completed images and deleting a candidate rejects late ownership', async () => {
+  const http = await endpoint(), f = await fixture(async input => { await input.onToolCall?.('generate_image', { prompt: 'door', paragraph: 'P1' }); return ''; });
+  try {
+    await configure(f.images, http.url); http.delay();
+    await f.images.handle({ op: 'image.planMessage', ...f.target }, signal()); await http.waitForRequests(1, f.images);
+    const message = f.storage.getMessage(f.target.sessionId, f.target.messageId); assert.equal(message.role, 'assistant');
+    if (message.role !== 'assistant') return;
+    const alternate = { ...message.candidates[0], id: randomUUID(), text: 'Alternate story', extra: undefined };
+    message.candidates.push(alternate); message.selectedCandidateId = alternate.id;
+    f.storage.saveMessage(message.sessionId, message.revision, message);
+    http.release(); await f.images.idle();
+    assert.equal(slots(f.storage, f.target)[0].status, 'ready');
+    assert.deepEqual(slots(f.storage, { ...f.target, candidateId: alternate.id }), []);
+    http.delay(); await f.images.handle({ op: 'image.planMessage', ...f.target, candidateId: alternate.id }, signal()); await http.waitForRequests(2, f.images);
+    const latest = f.storage.getMessage(f.target.sessionId, f.target.messageId); assert.equal(latest.role, 'assistant');
+    if (latest.role === 'assistant') { latest.candidates = latest.candidates.filter(candidate => candidate.id !== alternate.id); latest.selectedCandidateId = f.target.candidateId; f.storage.saveMessage(latest.sessionId, latest.revision, latest); }
+    http.release(); await f.images.idle();
+    assert.equal(f.images.gallery.listGallery({}).length, 1, 'deleted candidate cannot receive the new render; old disk image remains');
+    assert.equal(selectedCandidate(f.storage.getMessage(f.target.sessionId, f.target.messageId)).id, f.target.candidateId);
+  } finally { http.release(); await f.close(); await http.close(); }
+});
+
+test('forks share a single disk render; only gallery deletion removes it and missing slots regenerate', async () => {
+  const http = await endpoint(), f = await fixture(async input => { await input.onToolCall?.('generate_image', { prompt: 'garden', paragraph: 'P2' }); return ''; });
+  try {
+    await configure(f.images, http.url); await f.images.handle({ op: 'image.planMessage', ...f.target }, signal()); await f.images.idle();
+    const slot = slots(f.storage, f.target)[0], renderId = slot.currentRenderId!;
+    const fork = f.storage.forkSessionAtMessage({ sessionId: f.target.sessionId, expectedRevision: f.storage.getSession(f.target.sessionId).revision, messageId: f.target.messageId });
+    const forkMessage = f.storage.getLastMessage(fork.id)!;
+    const forkTarget = { sessionId: fork.id, messageId: forkMessage.id, candidateId: selectedCandidate(forkMessage).id, slotId: slot.id };
+    const gallery = await f.images.handle({ op: 'image.listGallery', sessionId: fork.id }, signal()) as RpcOperations['image.listGallery']['result'];
+    assert.deepEqual(gallery.renders.map(render => render.renderId), [renderId]);
+    await f.images.handle({ op: 'image.deleteSlot', ...f.target, slotId: slot.id }, signal()); assert.ok(f.images.gallery.getRenderMeta(renderId));
+    await f.images.handle({ op: 'image.deleteGalleryRenders', renderIds: [renderId] }, signal()); assert.equal(f.images.gallery.getRenderMeta(renderId), null);
+    assert.equal(slots(f.storage, forkTarget)[0].currentRenderId, renderId, 'chat only keeps its reference');
+    await f.images.handle({ op: 'image.generateSlot', ...forkTarget }, signal()); await f.images.idle();
+    assert.notEqual(slots(f.storage, forkTarget)[0].currentRenderId, renderId); assert.equal(slots(f.storage, forkTarget)[0].status, 'ready');
+  } finally { await f.close(); await http.close(); }
+});
+
+test('appearance chronology follows selected candidates and global locks with explicit session override', async () => {
+  const f = await fixture();
+  try {
+    const current = await f.images.settings.getRedactedSettings();
+    const global = { name: 'Mira', fields: { hair: 'black' }, scope: 'global' as const, locked: true, updatedAt: 1 };
+    await f.images.settings.saveSettings({ ...current, data: { ...current.data, enabled: true, autoMode: 'foreground', globalAppearances: { Mira: global } } });
+    await f.images.admitForegroundAppearance(f.target, { op: 'set', name: 'Mira', fields: { hair: 'red' } });
+    const lockedLayers = await f.images.handle({ op: 'image.listAppearances', sessionId: f.target.sessionId }, signal()) as AppearanceLayers;
+    assert.equal(lockedLayers.deltas.length, 0, 'AI cannot append a change to a frozen global entry');
+    await assert.rejects(f.images.admitForegroundAppearance(f.target, { op: 'set', name: 'Unknown', fields: { hair: 'red' } }), /不存在/);
+    const message = f.storage.getMessage(f.target.sessionId, f.target.messageId); assert.equal(message.role, 'assistant');
+    if (message.role !== 'assistant') return;
+    message.candidates[0].extra = { airpCharChanges: { v: 1, ops: [{ op: 'set', name: 'Mira', fields: { hair: 'red' }, createdAt: 2 }] } };
+    const alternate = { ...message.candidates[0], id: randomUUID(), extra: { airpCharChanges: { v: 1, ops: [{ op: 'set', name: 'Mira', fields: { hair: 'silver' }, createdAt: 3 }] } } };
+    message.candidates.push(alternate); f.storage.saveMessage(message.sessionId, message.revision, message);
+    let layers = await f.images.handle({ op: 'image.listAppearances', sessionId: f.target.sessionId }, signal()) as AppearanceLayers;
+    assert.equal(deriveAppearances(layers.global, layers.baseline, layers.deltas.map(value => value.delta)).Mira.fields.hair, 'black');
+    f.storage.updateSessionCharTags(f.target.sessionId, { v: 1, entries: { Mira: { ...global, scope: 'session', locked: false, fields: { hair: 'blue' } } } });
+    layers = await f.images.handle({ op: 'image.listAppearances', sessionId: f.target.sessionId }, signal()) as AppearanceLayers;
+    assert.equal(deriveAppearances(layers.global, layers.baseline, layers.deltas.map(value => value.delta)).Mira.fields.hair, 'red');
+    const latest = f.storage.getMessage(f.target.sessionId, f.target.messageId); if (latest.role === 'assistant') { latest.selectedCandidateId = alternate.id; f.storage.saveMessage(latest.sessionId, latest.revision, latest); }
+    layers = await f.images.handle({ op: 'image.listAppearances', sessionId: f.target.sessionId }, signal()) as AppearanceLayers;
+    assert.equal(deriveAppearances(layers.global, layers.baseline, layers.deltas.map(value => value.delta)).Mira.fields.hair, 'silver');
+  } finally { await f.close(); }
+});
+
+test('SPreset VM-only write and image completion during its paused final worker settle together', async () => {
+  class PausedOutput extends CompatRunner {
+    readonly reached = Promise.withResolvers<void>();
+    readonly release = Promise.withResolvers<void>();
+    override async run<T>(op: CompatOperation, input: unknown, stamp: EvaluationStamp, abort?: AbortSignal): Promise<T> {
+      if (op === 'output' && input && typeof input === 'object' && 'final' in input && input.final === true) { this.reached.resolve(); await this.release.promise; }
+      return super.run<T>(op, input, stamp, abort);
+    }
+  }
+  const runner = new PausedOutput(), http = await endpoint();
+  const f = await nativeGeneration(async function* (_options, index) {
+    if (index === 1) yield { type: 'block-end', index: 0, block: { type: 'tool-call', id: ToolCallId('body'), name: 'soliumbra_reply', arguments: JSON.stringify({ text: 'Rain falls.' }) } };
+    else yield { type: 'block-end', index: 0, block: { type: 'tool-call', id: ToolCallId('finish'), name: 'finish_turn', arguments: '{}' } };
+    yield { type: 'finish', reason: { kind: 'tool-calls' } };
+  }, runner);
+  const images = new ImageService(f.storage, { completeAuxiliary: async input => { await input.onToolCall?.('generate_image', { prompt: 'prior scene', paragraph: 'P1' }); return ''; }, listAvailableModels: async () => [], defaultSelection: () => f.view.session.model, onSessionMutated: sessionId => f.bridge.sync(sessionId) });
+  try {
+    const preset = f.storage.getAsset(f.storage.getSettings().data.defaultPresetId!, 'preset');
+    const data = spresetFixture({ ToolBindings: { rule: { enabled: true, valid: true, code: toolCode.replace('name: "reply"', 'name: "soliumbra_reply"') } }, OutputPreprocessing: { enabled: true, consumeToolCalls: true, bodyToolNames: ['soliumbra_reply'], toolCallFormatter: { enabled: true, script: '({calls})=>calls.map(call=>call.arguments.text).join("")' }, script: `async ({buffer,final})=>{ if(final){ const s=await airp.variables.get({target:{type:'session'}}); const u=await airp.variables.update({target:{type:'session'},expectedRevision:s.revision,operations:[{op:'replace',path:'affinity',value:77}]}); if(u.failed.length) throw Error(u.failed[0].reason); } return {output:final?buffer:'',hold:final?'':buffer}; }` } }).preset.data;
+    await f.storage.saveAsset(preset.id, preset.revision, preset.contentHash, preset.name, { data, bindings: { ...preset.bindings, selectedOrder: null } });
+    const target = { sessionId: f.view.session.id, messageId: randomUUID(), candidateId: randomUUID() };
+    f.storage.insertMessage(target.sessionId, { id: target.messageId, sessionId: target.sessionId, position: 0, revision: 1, role: 'assistant', speaker: 'Mira', selectedCandidateId: target.candidateId, candidates: [{ id: target.candidateId, text: 'Prior scene.', source: 'model', createdAt: 1, stateAfter: { values: { affinity: 20, nullable: null } }, worldInfoTiming: {} }] });
+    await configure(images, http.url);
+    const submitted = f.bridge.submit({ sessionId: target.sessionId, expectedRevision: f.storage.getSession(target.sessionId).revision, requestId: randomUUID(), action: 'normal', input: 'Begin', view: defaultView() }, async () => {}, signal());
+    await Promise.race([runner.reached.promise, submitted.then(() => { throw Error('SPreset turn ended before its final worker'); })]);
+    const before = f.storage.getAttempt(target.sessionId)!.startedRevision;
+    await images.handle({ op: 'image.planMessage', ...target }, signal()); await images.idle();
+    assert.ok(f.storage.getAttempt(target.sessionId)!.startedRevision > before); assert.equal(slots(f.storage, target)[0].status, 'ready');
+    runner.release.resolve(); await submitted;
+    const attempt = f.storage.getAttempt(target.sessionId)!;
+    assert.equal(attempt.status, 'completed', attempt.error?.message); assert.equal(selectedCandidate(f.storage.getLastMessage(target.sessionId)!).stateAfter.values.affinity, 77);
+    assert.equal(f.storage.getSession(target.sessionId).activeAttemptId, null);
+  } finally { runner.release.resolve(); await images.close(); await f.close(); await http.close(); }
+});
+
+test('empty floors and missing channels never issue a planning model request', async () => {
+  let calls = 0; const f = await fixture(async () => { calls++; return ''; });
+  try {
+    const message = f.storage.getMessage(f.target.sessionId, f.target.messageId); assert.equal(message.role, 'assistant');
+    if (message.role !== 'assistant') return;
+    message.candidates[0].text = ''; f.storage.saveMessage(message.sessionId, message.revision, message);
+    await f.images.handle({ op: 'image.planMessage', ...f.target }, signal()); await f.images.idle(); assert.equal(calls, 0);
+    const latest = f.storage.getMessage(f.target.sessionId, f.target.messageId); if (latest.role === 'assistant') { latest.candidates[0].text = 'Story.'; f.storage.saveMessage(latest.sessionId, latest.revision, latest); }
+    const settings = await f.images.settings.getRedactedSettings();
+    await f.images.settings.saveSettings({ ...settings, data: { ...settings.data, activeBackend: 'openai-images', onlineChannels: [], activeOnlineChannelId: '' } });
+    await assert.rejects(f.images.handle({ op: 'image.planMessage', ...f.target }, signal()), /渠道/); assert.equal(calls, 0);
+  } finally { await f.close(); }
+});
+
+test('restart queries a persisted remote task without POST and marks an unresumable pending slot uncertain', async () => {
+  const requests: Array<{ method: string; url: string }> = [];
+  const server = createServer((req, res) => {
+    requests.push({ method: req.method!, url: req.url! });
+    if (req.url!.startsWith('/view?')) { res.setHeader('Content-Type', 'image/png'); res.end(png); }
+    else { res.setHeader('Content-Type', 'application/json'); res.end(JSON.stringify({ remote: { status: { completed: true }, outputs: { save: { images: [{ filename: 'done.png' }] } } } })); }
+  });
+  server.listen(0, '127.0.0.1'); await once(server, 'listening');
+  const address = server.address(); assert.ok(address && typeof address !== 'string');
+  const f = await fixture(); let resumed: ImageService | undefined;
+  try {
+    const current = await f.images.settings.getRedactedSettings();
+    const workflow = { id: 'resume', name: 'Recovered workflow', mode: 'custom' as const, workflowJson: JSON.stringify({ '1': { class_type: 'SaveImage', inputs: {} } }), width: 512, height: 768, promptPresetId: current.data.promptPresets[0].id, simple: { checkpoint: '', vae: '', clip: '', loras: [], steps: 20, cfg: 7, sampler: 'euler', scheduler: 'normal', positivePrefix: '', negativePrefix: '' } };
+    const settings = { ...current.data, activeBackend: 'comfyui' as const, comfyui: { ...current.data.comfyui, url: `http://127.0.0.1:${address.port}`, authMode: 'none' as const, workflows: [workflow], activeWorkflowId: workflow.id } };
+    await f.images.settings.saveSettings({ ...current, data: settings });
+    const slot: IllustrationSlot = { id: randomUUID(), prompt: 'remote scene', anchorText: 'door', paragraphIndex: 0, status: 'pending', currentRenderId: null, renders: [] };
+    const interrupted = { ...slot, id: randomUUID(), prompt: 'unknown task' };
+    f.storage.updateCandidateImageExtra(f.target.sessionId, f.target.messageId, f.target.candidateId, extra => ({ ...extra, airpImages: [slot, interrupted] }));
+    const key = JSON.stringify([f.target.sessionId, f.target.messageId, f.target.candidateId, slot.id]);
+    await writeFile(join(f.storage.root, 'image-tasks.json'), JSON.stringify({ v: 1, tasks: { [key]: { target: { ...f.target, slotId: slot.id }, settings, promptHash: contentHash(JSON.stringify({ prompt: slot.prompt })), remoteTaskId: 'remote' } } }), { mode: 0o600 });
+    resumed = new ImageService(f.storage, { completeAuxiliary: async () => { throw Error('recovery cannot plan'); }, listAvailableModels: async () => [], defaultSelection: () => f.view.session.model, onSessionMutated: () => {} });
+    await resumed.initialize(); await resumed.idle();
+    const result = slots(f.storage, f.target);
+    assert.equal(result[0].status, 'ready'); assert.equal(result[1].status, 'uncertain'); assert.match(result[1].error!, /中断/);
+    assert.deepEqual(requests.map(request => request.method), ['GET', 'GET']);
+    assert.ok(requests[0].url.startsWith('/history/remote')); assert.ok(requests[1].url.startsWith('/view?'));
+    const journal = JSON.parse(await readFile(join(f.storage.root, 'image-tasks.json'), 'utf8')) as { tasks: Record<string, unknown> };
+    assert.deepEqual(journal.tasks, {});
+  } finally { await resumed?.close(); await f.close(); server.closeAllConnections(); const closed = once(server, 'close'); server.close(); await closed; }
+});
+
+test('restart discards a task whose session was deleted without touching its remote backend', async () => {
+  const f = await fixture(); let resumed: ImageService | undefined;
+  try {
+    const settings = (await f.images.settings.getRedactedSettings()).data, slotId = randomUUID();
+    const key = JSON.stringify([f.target.sessionId, f.target.messageId, f.target.candidateId, slotId]);
+    await writeFile(join(f.storage.root, 'image-tasks.json'), JSON.stringify({ v: 1, tasks: { [key]: { target: { ...f.target, slotId }, settings, promptHash: 'hash', remoteTaskId: 'do-not-contact' } } }), { mode: 0o600 });
+    f.storage.deleteSession(f.target.sessionId, f.storage.getSession(f.target.sessionId).revision);
+    resumed = new ImageService(f.storage, { completeAuxiliary: async () => { throw Error('deleted sessions cannot plan'); }, listAvailableModels: async () => [], defaultSelection: () => f.view.session.model, onSessionMutated: () => { throw Error('deleted sessions cannot wake'); } });
+    await resumed.initialize(); await resumed.idle(); assert.deepEqual(f.storage.listSessions(), []);
+    const journal = JSON.parse(await readFile(join(f.storage.root, 'image-tasks.json'), 'utf8')) as { tasks: Record<string, unknown> }; assert.deepEqual(journal.tasks, {});
+  } finally { await resumed?.close(); await f.close(); }
+});
+
+test('Comfy catalog RPC reads local model choices without invoking either model', async () => {
+  let requests = 0;
+  const server = createServer((_req, res) => { requests++; res.setHeader('Content-Type', 'application/json'); res.end(JSON.stringify({ CheckpointLoaderSimple: { input: { required: { ckpt_name: [['classic']] } } }, UNETLoader: { input: { required: { unet_name: [['flux']] } } }, VAELoader: { input: { required: { vae_name: [['vae']] } } }, CLIPLoader: { input: { required: { clip_name: [['clip']] } } }, LoraLoader: { input: { required: { lora_name: [['lora']] } } }, KSampler: { input: { required: { sampler_name: [['euler']], scheduler: [['normal']] } } } })); });
+  server.listen(0, '127.0.0.1'); await once(server, 'listening'); const address = server.address(); assert.ok(address && typeof address !== 'string');
+  const f = await fixture(async () => { throw Error('catalog cannot call planner'); });
+  try {
+    const current = await f.images.settings.getRedactedSettings(); await f.images.settings.saveSettings({ ...current, data: { ...current.data, comfyui: { ...current.data.comfyui, url: `http://127.0.0.1:${address.port}`, authMode: 'none' } } });
+    const catalog = await f.images.handle({ op: 'image.comfyCatalog' }, signal()) as RpcOperations['image.comfyCatalog']['result'];
+    assert.deepEqual(catalog.options, { checkpoints: ['classic', 'flux'], vaes: ['vae'], clips: ['clip'], loras: ['lora'], samplers: ['euler'], schedulers: ['normal'] }); assert.equal(requests, 1);
+  } finally { await f.close(); server.closeAllConnections(); const closed = once(server, 'close'); server.close(); await closed; }
+});
+
+test('background settlement starts after commit, excludes foreground tools, and deduplicates terminal callbacks', async () => {
+  const http = await endpoint(), hooked = Promise.withResolvers<void>(); let plans = 0;
+  const f = await nativeGeneration(async function* () { yield { type: 'block-end', index: 0, block: { type: 'text', text: 'Mira opens the door.' } }; yield { type: 'finish', reason: { kind: 'stop' } }; }, undefined, { registerBridge: false });
+  const models = new ModelBridge(f.ctx); let images: ImageService, bridge: HostNativeBridge;
+  const generation = new Generation(f.storage, f.runner, models, f.sessions, (sessionId, messageId, candidateId) => { const operation = images.onCandidateSettled(sessionId, messageId, candidateId); void operation.then(() => hooked.resolve(), error => hooked.reject(error)); return operation; });
+  images = new ImageService(f.storage, { completeAuxiliary: async input => { plans++; assert.equal(f.storage.getAttempt(f.view.session.id)!.status, 'completed'); await input.onToolCall?.('generate_image', { prompt: 'door scene', paragraph: 'P1' }); return ''; }, listAvailableModels: async () => [], defaultSelection: () => f.view.session.model, onSessionMutated: sessionId => bridge.sync(sessionId) });
+  bridge = new HostNativeBridge(f.ctx, f.storage, f.sessions, generation, images);
+  try {
+    await configure(images, http.url, { autoMode: 'background' }); await bridge.register();
+    await bridge.submit({ sessionId: f.view.session.id, expectedRevision: f.storage.getSession(f.view.session.id).revision, requestId: randomUUID(), action: 'normal', input: 'Begin', view: defaultView() }, async () => {}, signal());
+    await hooked.promise; await images.idle();
+    const message = f.storage.getLastMessage(f.view.session.id)!, candidate = selectedCandidate(message);
+    assert.equal(candidate.text, 'Mira opens the door.'); assert.equal(slots(f.storage, { sessionId: f.view.session.id, messageId: message.id, candidateId: candidate.id })[0].status, 'ready');
+    assert.equal(f.requests[0].tools?.some(tool => tool.name === 'generate_image'), false);
+    await generation.settleGeneration(f.storage.getAttempt(f.view.session.id)!.id, 'completed'); await images.idle(); assert.equal(plans, 1); assert.equal(http.requests.length, 1);
+  } finally { await images.close(); await bridge.close(); await generation.close(); await f.close(); await http.close(); }
+});
+
+test('planner context excludes card scripts, follows the active preset, and includes exactly prior N AI floors', async () => {
+  let captured: AuxiliaryCompletionInput | undefined;
+  const http = await endpoint();
+  const f = await fixture(async input => { captured = input; return ''; });
+  try {
+    await configure(f.images, http.url);
+    const initial = f.storage.getMessage(f.target.sessionId, f.target.messageId); if (initial.role === 'assistant') { initial.candidates[0].text = 'Old floor outside window'; f.storage.saveMessage(initial.sessionId, initial.revision, initial); }
+    const sessionId = f.target.sessionId;
+    f.storage.insertMessage(sessionId, { id: randomUUID(), sessionId, position: 1, revision: 1, role: 'user', speaker: 'User', text: 'Old intervening input' });
+    const priorId = randomUUID(), priorCandidateId = randomUUID();
+    f.storage.insertMessage(sessionId, { id: priorId, sessionId, position: 2, revision: 1, role: 'assistant', speaker: 'Mira', selectedCandidateId: priorCandidateId, candidates: [{ id: priorCandidateId, text: 'Exactly one prior AI floor', source: 'model', createdAt: 1, stateAfter: { values: { affinity: 20, nullable: null } }, worldInfoTiming: {} }] });
+    f.storage.insertMessage(sessionId, { id: randomUUID(), sessionId, position: 3, revision: 1, role: 'user', speaker: 'User', text: 'Recent intervening input' });
+    const target = { sessionId, messageId: randomUUID(), candidateId: randomUUID() };
+    f.storage.insertMessage(sessionId, { id: target.messageId, sessionId, position: 4, revision: 1, role: 'assistant', speaker: 'Mira', selectedCandidateId: target.candidateId, candidates: [{ id: target.candidateId, text: 'Current scene', source: 'model', createdAt: 1, stateAfter: { values: { affinity: 20, nullable: null } }, worldInfoTiming: {} }] });
+    const character = f.storage.getAsset(f.view.session.characterId!, 'character');
+    await f.storage.saveAsset(character.id, character.revision, character.contentHash, character.name, { data: { ...character.data, description: 'Declared card description', extensions: { script: 'DO_NOT_SEND_CARD_SCRIPTS' } }, bindings: character.bindings });
+    const current = await f.images.settings.getRedactedSettings(), presetId = current.data.nai.plans.find(plan => plan.id === current.data.nai.activePlanId)!.promptPresetId;
+    const preset = { id: presetId, name: 'Context test', blocks: [{ id: 'card', name: 'Card', role: 'system' as const, enabled: true, content: 'Compact image rules', slot: 'character' as const }, { id: 'history', name: 'History', role: 'system' as const, enabled: true, content: '', slot: 'history' as const }] };
+    await f.images.settings.saveSettings({ ...current, data: { ...current.data, enabled: true, autoMode: 'foreground', recentAiFloors: 1, promptPresets: [preset] } });
+    await f.images.handle({ op: 'image.planMessage', ...target }, signal()); await f.images.idle();
+    const text = JSON.stringify(captured!.messages);
+    assert.match(text, /Declared card description/); assert.match(text, /Exactly one prior AI floor/); assert.match(text, /Recent intervening input/);
+    assert.doesNotMatch(text, /Old floor outside window|Old intervening input|DO_NOT_SEND_CARD_SCRIPTS/);
+    assert.match((await f.images.foregroundConfiguration(sessionId))!.instructions, /Compact image rules/);
+  } finally { await f.close(); await http.close(); }
+});
+
+test('reference selection uses host story identity, not canonical names in a natural-language image prompt', async () => {
+  const bodies: string[] = [];
+  const server = createServer(async (req, res) => { const parts: Buffer[] = []; for await (const part of req) parts.push(Buffer.from(part)); bodies.push(Buffer.concat(parts).toString('latin1')); res.setHeader('Content-Type', 'application/json'); res.end(JSON.stringify({ data: [{ b64_json: png.toString('base64') }] })); });
+  server.listen(0, '127.0.0.1'); await once(server, 'listening'); const address = server.address(); assert.ok(address && typeof address !== 'string');
+  const f = await fixture(async input => { await input.onToolCall?.('generate_image', { prompt: 'A woman entering a garden', paragraph: 'P2' }); return ''; });
+  try {
+    await configure(f.images, `http://127.0.0.1:${address.port}`);
+    const mira = await f.images.references.saveReference({ name: 'Mira reference.png', group: '', tags: [], bytes: png, mediaType: 'image/png' });
+    const other = await f.images.references.saveReference({ name: 'Unrelated reference.png', group: '', tags: [], bytes: png, mediaType: 'image/png' });
+    await f.images.handle({ op: 'image.saveAppearance', sessionId: f.target.sessionId, entry: { name: '米拉', fields: { hair: 'silver' }, referenceImageIds: [mira.id], scope: 'session', updatedAt: 1 } }, signal());
+    await f.images.handle({ op: 'image.saveAppearance', sessionId: f.target.sessionId, entry: { name: '露娜', fields: { hair: 'black' }, referenceImageIds: [other.id], scope: 'session', updatedAt: 1 } }, signal());
+    const message = f.storage.getMessage(f.target.sessionId, f.target.messageId); if (message.role === 'assistant') { message.candidates[0].text = '米拉推开门。\n\n她走进花园。'; f.storage.saveMessage(message.sessionId, message.revision, message); }
+    await f.images.handle({ op: 'image.planMessage', ...f.target }, signal()); await f.images.idle();
+    assert.equal(slots(f.storage, f.target)[0].status, 'ready'); assert.equal(slots(f.storage, f.target)[0].prompt, 'A woman entering a garden');
+    assert.equal(bodies.length, 1); assert.match(bodies[0], /Mira reference\.png/); assert.doesNotMatch(bodies[0], /Unrelated reference\.png/);
+  } finally { await f.close(); server.closeAllConnections(); const closed = once(server, 'close'); server.close(); await closed; }
+});
+
+test('activated worldbook descriptors resolve actual entry text and each preset block applies its own exclusions', async () => {
+  const f = await settlementFixture('candidate'); let captured: AuxiliaryCompletionInput | undefined;
+  const images = new ImageService(f.storage, { completeAuxiliary: async input => { captured = input; return ''; }, listAvailableModels: async () => [], defaultSelection: () => f.view.session.model, onSessionMutated: () => {} });
+  try {
+    const book = (await f.sessions.assets.importAsset('worldbook', new TextEncoder().encode(JSON.stringify({ name: 'Town', entries: { '7': { uid: 7, comment: 'Public', content: 'Visible town details' }, '8': { uid: 8, comment: 'Secret', content: 'Hidden town details' }, '9': { uid: 9, comment: 'Inactive', content: 'Never activated details' } } })), 'json')).assets[0];
+    const excluded = (await f.sessions.assets.importAsset('worldbook', new TextEncoder().encode(JSON.stringify({ name: 'Excluded book', entries: { '1': { uid: 1, comment: 'Excluded', content: 'Excluded book details' } } })), 'json')).assets[0];
+    f.run.working.save(() => {
+      f.run.attempt.resources.worldbooks = [book, excluded];
+      f.run.attempt.activatedWorldInfo = [{ world: book.id, uid: 7, activated: true }, { world: book.id, entryId: book.id + '.8', activated: true }, { world: book.id, uid: 9, activated: false }, { world: excluded.id, uid: 1, activated: true }];
+      f.run.working.checkpoint.body.text = 'Current town scene'; f.run.working.checkpoint.body.finalized = true;
+    });
+    await f.generation.settle(f.run.attempt, f.event(), 'completed');
+    const message = f.storage.getLastMessage(f.view.session.id)!, target = { sessionId: f.view.session.id, messageId: message.id, candidateId: selectedCandidate(message).id };
+    const current = await images.settings.getRedactedSettings(), presetId = current.data.nai.plans.find(plan => plan.id === current.data.nai.activePlanId)!.promptPresetId;
+    await images.settings.saveSettings({ ...current, data: { ...current.data, promptPresets: [{ id: presetId, name: 'Worldbook context', blocks: [{ id: 'public', name: 'Public entries', role: 'system', enabled: true, content: 'Public context', slot: 'worldbook', worldbookExcludeRegex: 'Excluded', entryExcludeRegex: 'Secret' }, { id: 'secret', name: 'Secret entries', role: 'system', enabled: true, content: 'Secret context', slot: 'worldbook', worldbookExcludeRegex: 'Excluded', entryExcludeRegex: 'Public' }] }] } });
+    await images.handle({ op: 'image.planMessage', ...target }, signal()); await images.idle();
+    const texts = captured!.messages.slice(0, 2).map(value => { const content = value.content; return typeof content === 'string' ? content : content.filter(block => block.type === 'text').map(block => block.text).join('\n'); });
+    assert.match(texts[0], /Visible town details/); assert.doesNotMatch(texts[0], /Hidden town details|Never activated details|Excluded book details/);
+    assert.match(texts[1], /Hidden town details/); assert.doesNotMatch(texts[1], /Visible town details|Never activated details|Excluded book details/);
+  } finally { await images.close(); await f.close(); }
+});

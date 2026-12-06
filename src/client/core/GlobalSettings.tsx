@@ -1,4 +1,4 @@
-import { useState, useSyncExternalStore } from 'react';
+import { useEffect, useState, useSyncExternalStore } from 'react';
 import {
   Button,
   Checkbox,
@@ -20,6 +20,7 @@ import { NoticeBar } from '../ui/NoticeBar.js';
 import { EditorFooter, useDirtyGuard, type SaveStatus } from '../ui/EditorFooter.js';
 import { formatUserError, type UserError } from '../ui/error-copy.js';
 import { createResourceData } from '../resources/resource-edit.js';
+import { useImageState, type ImageController } from '../images/image-controller.js';
 
 type WorldInfoKey = keyof SettingsData['worldInfo'];
 
@@ -62,9 +63,59 @@ const ADVANCED_WORLD_FIELDS: readonly WorldInfoFieldSpec[] = [
 ];
 
 /** Shared AIRP settings for all chats. */
+function ImageModuleToggleRow({
+  imageController,
+  disabled,
+  onOpenStudio,
+  onError,
+}: {
+  imageController: ImageController;
+  disabled: boolean;
+  onOpenStudio?: () => void;
+  onError: (error: UserError) => void;
+}) {
+  const imageState = useImageState(imageController);
+  const [toggling, setToggling] = useState(false);
+  useEffect(() => {
+    if (!imageState.settings && !imageState.loading) {
+      void imageController.loadSettings().catch(() => {});
+    }
+  }, [imageController, imageState.settings, imageState.loading]);
+  const enabled = imageState.settings?.enabled ?? false;
+  return (
+    <div className="airp-setting-toggle">
+      <div className="airp-setting-text">
+        <span className="airp-setting-title">剧情配图</span>
+        <span className="airp-setting-desc">开启后可在左侧「剧情配图」统一管理绘图服务、配图预设、角色形象、参考图与作品图库。</span>
+      </div>
+      <div className="airp-setting-inline-actions">
+        {enabled && onOpenStudio && (
+          <Button size="sm" variant="ghost" disabled={disabled || toggling} onClick={onOpenStudio}>
+            打开配图管理
+          </Button>
+        )}
+        <Switch
+          label="剧情配图"
+          checked={enabled}
+          disabled={disabled || toggling || (!imageState.settings && imageState.loading)}
+          onChange={next => {
+            setToggling(true);
+            void imageController
+              .toggleEnabled(next)
+              .catch(reason => onError(formatUserError(reason, '无法更新剧情配图开关，请重试。')))
+              .finally(() => setToggling(false));
+          }}
+        />
+      </div>
+    </div>
+  );
+}
+
 export function GlobalSettings({
   state,
   controller,
+  imageController,
+  onOpenImageStudio,
   close,
   inline = false,
   scope = 'plugin',
@@ -72,6 +123,8 @@ export function GlobalSettings({
 }: {
   state: PageState;
   controller: Controller;
+  imageController?: ImageController;
+  onOpenImageStudio?: () => void;
   close: () => void;
   inline?: boolean;
   scope?: 'plugin' | 'worldbook';
@@ -243,12 +296,13 @@ export function GlobalSettings({
   const footer = (
     <EditorFooter
       status={saveStatus}
+      compact={inline}
       canSave={dirty && !creatingBook}
       onSave={() => void save()}
       onCancel={inline ? undefined : dismiss}
       extra={
         inline ? (
-          <Button variant="ghost" onClick={reset} disabled={saving || !dirty}>
+          <Button size="sm" variant="ghost" onClick={reset} disabled={saving || !dirty}>
             撤销修改
           </Button>
         ) : undefined
@@ -375,6 +429,14 @@ export function GlobalSettings({
               </>
             );
           })()}
+          {imageController && (
+            <ImageModuleToggleRow
+              imageController={imageController}
+              disabled={saving}
+              onOpenStudio={onOpenImageStudio}
+              onError={setError}
+            />
+          )}
         </>
       )}
       {scope === 'worldbook' && (
@@ -479,7 +541,7 @@ export function GlobalSettings({
     return (
       <section data-airp className="airp-settings-page">
         {content}
-        <footer className="airp-settings-page-footer">{footer}</footer>
+        {saveStatus !== 'idle' && <footer className="airp-settings-page-footer">{footer}</footer>}
       </section>
     );
 

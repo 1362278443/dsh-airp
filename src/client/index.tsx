@@ -16,6 +16,8 @@ import {
   IconAgentPresetOutlineRegular,
   IconCodeOutlineRegular,
   IconSlidersTwoOutlineRegular,
+  IconSparkleRegular,
+  IconUserOutlineRegular,
 } from '@deepseek-ai/dsh-client-ui-primitives';
 import { AIRP_VIEW_ACTIONS_ID, NativeSessionActions, NativeSessionMenuEntries, NativeStoryDock } from './chat/NativeControls.js';
 import { installNativeProjection } from './chat/NativeProjection.js';
@@ -31,18 +33,29 @@ import { RegexManager, regexManagerId } from './regex/RegexManager.js';
 import { RegexManagerController } from './regex/regex-manager-controller.js';
 import { installStatusBarSidebarTab } from './session/StatusBar.js';
 import { installSessionResourceTabs } from './session/SessionResourceTab.js';
-import { useSyncExternalStore } from 'react';
+import { useSyncExternalStore, type ComponentType } from 'react';
 import { MessageActionIcons } from './chat/MessageActions.js';
 import type { PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots';
 import type { SessionSnapshot } from '@deepseek-ai/dsh-api-session-controller/client';
+import type { MessageImagesProps } from '@deepseek-ai/dsh-client-ui-chat/client';
+import type { StoredEntry } from '@deepseek-ai/dsh-client-ui-slots';
+import { imageAttachmentTarget } from './images/image-projection.js';
+import { ImageController, imageRpc, type ImageStudioTab } from './images/image-controller.js';
+import { NativeMessageImages } from './images/NativeMessageImages.js';
+import { ImageStudioPage, imageStudioId } from './images/ImageStudioPage.js';
+import { AppearancePanel } from './images/AppearancePanel.js';
+import { installSessionSidebarTab } from './session/session-sidebar-tabs.js';
 
 function NativeMessageIcons({
   controller,
+  imageController,
   ctx,
   sessionId,
   messageId,
   useSession,
-}: PropsRuntime<'conversation.chat.assistant-actions'> & { controller: Controller; ctx: Context }) {
+}: PropsRuntime<'conversation.chat.assistant-actions'> & {
+  controller: Controller; imageController: ImageController; ctx: Context;
+}) {
   const state = useSyncExternalStore(controller.subscribe, controller.snapshot);
   const nativeRunning = useSession(
     (session: SessionSnapshot) => session.running || session.awaitingFirstTurn || session.pendingSubmissions.length > 0,
@@ -53,12 +66,51 @@ function NativeMessageIcons({
   return (
     <MessageActionIcons
       controller={controller}
+      imageController={imageController}
       sessionId={sessionId}
       message={message}
       nativeRunning={nativeRunning}
       ctx={ctx}
     />
   );
+}
+
+
+function installImageAttachments(ctx: Context, controller: Controller, imageController: ImageController): void {
+  const name = 'conversation.chat.message.images';
+  ctx.slots.inject(name, () => {
+    let installed: { entry: StoredEntry; original: unknown; component: unknown } | null = null;
+    const refresh = (owner = ctx) => {
+      if (!owner.get('slots') || !owner.slots.spec(name)) return;
+      const priority = Math.max(0, ...owner.slots.entries(name).map(entry => entry.options.priority ?? 0)) + 1;
+      owner.slots.register({ name, priority }, () => null)();
+    };
+    const reconcile = () => {
+      const entry = ctx.slots.entriesOfSlot(name)[0];
+      if (installed?.entry === entry) return;
+      if (installed && installed.entry.component === installed.component) installed.entry.component = installed.original;
+      installed = null;
+      if (!entry) return;
+      const Original = entry.component as ComponentType<MessageImagesProps>;
+      const Component = (props: MessageImagesProps) =>
+        props.images.some(image => 'attachment' in image && imageAttachmentTarget(image.attachment))
+          ? <NativeMessageImages {...props} Original={Original} controller={controller} imageController={imageController} />
+          : <Original {...props} />;
+      entry.component = Component;
+      installed = { entry, original: Original, component: Component };
+      refresh();
+    };
+    const unsubscribe = ctx.slots.subscribe(name, reconcile);
+    reconcile();
+    return () => {
+      unsubscribe();
+      if (installed && installed.entry.component === installed.component) {
+        installed.entry.component = installed.original;
+        refresh(ctx.root);
+      }
+      installed = null;
+    };
+  });
 }
 
 export const inject = ['slots', 'connection', 'sessions', 'uiWorkspace', 'uiConversation', 'conversation', 'layout'];
@@ -83,6 +135,7 @@ export function apply(ctx: Context): void {
       return !!session && (session.running || session.awaitingFirstTurn || session.pendingSubmissions.length > 0);
     },
   );
+  const imageController = new ImageController(imageRpc);
   ctx.effect(() => installNativePromptRecovery(ctx.get('connection') as ConnectionHandle, id => controller.owns(id)));
   const runtimeDisposer = configureMessageRuntime(controller, {
     getInput: id => {
@@ -119,9 +172,18 @@ export function apply(ctx: Context): void {
   });
   const resources = new ResourceController({ rpc, onDelete: () => controller.load() });
   const sessionPanelRequests = new EventTarget();
+  const openImageStudio = (tab?: ImageStudioTab) => {
+    if (tab) imageController.setStudioTab(tab);
+    ctx.layout.selectPanel(imageStudioId);
+  };
   ctx.slots.inject('settings.section', () =>
     ctx.slots.register({ name: 'settings.section', id: 'dsh-airp:settings', label: 'AIRP', order: 50 }, props => (
-      <AirpSettings {...props} controller={controller} />
+      <AirpSettings
+        {...props}
+        controller={controller}
+        imageController={imageController}
+        onOpenImageStudio={() => openImageStudio('settings')}
+      />
     )),
   );
   ctx.slots.inject('settings.section.icon', () =>
@@ -177,11 +239,62 @@ export function apply(ctx: Context): void {
       <IconUsersOutlineRegular size={16} />
     )),
   );
-  installNativeProjection(ctx, controller);
+  ctx.slots.inject('main', () =>
+    ctx.slots.register({ name: 'main', key: imageStudioId }, () => <ImageStudioPage controller={imageController} />),
+  );
+  installImageAttachments(ctx, controller, imageController);
+  ctx.effect(() => {
+    let disposeEnabledSurfaces: (() => void) | undefined;
+    const syncImageModule = () => {
+      const enabled = Boolean(imageController.snapshot().settings?.enabled);
+      if (enabled && !disposeEnabledSurfaces) {
+        const disposeSidebar = ctx.slots.inject('sidebar.panellist', () =>
+          ctx.slots.register({ name: 'sidebar.panellist', id: imageStudioId, label: '剧情配图', order: 34 }, () => (
+            <IconSparkleRegular size={16} />
+          )),
+        );
+        const disposeAppearanceTab = installSessionSidebarTab(ctx, {
+          id: 'dsh-airp/appearance',
+          kind: 'dsh-airp-appearance',
+          title: '本局形象',
+          order: 28,
+          icon: IconUserOutlineRegular,
+          description: '查看并调整当前对话中的角色形象与换装变化',
+          body: ({ sessionId }) => (
+            <AppearancePanel
+              controller={imageController}
+              sessionController={controller}
+              sessionId={sessionId}
+              onOpenGlobalStudio={() => openImageStudio('appearances')}
+            />
+          ),
+        });
+        disposeEnabledSurfaces = () => {
+          disposeSidebar();
+          disposeAppearanceTab();
+        };
+      } else if (!enabled && disposeEnabledSurfaces) {
+        disposeEnabledSurfaces();
+        disposeEnabledSurfaces = undefined;
+        if (ctx.layout.panelInfo.getSnapshot().activePanelId === imageStudioId) {
+          ctx.layout.selectPanel(null);
+        }
+      }
+    };
+    const unsubscribe = imageController.subscribe(syncImageModule);
+    syncImageModule();
+    return () => {
+      unsubscribe();
+      disposeEnabledSurfaces?.();
+    };
+  });
+  installNativeProjection(ctx, controller, imageController);
   installStatusBarSidebarTab(ctx, controller);
   installSessionResourceTabs(ctx, controller, resources, { preset: openPreset, worldbook: openWorldbook });
   ctx.on('connection/reset', () => {
     void controller.reconnect();
+    void imageController.loadSettings().catch(() => {});
+    void imageController.refreshRuntime();
   });
   ctx.effect(() => {
     const style = document.createElement('style');
@@ -190,14 +303,19 @@ export function apply(ctx: Context): void {
     style.textContent = styles;
     document.head.append(style);
     void controller.load();
+    void imageController.loadSettings().catch(() => {});
+    void imageController.refreshRuntime();
     return () => {
       runtimeDisposer();
       regexController.dispose();
       resources.dispose();
       controller.dispose();
+      imageController.dispose();
       style.remove();
       if (
-        [landingId, worldbooksId, presetsId, regexManagerId].includes(ctx.layout.panelInfo.getSnapshot().activePanelId!)
+        [landingId, worldbooksId, presetsId, regexManagerId, imageStudioId].includes(
+          ctx.layout.panelInfo.getSnapshot().activePanelId!,
+        )
       )
         ctx.layout.selectPanel(null);
     };
@@ -219,7 +337,7 @@ export function apply(ctx: Context): void {
   );
   ctx.slots.inject('conversation.chat.assistant-actions', () =>
     ctx.slots.register({ name: 'conversation.chat.assistant-actions', id: 'dsh-airp:message', order: 20 }, props => (
-      <NativeMessageIcons {...props} controller={controller} ctx={ctx} />
+      <NativeMessageIcons {...props} controller={controller} imageController={imageController} ctx={ctx} />
     )),
   );
 }

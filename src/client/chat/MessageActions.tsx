@@ -1,10 +1,11 @@
-import { useEffect, useRef, useSyncExternalStore, type PointerEvent, type ReactNode } from 'react';
+import { useEffect, useRef, useState, useSyncExternalStore, type PointerEvent, type ReactNode } from 'react';
 import {
   Button,
   IconBranchOutlineRegular,
   IconEditOutlineRegular,
   IconChevronLeftOutlineRegular,
   IconChevronRightOutlineRegular,
+  IconSparkleRegular,
   Modal,
   StateDot,
 } from '@deepseek-ai/dsh-client-ui-primitives';
@@ -16,6 +17,8 @@ import { isMessageSwipeControl, messageSwipeAbandoned, messageSwipeDirection } f
 import { useMessageInteractionState } from './message-interaction-state.js';
 import { ReplyGenerationButton } from './ReplyGenerationButton.js';
 import { useReducedMotion } from '../ui/motion.js';
+import type { ImageController } from '../images/image-controller.js';
+import { NoticeBar } from '../ui/NoticeBar.js';
 
 export interface MessageActionsProps {
   controller: Controller;
@@ -28,6 +31,7 @@ export interface MessageActionsProps {
 export interface MessageActionIconsProps extends Omit<MessageActionsProps, 'children'> {
   ctx: Context;
   onRestoreDraft?: (text: string) => void;
+  imageController?: ImageController;
 }
 
 export function MessageActions(props: MessageActionsProps) {
@@ -357,7 +361,14 @@ function MessageInteraction(props: MessageActionsProps) {
 }
 
 export function MessageActionIcons(props: MessageActionIconsProps) {
-  const { controller, sessionId, message, ctx, onRestoreDraft } = props;
+  const { controller, imageController, sessionId, message, ctx, onRestoreDraft } = props;
+  const imageEnabled = useSyncExternalStore(
+    imageController ? imageController.subscribe : () => () => {},
+    () => imageController?.snapshot().settings?.enabled ?? false,
+  );
+  const [imagePlanning, setImagePlanning] = useState(false);
+  const [imageInstruction, setImageInstruction] = useState('');
+  const [imageError, setImageError] = useState('');
   const {
     canonical,
     current,
@@ -389,6 +400,23 @@ export function MessageActionIcons(props: MessageActionIconsProps) {
       >
         <IconEditOutlineRegular size={16} />
       </button>
+      {imageController && imageEnabled && canonical?.role === 'assistant' && (
+        <button
+          type="button"
+          data-airp-message-action
+          className="airp-message-action-icon"
+          aria-label="生成配图"
+          title="为这条回复生成配图"
+          disabled={actionDisabled}
+          onClick={() => {
+            setImageInstruction('');
+            setImageError('');
+            setImagePlanning(true);
+          }}
+        >
+          <IconSparkleRegular size={16} />
+        </button>
+      )}
       <button
         type="button"
         data-airp-message-action
@@ -483,6 +511,70 @@ export function MessageActionIcons(props: MessageActionIconsProps) {
             <IconChevronRightOutlineRegular size={16} />
           </button>
         </>
+      )}
+      {imageController && (
+        <Modal
+          open={imagePlanning}
+          title="生成配图"
+          description="AI 会根据本条剧情挑选画面并开始生图，也可指定想画的内容。"
+          closeLabel="关闭"
+          onClose={() => {
+            if (!pending) setImagePlanning(false);
+          }}
+          className="airp-modal airp-modal-sm"
+          contentClassName="airp-modal-content"
+          footer={
+            <>
+              <Button variant="ghost" disabled={pending} onClick={() => setImagePlanning(false)}>
+                取消
+              </Button>
+              <Button
+                variant="primary"
+                disabled={disabled}
+                onClick={() => {
+                  if (canonical?.role !== 'assistant') return;
+                  setImageError('');
+                  void perform(async () => {
+                    try {
+                      await imageController.planMessage(
+                        {
+                          sessionId,
+                          messageId: canonical.id,
+                          candidateId: selectedCandidate(canonical).id,
+                        },
+                        imageInstruction.trim() || undefined,
+                      );
+                      setImagePlanning(false);
+                      return true;
+                    } catch (reason) {
+                      setImageError(reason instanceof Error ? reason.message : String(reason));
+                      return false;
+                    }
+                  });
+                }}
+              >
+                {pending ? '正在构思…' : '开始配图'}
+              </Button>
+            </>
+          }
+        >
+          <div className="airp-studio-stack">
+            {imageError && <NoticeBar tone="error" message={imageError} onDismiss={() => setImageError('')} />}
+            <div className="airp-studio-field">
+              <label className="airp-studio-label" htmlFor={`airp-plan-${message.id}`}>
+                补充画面要求（可选）
+              </label>
+              <textarea
+                id={`airp-plan-${message.id}`}
+                rows={3}
+                placeholder="留空则自动挑选画面；也可写“画两人靠在窗边交谈的半身特写”…"
+                value={imageInstruction}
+                disabled={pending}
+                onChange={event => setImageInstruction(event.target.value)}
+              />
+            </div>
+          </div>
+        </Modal>
       )}
       <Modal
         open={!!confirmation}

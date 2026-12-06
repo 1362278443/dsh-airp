@@ -1,5 +1,5 @@
 import { useCallback, type ReactNode } from 'react';
-import { Button, StateDot, type StateDotState } from '@deepseek-ai/dsh-client-ui-primitives';
+import { Button, IconCheckOutlineRegular, StateDot, type StateDotState } from '@deepseek-ai/dsh-client-ui-primitives';
 import { useConfirmDialog } from './ConfirmModal.js';
 
 export type SaveStatus = 'idle' | 'dirty' | 'saving' | 'saved';
@@ -19,6 +19,7 @@ export interface EditorFooterProps {
   cancelLabel?: string;
   saveLabel?: string;
   extra?: ReactNode;
+  compact?: boolean;
 }
 
 /** Unified editor footer with three-state status dot and consistent action hierarchy. */
@@ -30,28 +31,30 @@ export function EditorFooter({
   cancelLabel = '取消',
   saveLabel = '保存',
   extra,
+  compact = false,
 }: EditorFooterProps) {
   const meta = STATUS_META[status];
   const saving = status === 'saving';
   const enabled = canSave ?? status === 'dirty';
+  if (compact && status === 'idle') return null;
 
   return (
-    <div className="airp-editor-footer">
+    <div className="airp-editor-footer" data-status={status} data-compact={compact || undefined}>
       <span className="airp-editor-footer-status" role="status">
-        <StateDot state={meta.dot} size={status === 'saving' ? 14 : 8} />
+        {compact && status === 'saved' ? <IconCheckOutlineRegular size={14} /> : <StateDot state={meta.dot} size={status === 'saving' ? 14 : 8} />}
         <span>{meta.label}</span>
       </span>
-      <div className="airp-editor-footer-actions">
+      {(!compact || status !== 'saved') && <div className="airp-editor-footer-actions">
         {extra}
         {onCancel && (
-          <Button variant="ghost" disabled={saving} onClick={onCancel}>
+          <Button size={compact ? 'sm' : undefined} variant="ghost" disabled={saving} onClick={onCancel}>
             {cancelLabel}
           </Button>
         )}
-        <Button variant="primary" disabled={saving || !enabled} onClick={onSave}>
+        <Button size={compact ? 'sm' : undefined} variant="primary" disabled={saving || !enabled} onClick={onSave}>
           {saving ? '保存中…' : saveLabel}
         </Button>
-      </div>
+      </div>}
     </div>
   );
 }

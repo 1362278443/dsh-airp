@@ -35,15 +35,15 @@ export const baseStyles = `
 .airp-modal select {
   box-sizing: border-box;
   max-width: 100%;
-  height: 32px;
-  padding: 0 8px;
+  min-height: 34px;
+  padding: 4px 8px;
   border: 0.5px solid var(--dsw-alias-border-l4);
   border-radius: var(--dsw-radius-md);
   background: var(--dsw-alias-bg-layer-1);
   color: var(--dsw-alias-label-primary);
   font: inherit;
   font-size: 14px;
-  line-height: 22px;
+  line-height: 20px;
 }
 @media (pointer: coarse) {
   [data-airp] select,
@@ -54,7 +54,7 @@ export const baseStyles = `
 }
 /* Field labels stack; a label that owns a checkbox is a control and keeps the
    primitives' own inline-flex layout (gap, alignment), so it is excluded. */
-:where(.airp-modal) label:not(:has(input[type="checkbox"])) {
+:where(.airp-modal) label:not([class]):not(:has(input[type="checkbox"])) {
   display: block;
   margin: 16px 0;
 }
@@ -771,9 +771,6 @@ export const baseStyles = `
   overflow-wrap: anywhere;
   padding-bottom: 12px;
 }
-.airp-resource-editor-scroll {
-  padding-right: 4px;
-}
 .airp-catalog-caption {
   display: flex;
   align-items: center;
@@ -1313,19 +1310,16 @@ export const baseStyles = `
 .airp-settings-page .airp-global-settings .airp-setting:first-child {
   padding-top: 4px;
 }
-.airp-settings-page .airp-global-settings .airp-setting:last-child {
+.airp-settings-page .airp-global-settings :is(.airp-setting, .airp-setting-toggle):last-child {
   border-bottom: 0;
 }
 .airp-settings-page-footer {
-  position: sticky;
-  bottom: -1px;
   display: flex;
   align-items: center;
   gap: 8px;
-  padding: 16px 0 0;
-  margin-top: 16px;
-  border-top: 0.5px solid var(--dsw-alias-border-l2);
-  background: var(--dsw-alias-bg-layer-2);
+  padding: 12px 0 4px;
+  margin-top: 8px;
+  background: transparent;
 }
 .airp-settings-page textarea {
   box-sizing: border-box;

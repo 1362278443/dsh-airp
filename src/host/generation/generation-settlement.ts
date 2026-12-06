@@ -40,6 +40,7 @@ export class GenerationSettlement {
     private readonly storage: Storage,
     private readonly prepare: PrepareSettlement,
     private readonly withGlobals: SettlementOwner,
+    private readonly onCandidateSettled?: (sessionId: string, messageId: string, candidateId: string) => void | Promise<void>,
   ) {}
 
   private result(attempt: Attempt): SettlementResult {
@@ -52,6 +53,11 @@ export class GenerationSettlement {
       error: attempt.error,
     };
   }
+  private assertCheckpointRevision(attempt: Attempt): void {
+    const session = this.storage.getSession(attempt.sessionId);
+    if (session.activeAttemptId !== attempt.id || session.revision !== attempt.startedRevision)
+      throw new ContractError('请求结算版本已变化', 'storage-error');
+  }
   async settleGeneration(
     attemptId: string,
     terminal: GenerationTerminal | GenerationTerminalStatus,
@@ -60,11 +66,12 @@ export class GenerationSettlement {
     if (!initial) throw new ContractError('生成请求不存在', 'not-found');
     if (initial.status !== 'running') return this.result(initial);
     const signal = AbortSignal.timeout(35_000); // Independent of model/tool cancellation.
-    return this.withGlobals(
+    const settled = await this.withGlobals(
       initial,
       async () => {
         const current = this.storage.findAttempt(attemptId)!;
         if (current.status !== 'running') return this.result(current);
+        this.assertCheckpointRevision(current);
         const base = current.execution as unknown as GenerationCheckpoint;
         if (base?.globals && base.globals.revision !== this.storage.getGlobals().revision)
           throw new RevisionConflict(this.storage.getGlobals().revision);
@@ -77,7 +84,10 @@ export class GenerationSettlement {
         if (latest.status !== 'running') return this.result(latest);
         const checkpoint = latest.execution as unknown as GenerationCheckpoint;
         if (!checkpoint?.body || !latest.native) throw new ContractError('生成缺少新执行检查点', 'recovery-blocked');
-        const hasResult = checkpoint.body.text.length > 0 || (latest.variableSuccessCount ?? 0) > 0;
+        const imageExtra = latest.execution?.foregroundImageExtra;
+        const imageData = imageExtra !== null && typeof imageExtra === 'object' && !Array.isArray(imageExtra) ? imageExtra : undefined;
+        const changes = imageData?.airpCharChanges;
+        const hasResult = checkpoint.body.text.length > 0 || (latest.variableSuccessCount ?? 0) > 0 || (Array.isArray(imageData?.airpImages) && imageData.airpImages.length > 0) || (changes !== null && typeof changes === 'object' && !Array.isArray(changes) && Array.isArray(changes?.ops) && changes.ops.length > 0);
         // Allocate once before commit, so a rolled back transaction uses the same identities.
         checkpoint.settlement ??= {
           messageId: hasResult
@@ -90,6 +100,7 @@ export class GenerationSettlement {
           status: outcome.status,
           committed: false,
         };
+        if (!hasResult) { checkpoint.settlement.messageId = null; checkpoint.settlement.candidateId = null; }
         checkpoint.settlement.status = outcome.status;
         latest.execution = jsonObject(JSON.parse(JSON.stringify(checkpoint)));
         this.storage.saveAttempt(latest);
@@ -99,8 +110,7 @@ export class GenerationSettlement {
           const execution = attempt.execution as unknown as GenerationCheckpoint,
             identity = execution.settlement!;
           const session = this.storage.getSession(attempt.sessionId);
-          if (session.activeAttemptId !== attempt.id || session.revision !== attempt.startedRevision)
-            throw new ContractError('请求结算版本已变化', 'storage-error');
+          this.assertCheckpointRevision(attempt);
           const last = this.storage.getLastMessage(session.id);
           if (
             attempt.action !== 'normal' &&
@@ -119,6 +129,7 @@ export class GenerationSettlement {
               text: execution.body.text,
               createdAt: Date.now(),
               source: 'model',
+              ...(attempt.execution?.foregroundImageExtra ? { extra: jsonObject(attempt.execution.foregroundImageExtra) } : {}),
               stateAfter: {
                 values: attempt.workingState.values,
                 ...(attempt.workingState.mvu ? { mvu: attempt.workingState.mvu } : {}),
@@ -197,6 +208,11 @@ export class GenerationSettlement {
       },
       signal,
     );
+    if (settled.status === 'completed' && settled.messageId && settled.candidateId && this.onCandidateSettled)
+      void Promise.resolve().then(() => this.onCandidateSettled!(initial.sessionId, settled.messageId!, settled.candidateId!)).catch(error => {
+        console.error('AIRP background image notification failed:', error instanceof Error ? error.name : 'unknown error');
+      });
+    return settled;
   }
 
   async reconcileGeneration(

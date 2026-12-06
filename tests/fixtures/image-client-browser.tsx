@@ -1,0 +1,333 @@
+import React, { useState } from 'react';
+import { createRoot } from 'react-dom/client';
+import type { ImageAttachmentRef } from '@deepseek-ai/dsh-attachment';
+import { JsonBlock, MarkdownText } from '@deepseek-ai/dsh-client-ui-primitives';
+import type { AssistantBlock } from '@deepseek-ai/dsh-client-ui-conversation/client';
+import type { ChatNodeViewProps, MessageImagesProps } from '@deepseek-ai/dsh-client-ui-chat/client';
+import { Controller } from '../../src/client/core/controller.js';
+import { GlobalSettings } from '../../src/client/core/GlobalSettings.js';
+import { NativeMessageContent } from '../../src/client/chat/NativeMessageContent.js';
+import { NativeMessageImages } from '../../src/client/images/NativeMessageImages.js';
+import { ImageStudioPage } from '../../src/client/images/ImageStudioPage.js';
+import { ImageController, useImageState, type ImageRpc } from '../../src/client/images/image-controller.js';
+import { projectIllustrations } from '../../src/client/images/image-projection.js';
+import { DEFAULT_IMAGE_SETTINGS } from '../../src/shared/images/tool-schema.js';
+import type { CharacterAppearanceEntry, IllustrationSlot, ImageJobStatus } from '../../src/shared/images/types.js';
+import { styles } from '../../src/client/styles.js';
+
+const target = { sessionId: 'session', messageId: 'message', candidateId: 'candidate' };
+const renderId = '3a095f2e-83f7-4c2f-9828-c80ca70e7f92';
+const ordinary: ImageAttachmentRef = {
+  attachmentId: 'ordinary-image' as ImageAttachmentRef['attachmentId'],
+  mediaType: 'image/png',
+  bytes: 68,
+  width: 1,
+  height: 1,
+};
+
+let slot: IllustrationSlot = {
+  id: 'slot',
+  prompt: 'private image prompt',
+  paragraphIndex: 1,
+  anchorText: 'Second paragraph.',
+  status: 'pending',
+  currentRenderId: null,
+  renders: [],
+};
+let jobs: ImageJobStatus[] = [
+  { ...target, key: 'job', kind: 'slot', slotId: 'slot', phase: 'generating', percent: 40, startedAt: 1 },
+];
+let settings = {
+  ...structuredClone(DEFAULT_IMAGE_SETTINGS),
+  promptPresets: [
+    {
+      id: 'editable',
+      name: '可编辑测试预设',
+      blocks: [
+        { id: 'a', name: 'First', role: 'system' as const, content: 'first instruction', enabled: true },
+        { id: 'b', name: 'Second', role: 'user' as const, content: '', enabled: true, slot: 'worldbook' as const },
+      ],
+    },
+    ...structuredClone(DEFAULT_IMAGE_SETTINGS.promptPresets),
+  ],
+};
+let redraws = 0;
+let galleryDeleted = false;
+let studioOpenedCount = 0;
+
+const rpc: ImageRpc = async (op, input) => {
+  switch (op) {
+    case 'image.getSettings':
+      return { settings: structuredClone(settings), revision: '1' } as never;
+    case 'image.saveSettings':
+      if ('settings' in input) settings = structuredClone(input.settings);
+      return { settings: structuredClone(settings), revision: '2' } as never;
+    case 'image.listAvailableModels':
+      return { models: Array.from({ length: 10 }, (_, index) => ({ provider: 'fixture', model: `model-${index}`, label: `测试模型 ${index}` })) } as never;
+    case 'image.runtimeStatus':
+      return { jobs, slots: [{ ...target, sessionRevision: 1, slots: [slot] }] } as never;
+    case 'image.generateSlot':
+      redraws++;
+      slot = { ...slot, status: 'pending' };
+      jobs = [{ ...target, key: 'redraw', kind: 'slot', slotId: 'slot', phase: 'queued', startedAt: 2 }];
+      return { jobs } as never;
+    case 'image.updateSlotPrompt':
+      if ('prompt' in input && typeof input.prompt === 'string') slot = { ...slot, prompt: input.prompt };
+      return { slot } as never;
+    case 'image.comfyCatalog':
+      return {
+        options: {
+          checkpoints: ['checkpoint.safetensors'],
+          vaes: ['vae.safetensors'],
+          clips: ['clip.safetensors'],
+          loras: ['lora.safetensors'],
+          samplers: ['euler'],
+          schedulers: ['normal'],
+        },
+      } as never;
+    case 'image.getRenderMeta': {
+      if (!('renderId' in input) || input.renderId !== renderId) throw new Error('Unexpected recipe image ID');
+      return { meta: { backend: 'nai', model: 'fixture', prompt: slot.prompt, width: 832, height: 1216, createdAt: 1 } } as never;
+    }
+    case 'image.listGallery':
+      return {
+        renders:
+          slot.renders.length && !galleryDeleted
+            ? [
+                {
+                  renderId,
+                  characterId: 'character',
+                  characterName: '测试角色',
+                  ...target,
+                  slotId: 'slot',
+                  ext: 'png',
+                  mediaType: 'image/png',
+                  bytes: 68,
+                  width: 1,
+                  height: 1,
+                  createdAt: 1,
+                  meta: { backend: 'nai', model: 'fixture', prompt: slot.prompt, width: 1, height: 1, createdAt: 1 },
+                },
+              ]
+            : [],
+      } as never;
+    case 'image.deleteGalleryRenders':
+      galleryDeleted = true;
+      return { deleted: [renderId] } as never;
+    case 'image.listReferences':
+      return { references: [] } as never;
+    case 'image.saveAppearance': {
+      if ('entry' in input) {
+        const entry = input.entry as CharacterAppearanceEntry;
+        settings = {
+          ...settings,
+          globalAppearances: { ...settings.globalAppearances, [entry.name]: entry },
+        };
+        return { entry } as never;
+      }
+      throw new Error('Missing appearance entry');
+    }
+    case 'image.deleteAppearance': {
+      if ('name' in input && typeof input.name === 'string') {
+        const next = { ...settings.globalAppearances };
+        delete next[input.name];
+        settings = { ...settings, globalAppearances: next };
+      }
+      return { ok: true } as never;
+    }
+    default:
+      throw new Error(`Unexpected fixture RPC ${op}`);
+  }
+};
+
+const imageController = new ImageController(rpc);
+const controller = new Controller();
+controller.update({
+  bootstrap: {
+    assets: [],
+    sessions: [],
+    settings: {
+      revision: 1,
+      contentHash: '0'.repeat(64),
+      updatedAt: 1,
+      data: {
+        defaultPresetId: null,
+        defaultPersonaId: null,
+        worldbookIds: [],
+        characterWorldbooks: {},
+        worldInfo: {
+          scanDepth: 4,
+          contextPercent: 25,
+          tokenBudget: 2048,
+          minActivations: 0,
+          maxDepth: 0,
+          maxRecursionSteps: 2,
+          includeNames: true,
+          recursive: true,
+          caseSensitive: false,
+          matchWholeWords: false,
+          useGroupScoring: false,
+          alertOnOverflow: false,
+          insertionStrategy: 0,
+        },
+      },
+    },
+  },
+});
+
+const nativeImages = (props: MessageImagesProps) => (
+  <div data-original-image-group>
+    {props.images.map((image, index) => (
+      <img
+        key={index}
+        data-original-image
+        src={'attachment' in image ? '/ordinary.png' : image.preview.url}
+        alt="ordinary DSH image"
+      />
+    ))}
+  </div>
+);
+
+function Body({ blocks }: { blocks: readonly AssistantBlock[] }) {
+  return (
+    <article>
+      {blocks.map((block, index) =>
+        block.kind === 'text' ? (
+          <MarkdownText key={index} text={block.text} />
+        ) : block.kind === 'image' ? (
+          <NativeMessageImages
+            key={index}
+            controller={controller}
+            imageController={imageController}
+            Original={nativeImages}
+            images={[{ attachment: block.attachment }]}
+            loadImage={async () => '/ordinary.png'}
+            align="start"
+          />
+        ) : block.kind === 'other' ? (
+          <JsonBlock key={index} payload={block.block} label="unknown" truncatedLabel={() => ''} />
+        ) : null,
+      )}
+    </article>
+  );
+}
+
+const Original = ({ node }: ChatNodeViewProps) => <Body blocks={node.kind === 'assistant-step' ? node.data.blocks : []} />;
+
+function App() {
+  const state = useImageState(imageController);
+  const [, setTick] = useState(0);
+  const current = state.slots[0]?.slots[0] ?? slot;
+  const blocks = projectIllustrations(
+    'First paragraph.\n\nSecond paragraph.\n\nAfter paragraph.',
+    [current],
+    target,
+    state.missingRenders,
+  );
+  return (
+    <div
+      style={{
+        '--dsw-font-family': '"Inter", "PingFang SC", "Noto Sans CJK SC", system-ui, sans-serif',
+        '--ds-font-family-code': '"JetBrains Mono", ui-monospace, monospace',
+        '--dsw-alias-bg-layer-1': '#ffffff',
+        '--dsw-alias-bg-layer-2': '#f6f7f9',
+        '--dsw-alias-bg-module-platform': '#f2f4f7',
+        '--dsw-alias-settings-card-fill': '#ffffff',
+        '--dsw-alias-settings-card-stroke': '#e3e6ec',
+        '--dsw-alias-border-l2': '#eceef2',
+        '--dsw-alias-border-l3': '#dfe3eb',
+        '--dsw-alias-border-l4': '#cfd5e0',
+        '--dsw-alias-label-primary': '#161922',
+        '--dsw-alias-label-secondary': '#525866',
+        '--dsw-alias-label-tertiary': '#868c98',
+        '--dsw-alias-brand-primary': '#4d6bfe',
+        '--dsw-alias-state-business-primary': '#4d6bfe',
+        '--dsw-alias-label-primary-foreground': '#ffffff',
+        '--dsw-alias-switch-thumb': '#ffffff',
+        '--dsw-alias-state-error-primary': '#d92d20',
+        '--dsw-alias-state-warn-primary': '#dc6803',
+        '--dsw-alias-interactive-bg-hover': 'rgba(22, 25, 34, 0.05)',
+        '--dsw-radius-sm': '6px',
+        '--dsw-radius-md': '8px',
+        '--dsw-radius-lg': '12px',
+        background: '#ffffff',
+        padding: '16px',
+      } as React.CSSProperties}
+    >
+      <style>{styles}</style>
+      <section id="plugin-settings">
+        <GlobalSettings
+          state={controller.snapshot()}
+          controller={controller}
+          imageController={imageController}
+          onOpenImageStudio={() => {
+            studioOpenedCount++;
+            setTick(v => v + 1);
+          }}
+          close={() => {}}
+          inline
+        />
+      </section>
+      <section id="message" style={{ maxWidth: 680, margin: '24px auto' }}>
+        <NativeMessageContent
+          Original={Original}
+          controller={controller}
+          imageController={imageController}
+          sessionId={target.sessionId}
+          messageId={target.messageId}
+          candidateId={target.candidateId}
+          native={{ node: { kind: 'assistant-step', data: { blocks } } } as never}
+        />
+        <NativeMessageImages
+          controller={controller}
+          imageController={imageController}
+          Original={nativeImages}
+          images={[{ attachment: ordinary }, { preview: { url: '/ordinary.png', name: 'preview' } }]}
+          loadImage={async () => '/ordinary.png'}
+          align="end"
+          compact
+        />
+      </section>
+      <section id="studio" style={{ height: 720, display: 'flex' }}>
+        <ImageStudioPage controller={imageController} />
+      </section>
+    </div>
+  );
+}
+
+Object.assign(window, {
+  imageFixture: {
+    complete: async () => {
+      jobs = [];
+      slot = {
+        ...slot,
+        status: 'ready',
+        currentRenderId: renderId,
+        renders: [
+          {
+            renderId,
+            promptHash: 'hash',
+            backend: 'nai',
+            createdAt: 1,
+            mediaType: 'image/png',
+            bytes: 68,
+            width: 832,
+            height: 1216,
+          },
+        ],
+      };
+      await imageController.refreshRuntime();
+    },
+    redrawCount: () => redraws,
+    studioOpenedCount: () => studioOpenedCount,
+    settings: () => settings,
+    dispose: () => {
+      controller.dispose();
+      imageController.dispose();
+    },
+  },
+});
+
+void imageController.loadSettings();
+void imageController.refreshRuntime();
+createRoot(document.getElementById('root')!).render(<App />);

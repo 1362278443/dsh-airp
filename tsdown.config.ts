@@ -10,7 +10,7 @@ const variableRealm = buildSync({ entryPoints: ['src/host/variables/realm-entry.
 const mvuRealm = buildSync({ entryPoints: ['src/host/variables/mvu-realm.ts'], bundle: true, write: false, format: 'iife', globalName: 'AIRPMvuRealm', platform: 'browser', target: 'es2024', supported: { 'async-await': false, 'async-generator': false }, minify: true }).outputFiles[0].text;
 
 const manifest = JSON.parse(readFileSync(new URL('./package.json', import.meta.url), 'utf8'));
-const hostPackages = [...Object.keys(manifest.peerDependencies), '@agnai/web-tokenizers'];
+const hostPackages = [...Object.keys(manifest.peerDependencies), '@agnai/web-tokenizers', 'sharp'];
 const hostExternal = (id: string) => isBuiltin(id) || id === 'esbuild' || id.startsWith('esbuild/') || hostPackages.some(name => id === name || id.startsWith(`${name}/`));
 const clientExternal: Record<string, true> = {
   react: true, 'react/jsx-runtime': true, 'react-dom': true, 'react-dom/client': true,
