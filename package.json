@@ -36,7 +36,6 @@
     "docs/variable-api.md",
     "docs/spreset-compat.md",
     "docs/image-generation-design.md",
-    "docs/adr/0001-image-generation-architecture.md",
     "GLOSSARY.md"
   ],
   "dsh": {

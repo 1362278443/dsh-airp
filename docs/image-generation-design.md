@@ -1,6 +1,6 @@
 # dsh-airp 剧情生图功能设计方案
 
-本文档记录 `dsh-airp` 原生剧情生图功能的完整架构设计。领域术语见根目录 [`GLOSSARY.md`](../GLOSSARY.md)，关键不可逆架构决策见 [`docs/adr/0001-image-generation-architecture.md`](adr/0001-image-generation-architecture.md)。
+本文档记录 `dsh-airp` 原生剧情生图功能的完整架构设计。领域术语见根目录 [`GLOSSARY.md`](../GLOSSARY.md)。
 
 ---
 
