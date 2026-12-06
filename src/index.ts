@@ -13,6 +13,7 @@ import { HostNativeBridge } from './host/bridge/native-bridge.js';
 import type {} from '@deepseek-ai/dsh-credentials';
 import type {} from '@deepseek-ai/dsh-attachment';
 import { ImageService } from './host/images/service.js';
+import type { CompileResult } from './shared/core/compat.js';
 
 export const inject = [
   'connection',
@@ -43,10 +44,15 @@ export async function apply(ctx: Context): Promise<void> {
   const sessions = new Sessions(storage, assets, runner, models);
   let images: ImageService;
   let native: HostNativeBridge;
-  const generation = new Generation(storage, runner, models, sessions, (sessionId, messageId, candidateId) => images.onCandidateSettled(sessionId, messageId, candidateId));
+  const generation = new Generation(storage, runner, models, sessions, (sessionId, messageId, candidateId) => images.onCandidateSettled(sessionId, messageId, candidateId), sessionId => images.foregroundDynamicMarkers(sessionId));
   const attachments = ctx.get('attachments');
   images = new ImageService(storage, {
     completeAuxiliary: input => models.completeAuxiliary(input),
+    compilePrompt: (input, stamp, signal) => runner.run<CompileResult>('compile', input, stamp, signal),
+    resolveBudget: async (selection, signal) => {
+      const info = await models.validate(selection, signal);
+      return { contextTokens: info.context?.contextWindow ?? 128_000, outputTokens: 0 };
+    },
     listAvailableModels: () => models.listAvailableModels(),
     defaultSelection: () => models.defaultSelection(),
     credentials: ctx.get('credentials'),

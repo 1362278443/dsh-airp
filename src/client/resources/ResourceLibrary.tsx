@@ -6,6 +6,7 @@ import type { ResourceController } from './resource-controller.js';
 import { ResourceCatalog, resourceLabels } from './ResourceCatalog.js';
 import { WorldbookEditor } from './WorldbookEditor.js';
 import { PresetEditor } from './preset/PresetEditor.js';
+import type { DynamicMarkerGroup } from './preset/PresetPromptCard.js';
 import { GlobalSettings } from '../core/GlobalSettings.js';
 import { PageHeader, PageShell } from '../ui/PageLayout.js';
 import { PresetCopyDialog } from './preset/PresetCopyDialog.js';
@@ -18,10 +19,12 @@ export function ResourceLibrary({
   kind,
   controller,
   sessionController,
+  extraMarkerGroups,
 }: {
   kind: 'worldbook' | 'preset';
   controller: ResourceController;
   sessionController: Controller;
+  extraMarkerGroups?: readonly DynamicMarkerGroup[];
 }) {
   const state = useSyncExternalStore(controller.subscribe, controller.snapshot),
     [error, setError] = useState('');
@@ -188,6 +191,7 @@ export function ResourceLibrary({
                 copy={indices => setCopying({ sourceKey: draft.key, indices })}
                 screen={screen}
                 updateScreen={patch => controller.setScreen(draft.key, patch)}
+                extraMarkerGroups={extraMarkerGroups}
               />
             )}
           </fieldset>

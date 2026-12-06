@@ -1,4 +1,5 @@
-import type { CharacterAppearanceEntry, CharAppearanceFloorDelta, SessionCharAppearanceBaseline } from './types.js';
+import type { CharacterAppearanceEntry, CharAppearanceFloorDelta, ImageDynamicMarkerTemplates, SessionCharAppearanceBaseline } from './types.js';
+import { DEFAULT_IMAGE_DYNAMIC_TEMPLATES, renderImageTemplate } from './tool-schema.js';
 import { composeAppearanceTag } from './weights.js';
 
 /** Deltas are in physical floor order; floor is an optional inclusive, zero-based cutoff. */
@@ -62,10 +63,30 @@ export function deriveAppearances(
   return Object.fromEntries(entries);
 }
 
-export function formatAppearancesForPrompt(entries: CharacterAppearanceEntry[]): string {
-  return entries.map(entry => {
-    const aliases = entry.aliases?.length ? ` (aliases: ${entry.aliases.join(', ')})` : '';
-    const locked = entry.scope === 'global' || entry.locked ? ' [locked]' : '';
-    return `${entry.name}${aliases}${locked}: ${composeAppearanceTag(entry.fields)}`;
-  }).join('\n');
+export function formatAppearancesForPrompt(
+  entries: CharacterAppearanceEntry[],
+  templates: Pick<ImageDynamicMarkerTemplates, 'appearancesWrapper' | 'appearanceItem'> = DEFAULT_IMAGE_DYNAMIC_TEMPLATES,
+): string {
+  if (!entries.length || !templates.appearancesWrapper.trim() || !templates.appearanceItem.trim()) return '';
+  const items = entries
+    .map(entry =>
+      renderImageTemplate(templates.appearanceItem, {
+        name: entry.name,
+        aliases: entry.aliases?.join(', ') ?? '',
+        locked: entry.scope === 'global' || Boolean(entry.locked),
+        tags: composeAppearanceTag(entry.fields),
+        fandom: entry.fields.fandom ?? '',
+        sex: entry.fields.sex ?? '',
+        hair: entry.fields.hair ?? '',
+        eyes: entry.fields.eyes ?? '',
+        skin: entry.fields.skin ?? '',
+        body: entry.fields.body ?? '',
+        extra: entry.fields.extra ?? '',
+        outfit: entry.fields.outfit ?? '',
+      }),
+    )
+    .filter(Boolean)
+    .join('\n');
+  if (!items) return '';
+  return renderImageTemplate(templates.appearancesWrapper, { items });
 }

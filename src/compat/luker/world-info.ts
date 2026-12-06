@@ -189,10 +189,13 @@ export function evaluateWorldInfo(input: WorldInfoInput, env: EvaluationEnv): Wo
     Math.round((settings.budgetPercent * input.contextTokens) / 100) || 1,
     settings.budgetCap > 0 ? settings.budgetCap : Infinity,
   );
-  const messages = [...compile.messages]
-    .reverse()
-    .slice(0, 1000)
-    .map(m => (settings.includeNames ? `${m.speaker}: ${m.text}` : m.text).trim());
+  const messages = [
+    ...(compile.worldInfoScanText ?? []).map(text => text.trim()).filter(Boolean),
+    ...[...compile.messages]
+      .reverse()
+      .slice(0, 1000)
+      .map(m => (settings.includeNames ? `${m.speaker}: ${m.text}` : m.text).trim()),
+  ];
   const recursion: string[] = [];
   let chargedText = '',
     overflow = false,

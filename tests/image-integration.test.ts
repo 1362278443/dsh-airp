@@ -20,7 +20,7 @@ import { validateIllustrationSlot } from '../src/shared/images/index.js';
 import type { IllustrationSlot, ImageSettingsData } from '../src/shared/images/index.js';
 import { deriveAppearances } from '../src/shared/images/index.js';
 import { CompatRunner } from '../src/host/runtime/compat-runner.js';
-import type { CompatOperation } from '../src/shared/core/compat.js';
+import type { CompatOperation, CompileInput, CompileResult } from '../src/shared/core/compat.js';
 import type { EvaluationStamp } from '../src/shared/core/model.js';
 import { Generation } from '../src/host/generation/generation.js';
 import { fixture as spresetFixture, toolCode } from './helpers/spreset-fixture.js';
@@ -57,10 +57,46 @@ async function endpoint() {
     async close() { gate?.resolve(); server.closeAllConnections(); const closed = once(server, 'close'); server.close(); await closed; },
   };
 }
-async function configure(images: ImageService, url: string, patch: Partial<ImageSettingsData> = {}) {
+const serviceStorage = new WeakMap<ImageService, Storage>();
+const imagePresetPrompts = [
+  { identifier: 'rules', name: 'Rules', role: 'system', content: 'Illustrate story scenes.' },
+  { identifier: 'charDescription', name: '角色描述', role: 'system', marker: true },
+  { identifier: 'worldInfoBefore', name: '角色定义前世界书', role: 'system', marker: true },
+  { identifier: 'imageAppearances', name: '角色形象档案', role: 'user', marker: true },
+  { identifier: 'chatHistory', name: '聊天历史', role: 'system', marker: true },
+  { identifier: 'imageTargetStory', name: '目标剧情正文', role: 'user', marker: true },
+  { identifier: 'imageInstruction', name: '生图补充要求', role: 'user', marker: true },
+  { identifier: 'imageConstraints', name: '生图运行约束', role: 'system', marker: true },
+];
+async function createImagePreset(
+  storage: Storage,
+  name = 'Image Planner Preset',
+  prompts = imagePresetPrompts,
+  auxiliaryWorldbookIds: string[] = [],
+) {
+  return storage.createAsset('preset', name, {
+    data: {
+      new_chat_prompt: '',
+      prompts,
+      prompt_order: [{ character_id: 100001, order: prompts.map(entry => ({ identifier: entry.identifier, enabled: true })) }],
+    },
+    bindings: { primaryWorldbookId: null, auxiliaryWorldbookIds, personaWorldbookId: null, selectedOrder: null, unresolved: [], importedWorldbookIds: [] },
+  });
+}
+function createImageService(storage: Storage, runner: CompatRunner, options: Omit<ConstructorParameters<typeof ImageService>[1], 'compilePrompt'>) {
+  const service = new ImageService(storage, {
+    ...options,
+    compilePrompt: (input: CompileInput, stamp: EvaluationStamp, abort: AbortSignal) => runner.run<CompileResult>('compile', input, stamp, abort),
+  });
+  serviceStorage.set(service, storage);
+  return service;
+}
+async function configure(images: ImageService, url: string, patch: Partial<ImageSettingsData> = {}, presetId?: string) {
+  const storage = serviceStorage.get(images)!;
   const current = await images.settings.getRedactedSettings();
   const channelId = current.data.onlineChannels.find(channel => channel.baseUrl === url)?.id ?? randomUUID();
-  await images.settings.saveSettings({ ...current, data: { ...current.data, enabled: true, autoMode: 'off', activeBackend: 'openai-images', activeOnlineChannelId: channelId, onlineChannels: [{ id: channelId, name: 'Local', protocol: 'openai-images', baseUrl: url, model: 'local-image', authMode: 'none', width: 512, height: 768, quality: 'low', promptPresetId: current.data.promptPresets[0].id }], ...patch } });
+  const resolvedPresetId = presetId ?? storage.listAssets('preset').find(asset => asset.name === 'Image Planner Preset')?.id ?? (await createImagePreset(storage)).id;
+  await images.settings.saveSettings({ ...current, data: { ...current.data, enabled: true, autoMode: 'off', activeBackend: 'openai-images', activeOnlineChannelId: channelId, onlineChannels: [{ id: channelId, name: 'Local', protocol: 'openai-images', baseUrl: url, model: 'local-image', authMode: 'none', width: 512, height: 768, quality: 'low', promptPresetId: resolvedPresetId }], ...patch } });
 }
 function slots(storage: Storage, target: { sessionId: string; messageId: string; candidateId: string }): IllustrationSlot[] {
   const message = storage.getMessage(target.sessionId, target.messageId);
@@ -69,7 +105,7 @@ function slots(storage: Storage, target: { sessionId: string; messageId: string;
 }
 async function fixture(plan: (input: AuxiliaryCompletionInput) => Promise<string> = async () => '') {
   const f = await nativeGeneration(async function* () { yield { type: 'finish', reason: { kind: 'stop' } }; }, undefined, { registerBridge: false });
-  const images = new ImageService(f.storage, { completeAuxiliary: plan, listAvailableModels: async () => [], defaultSelection: () => f.view.session.model, onSessionMutated: () => {} });
+  const images = createImageService(f.storage, f.runner, { completeAuxiliary: plan, listAvailableModels: async () => [], defaultSelection: () => f.view.session.model, onSessionMutated: () => {} });
   const messageId = randomUUID(), candidateId = randomUUID(), sessionId = f.view.session.id;
   f.storage.insertMessage(sessionId, { id: messageId, sessionId, position: 0, revision: 1, role: 'assistant', speaker: 'Mira', candidates: [{ id: candidateId, text: 'Mira opens the door.\n\nShe walks into the garden.', stateAfter: { values: { affinity: 20, nullable: null } }, worldInfoTiming: {}, source: 'model', createdAt: 1 }], selectedCandidateId: candidateId });
   return { ...f, images, target: { sessionId, messageId, candidateId }, close: async () => { await images.close(); await f.close(); } };
@@ -167,7 +203,7 @@ test('manual baseline edits and promotion remove obsolete floor deltas while pre
 
 test('reference extraction uses genuine attachment and returns only declared draft fields', async () => {
   const f = await fixture(); let captured: AuxiliaryCompletionInput | undefined;
-  const images = new ImageService(f.storage, {
+  const images = createImageService(f.storage, f.runner, {
     completeAuxiliary: async input => { captured = input; return JSON.stringify({ hair: 'silver' }); },
     saveAttachmentImage: async input => {
       const raster = await inspectRaster(input.data), attachmentId = AttachmentId(contentHash(input.data));
@@ -204,8 +240,10 @@ test('native foreground tools survive mode changes and multiple native steps whi
   }, undefined, { registerBridge: false });
   const models = new ModelBridge(f.ctx);
   let bridge: HostNativeBridge;
-  const images = new ImageService(f.storage, { completeAuxiliary: input => models.completeAuxiliary(input), listAvailableModels: async () => [], defaultSelection: () => f.view.session.model, onSessionMutated: sessionId => bridge.sync(sessionId) });
-  bridge = new HostNativeBridge(f.ctx, f.storage, f.sessions, f.generation, images);
+  let images!: ImageService;
+  const generation = new Generation(f.storage, f.runner, models, f.sessions, undefined, sessionId => images.foregroundDynamicMarkers(sessionId));
+  images = createImageService(f.storage, f.runner, { completeAuxiliary: input => models.completeAuxiliary(input), listAvailableModels: async () => [], defaultSelection: () => f.view.session.model, onSessionMutated: sessionId => bridge.sync(sessionId) });
+  bridge = new HostNativeBridge(f.ctx, f.storage, f.sessions, generation, images);
   try {
     await configure(images, http.url, { autoMode: 'off' }); await bridge.register();
     await configure(images, http.url, { autoMode: 'foreground' });
@@ -220,6 +258,8 @@ test('native foreground tools survive mode changes and multiple native steps whi
     finishStory.resolve(); await submitted;
     assert.equal(f.storage.getAttempt(f.view.session.id)!.status, 'completed'); assert.equal(f.requests.length, 2);
     assert.ok(f.requests.every(request => request.tools?.some(tool => tool.name === 'generate_image')));
+    const generateTool = f.requests[0].tools!.find(tool => tool.name === 'generate_image')!;
+    assert.doesNotMatch(generateTool.description, /Appearance library|Illustrate story scenes/);
     const candidate = selectedCandidate(f.storage.getLastMessage(f.view.session.id)!);
     assert.match(candidate.text, /continues/); assert.equal(validateIllustrationSlot((candidate.extra!.airpImages as unknown[])[0]).status, 'pending');
     http.release(); await images.idle();
@@ -327,7 +367,7 @@ test('SPreset VM-only write and image completion during its paused final worker 
     else yield { type: 'block-end', index: 0, block: { type: 'tool-call', id: ToolCallId('finish'), name: 'finish_turn', arguments: '{}' } };
     yield { type: 'finish', reason: { kind: 'tool-calls' } };
   }, runner);
-  const images = new ImageService(f.storage, { completeAuxiliary: async input => { await input.onToolCall?.('generate_image', { prompt: 'prior scene', paragraph: 'P1' }); return ''; }, listAvailableModels: async () => [], defaultSelection: () => f.view.session.model, onSessionMutated: sessionId => f.bridge.sync(sessionId) });
+  const images = createImageService(f.storage, f.runner, { completeAuxiliary: async input => { await input.onToolCall?.('generate_image', { prompt: 'prior scene', paragraph: 'P1' }); return ''; }, listAvailableModels: async () => [], defaultSelection: () => f.view.session.model, onSessionMutated: sessionId => f.bridge.sync(sessionId) });
   try {
     const preset = f.storage.getAsset(f.storage.getSettings().data.defaultPresetId!, 'preset');
     const data = spresetFixture({ ToolBindings: { rule: { enabled: true, valid: true, code: toolCode.replace('name: "reply"', 'name: "soliumbra_reply"') } }, OutputPreprocessing: { enabled: true, consumeToolCalls: true, bodyToolNames: ['soliumbra_reply'], toolCallFormatter: { enabled: true, script: '({calls})=>calls.map(call=>call.arguments.text).join("")' }, script: `async ({buffer,final})=>{ if(final){ const s=await airp.variables.get({target:{type:'session'}}); const u=await airp.variables.update({target:{type:'session'},expectedRevision:s.revision,operations:[{op:'replace',path:'affinity',value:77}]}); if(u.failed.length) throw Error(u.failed[0].reason); } return {output:final?buffer:'',hold:final?'':buffer}; }` } }).preset.data;
@@ -373,7 +413,8 @@ test('restart queries a persisted remote task without POST and marks an unresuma
   const f = await fixture(); let resumed: ImageService | undefined;
   try {
     const current = await f.images.settings.getRedactedSettings();
-    const workflow = { id: 'resume', name: 'Recovered workflow', mode: 'custom' as const, workflowJson: JSON.stringify({ '1': { class_type: 'SaveImage', inputs: {} } }), width: 512, height: 768, promptPresetId: current.data.promptPresets[0].id, simple: { checkpoint: '', vae: '', clip: '', loras: [], steps: 20, cfg: 7, sampler: 'euler', scheduler: 'normal', positivePrefix: '', negativePrefix: '' } };
+    const imagePreset = await createImagePreset(f.storage, 'Recovery Preset');
+    const workflow = { id: 'resume', name: 'Recovered workflow', mode: 'custom' as const, workflowJson: JSON.stringify({ '1': { class_type: 'SaveImage', inputs: {} } }), width: 512, height: 768, promptPresetId: imagePreset.id, simple: { checkpoint: '', vae: '', clip: '', loras: [], steps: 20, cfg: 7, sampler: 'euler', scheduler: 'normal', positivePrefix: '', negativePrefix: '' } };
     const settings = { ...current.data, activeBackend: 'comfyui' as const, comfyui: { ...current.data.comfyui, url: `http://127.0.0.1:${address.port}`, authMode: 'none' as const, workflows: [workflow], activeWorkflowId: workflow.id } };
     await f.images.settings.saveSettings({ ...current, data: settings });
     const slot: IllustrationSlot = { id: randomUUID(), prompt: 'remote scene', anchorText: 'door', paragraphIndex: 0, status: 'pending', currentRenderId: null, renders: [] };
@@ -381,7 +422,7 @@ test('restart queries a persisted remote task without POST and marks an unresuma
     f.storage.updateCandidateImageExtra(f.target.sessionId, f.target.messageId, f.target.candidateId, extra => ({ ...extra, airpImages: [slot, interrupted] }));
     const key = JSON.stringify([f.target.sessionId, f.target.messageId, f.target.candidateId, slot.id]);
     await writeFile(join(f.storage.root, 'image-tasks.json'), JSON.stringify({ v: 1, tasks: { [key]: { target: { ...f.target, slotId: slot.id }, settings, promptHash: contentHash(JSON.stringify({ prompt: slot.prompt })), remoteTaskId: 'remote' } } }), { mode: 0o600 });
-    resumed = new ImageService(f.storage, { completeAuxiliary: async () => { throw Error('recovery cannot plan'); }, listAvailableModels: async () => [], defaultSelection: () => f.view.session.model, onSessionMutated: () => {} });
+    resumed = createImageService(f.storage, f.runner, { completeAuxiliary: async () => { throw Error('recovery cannot plan'); }, listAvailableModels: async () => [], defaultSelection: () => f.view.session.model, onSessionMutated: () => {} });
     await resumed.initialize(); await resumed.idle();
     const result = slots(f.storage, f.target);
     assert.equal(result[0].status, 'ready'); assert.equal(result[1].status, 'uncertain'); assert.match(result[1].error!, /中断/);
@@ -399,7 +440,7 @@ test('restart discards a task whose session was deleted without touching its rem
     const key = JSON.stringify([f.target.sessionId, f.target.messageId, f.target.candidateId, slotId]);
     await writeFile(join(f.storage.root, 'image-tasks.json'), JSON.stringify({ v: 1, tasks: { [key]: { target: { ...f.target, slotId }, settings, promptHash: 'hash', remoteTaskId: 'do-not-contact' } } }), { mode: 0o600 });
     f.storage.deleteSession(f.target.sessionId, f.storage.getSession(f.target.sessionId).revision);
-    resumed = new ImageService(f.storage, { completeAuxiliary: async () => { throw Error('deleted sessions cannot plan'); }, listAvailableModels: async () => [], defaultSelection: () => f.view.session.model, onSessionMutated: () => { throw Error('deleted sessions cannot wake'); } });
+    resumed = createImageService(f.storage, f.runner, { completeAuxiliary: async () => { throw Error('deleted sessions cannot plan'); }, listAvailableModels: async () => [], defaultSelection: () => f.view.session.model, onSessionMutated: () => { throw Error('deleted sessions cannot wake'); } });
     await resumed.initialize(); await resumed.idle(); assert.deepEqual(f.storage.listSessions(), []);
     const journal = JSON.parse(await readFile(join(f.storage.root, 'image-tasks.json'), 'utf8')) as { tasks: Record<string, unknown> }; assert.deepEqual(journal.tasks, {});
   } finally { await resumed?.close(); await f.close(); }
@@ -422,7 +463,7 @@ test('background settlement starts after commit, excludes foreground tools, and 
   const f = await nativeGeneration(async function* () { yield { type: 'block-end', index: 0, block: { type: 'text', text: 'Mira opens the door.' } }; yield { type: 'finish', reason: { kind: 'stop' } }; }, undefined, { registerBridge: false });
   const models = new ModelBridge(f.ctx); let images: ImageService, bridge: HostNativeBridge;
   const generation = new Generation(f.storage, f.runner, models, f.sessions, (sessionId, messageId, candidateId) => { const operation = images.onCandidateSettled(sessionId, messageId, candidateId); void operation.then(() => hooked.resolve(), error => hooked.reject(error)); return operation; });
-  images = new ImageService(f.storage, { completeAuxiliary: async input => { plans++; assert.equal(f.storage.getAttempt(f.view.session.id)!.status, 'completed'); await input.onToolCall?.('generate_image', { prompt: 'door scene', paragraph: 'P1' }); return ''; }, listAvailableModels: async () => [], defaultSelection: () => f.view.session.model, onSessionMutated: sessionId => bridge.sync(sessionId) });
+  images = createImageService(f.storage, f.runner, { completeAuxiliary: async input => { plans++; assert.equal(f.storage.getAttempt(f.view.session.id)!.status, 'completed'); await input.onToolCall?.('generate_image', { prompt: 'door scene', paragraph: 'P1' }); return ''; }, listAvailableModels: async () => [], defaultSelection: () => f.view.session.model, onSessionMutated: sessionId => bridge.sync(sessionId) });
   bridge = new HostNativeBridge(f.ctx, f.storage, f.sessions, generation, images);
   try {
     await configure(images, http.url, { autoMode: 'background' }); await bridge.register();
@@ -435,14 +476,13 @@ test('background settlement starts after commit, excludes foreground tools, and 
   } finally { await images.close(); await bridge.close(); await generation.close(); await f.close(); await http.close(); }
 });
 
-test('planner context excludes card scripts, follows the active preset, and includes exactly prior N AI floors', async () => {
+test('planner compiles the bound AIRP preset with dynamic markers, excludes card scripts, respects prior N AI floors, and never auto-pads missing markers', async () => {
   let captured: AuxiliaryCompletionInput | undefined;
   const http = await endpoint();
   const f = await fixture(async input => { captured = input; return ''; });
   try {
-    await configure(f.images, http.url);
-    const initial = f.storage.getMessage(f.target.sessionId, f.target.messageId); if (initial.role === 'assistant') { initial.candidates[0].text = 'Old floor outside window'; f.storage.saveMessage(initial.sessionId, initial.revision, initial); }
     const sessionId = f.target.sessionId;
+    const initial = f.storage.getMessage(sessionId, f.target.messageId); if (initial.role === 'assistant') { initial.candidates[0].text = 'Old floor outside window'; f.storage.saveMessage(initial.sessionId, initial.revision, initial); }
     f.storage.insertMessage(sessionId, { id: randomUUID(), sessionId, position: 1, revision: 1, role: 'user', speaker: 'User', text: 'Old intervening input' });
     const priorId = randomUUID(), priorCandidateId = randomUUID();
     f.storage.insertMessage(sessionId, { id: priorId, sessionId, position: 2, revision: 1, role: 'assistant', speaker: 'Mira', selectedCandidateId: priorCandidateId, candidates: [{ id: priorCandidateId, text: 'Exactly one prior AI floor', source: 'model', createdAt: 1, stateAfter: { values: { affinity: 20, nullable: null } }, worldInfoTiming: {} }] });
@@ -450,15 +490,54 @@ test('planner context excludes card scripts, follows the active preset, and incl
     const target = { sessionId, messageId: randomUUID(), candidateId: randomUUID() };
     f.storage.insertMessage(sessionId, { id: target.messageId, sessionId, position: 4, revision: 1, role: 'assistant', speaker: 'Mira', selectedCandidateId: target.candidateId, candidates: [{ id: target.candidateId, text: 'Current scene', source: 'model', createdAt: 1, stateAfter: { values: { affinity: 20, nullable: null } }, worldInfoTiming: {} }] });
     const character = f.storage.getAsset(f.view.session.characterId!, 'character');
-    await f.storage.saveAsset(character.id, character.revision, character.contentHash, character.name, { data: { ...character.data, description: 'Declared card description', extensions: { script: 'DO_NOT_SEND_CARD_SCRIPTS' } }, bindings: character.bindings });
-    const current = await f.images.settings.getRedactedSettings(), presetId = current.data.nai.plans.find(plan => plan.id === current.data.nai.activePlanId)!.promptPresetId;
-    const preset = { id: presetId, name: 'Context test', blocks: [{ id: 'card', name: 'Card', role: 'system' as const, enabled: true, content: 'Compact image rules', slot: 'character' as const }, { id: 'history', name: 'History', role: 'system' as const, enabled: true, content: '', slot: 'history' as const }] };
-    await f.images.settings.saveSettings({ ...current, data: { ...current.data, enabled: true, autoMode: 'foreground', recentAiFloors: 1, promptPresets: [preset] } });
-    await f.images.handle({ op: 'image.planMessage', ...target }, signal()); await f.images.idle();
+    await f.storage.saveAsset(character.id, character.revision, character.contentHash, character.name, { data: { ...character.data, data: { ...(character.data.data as Record<string, unknown>), description: 'Declared card description', extensions: { script: 'DO_NOT_SEND_CARD_SCRIPTS' } } }, bindings: character.bindings });
+    await f.images.handle({ op: 'image.saveAppearance', sessionId, entry: { name: 'Mira', fields: { hair: 'silver' }, scope: 'session', updatedAt: 1 } }, signal());
+    const dedicatedPreset = await createImagePreset(f.storage, 'Dedicated Image Preset');
+    await configure(f.images, http.url, { autoMode: 'foreground', recentAiFloors: 1 }, dedicatedPreset.id);
+    await f.images.handle({ op: 'image.planMessage', ...target, instruction: 'Focus on eyes' }, signal()); await f.images.idle();
+    assert.equal(captured!.system, undefined);
     const text = JSON.stringify(captured!.messages);
-    assert.match(text, /Declared card description/); assert.match(text, /Exactly one prior AI floor/); assert.match(text, /Recent intervening input/);
+    assert.match(text, /Illustrate story scenes/); assert.match(text, /Declared card description/);
+    assert.match(text, /Mira.*silver/); assert.match(text, /Exactly one prior AI floor/); assert.match(text, /Recent intervening input/);
+    assert.match(text, /Current scene⟦P1⟧/); assert.match(text, /Focus on eyes/);
     assert.doesNotMatch(text, /Old floor outside window|Old intervening input|DO_NOT_SEND_CARD_SCRIPTS/);
-    assert.match((await f.images.foregroundConfiguration(sessionId))!.instructions, /Compact image rules/);
+
+    const fgMarkers = await f.images.foregroundDynamicMarkers(sessionId);
+    assert.ok(fgMarkers);
+    assert.match(fgMarkers.imageAppearances, /Mira/); assert.equal(fgMarkers.imageTargetStory, ''); assert.equal(fgMarkers.imageInstruction, ''); assert.ok(fgMarkers.imageConstraints.length > 0);
+
+    // Custom dynamicTemplates replace all default hardcoded formatting across all 4 markers.
+    await configure(f.images, http.url, {
+      autoMode: 'foreground',
+      recentAiFloors: 1,
+      dynamicTemplates: {
+        appearancesWrapper: '<roster>\n{{items}}\n</roster>',
+        appearanceItem: '[{{name}}|{{hair}}]',
+        targetStoryPlan: '<story>{{story}}</story>',
+        targetStoryRewrite: '<rewrite>{{story}}|{{prompt}}</rewrite>',
+        instruction: '<demand>{{instruction}}</demand>',
+        constraints: 'MODE={{task}};LIMIT={{maxImages}};NEG={{#supportsNegative}}yes{{/supportsNegative}}',
+      },
+    }, dedicatedPreset.id);
+    captured = undefined;
+    await f.images.handle({ op: 'image.planMessage', ...target, instruction: 'Close up' }, signal()); await f.images.idle();
+    const customText = JSON.stringify(captured!.messages);
+    assert.match(customText, /<roster>\\n\[Mira\|silver\]\\n<\/roster>/);
+    assert.match(customText, /<story>Current scene⟦P1⟧<\/story>/);
+    assert.match(customText, /<demand>Close up<\/demand>/);
+    assert.match(customText, /MODE=background-plan;LIMIT=2;NEG=yes/);
+    assert.doesNotMatch(customText, /任务模式：/);
+
+    // Plain preset without imageTargetStory or imageAppearances must NOT be auto-padded.
+    const minimalPreset = await createImagePreset(f.storage, 'Minimal Chat Preset', [{ identifier: 'rules', name: 'Rules', role: 'system', content: 'Only explicit rules' }]);
+    await configure(f.images, http.url, { autoMode: 'off', recentAiFloors: 1 }, minimalPreset.id);
+    assert.equal(await f.images.foregroundDynamicMarkers(sessionId), undefined);
+    captured = undefined;
+    await f.images.handle({ op: 'image.planMessage', ...target, instruction: 'Focus on eyes' }, signal()); await f.images.idle();
+    assert.equal(captured!.system, undefined);
+    const minimalText = JSON.stringify(captured!.messages);
+    assert.match(minimalText, /Only explicit rules/);
+    assert.doesNotMatch(minimalText, /Current scene|Focus on eyes|silver/);
   } finally { await f.close(); await http.close(); }
 });
 
@@ -480,24 +559,34 @@ test('reference selection uses host story identity, not canonical names in a nat
   } finally { await f.close(); server.closeAllConnections(); const closed = once(server, 'close'); server.close(); await closed; }
 });
 
-test('activated worldbook descriptors resolve actual entry text and each preset block applies its own exclusions', async () => {
+test('preset-bound auxiliary worldbook triggers on target story keywords via worldInfoScanText and outlet without duplicating target into chatHistory', async () => {
   const f = await settlementFixture('candidate'); let captured: AuxiliaryCompletionInput | undefined;
-  const images = new ImageService(f.storage, { completeAuxiliary: async input => { captured = input; return ''; }, listAvailableModels: async () => [], defaultSelection: () => f.view.session.model, onSessionMutated: () => {} });
+  const images = createImageService(f.storage, f.runner, { completeAuxiliary: async input => { captured = input; return ''; }, listAvailableModels: async () => [], defaultSelection: () => f.view.session.model, onSessionMutated: () => {} });
   try {
-    const book = (await f.sessions.assets.importAsset('worldbook', new TextEncoder().encode(JSON.stringify({ name: 'Town', entries: { '7': { uid: 7, comment: 'Public', content: 'Visible town details' }, '8': { uid: 8, comment: 'Secret', content: 'Hidden town details' }, '9': { uid: 9, comment: 'Inactive', content: 'Never activated details' } } })), 'json')).assets[0];
-    const excluded = (await f.sessions.assets.importAsset('worldbook', new TextEncoder().encode(JSON.stringify({ name: 'Excluded book', entries: { '1': { uid: 1, comment: 'Excluded', content: 'Excluded book details' } } })), 'json')).assets[0];
+    const book = (await f.sessions.assets.importAsset('worldbook', new TextEncoder().encode(JSON.stringify({
+      name: 'PoseBook',
+      entries: {
+        '0': { uid: 0, comment: 'RainLantern', key: ['lantern'], keysecondary: ['rain'], selective: true, selectiveLogic: 0, constant: false, position: 7, outletName: 'pose_tags', content: 'wet_umbrella, glowing_lantern' },
+        '1': { uid: 1, comment: 'Unmatched', key: ['volcano'], keysecondary: [], selective: false, constant: false, position: 7, outletName: 'pose_tags', content: 'lava_flow' },
+      },
+    })), 'json')).assets[0];
     f.run.working.save(() => {
-      f.run.attempt.resources.worldbooks = [book, excluded];
-      f.run.attempt.activatedWorldInfo = [{ world: book.id, uid: 7, activated: true }, { world: book.id, entryId: book.id + '.8', activated: true }, { world: book.id, uid: 9, activated: false }, { world: excluded.id, uid: 1, activated: true }];
-      f.run.working.checkpoint.body.text = 'Current town scene'; f.run.working.checkpoint.body.finalized = true;
+      f.run.working.checkpoint.body.text = 'Mira raises the lantern in the rain.';
+      f.run.working.checkpoint.body.finalized = true;
     });
     await f.generation.settle(f.run.attempt, f.event(), 'completed');
     const message = f.storage.getLastMessage(f.view.session.id)!, target = { sessionId: f.view.session.id, messageId: message.id, candidateId: selectedCandidate(message).id };
-    const current = await images.settings.getRedactedSettings(), presetId = current.data.nai.plans.find(plan => plan.id === current.data.nai.activePlanId)!.promptPresetId;
-    await images.settings.saveSettings({ ...current, data: { ...current.data, promptPresets: [{ id: presetId, name: 'Worldbook context', blocks: [{ id: 'public', name: 'Public entries', role: 'system', enabled: true, content: 'Public context', slot: 'worldbook', worldbookExcludeRegex: 'Excluded', entryExcludeRegex: 'Secret' }, { id: 'secret', name: 'Secret entries', role: 'system', enabled: true, content: 'Secret context', slot: 'worldbook', worldbookExcludeRegex: 'Excluded', entryExcludeRegex: 'Public' }] }] } });
+    const preset = await createImagePreset(f.storage, 'Outlet Image Preset', [
+      { identifier: 'outlet', name: 'Tags', role: 'system', content: 'TAGS={{outlet::pose_tags}}' },
+      { identifier: 'chatHistory', name: '聊天历史', role: 'system', marker: true },
+      { identifier: 'imageTargetStory', name: '目标剧情正文', role: 'user', marker: true },
+    ], [book.id]);
+    const current = await images.settings.getRedactedSettings();
+    await images.settings.saveSettings({ ...current, data: { ...current.data, nai: { ...current.data.nai, plans: current.data.nai.plans.map(plan => plan.id === current.data.nai.activePlanId ? { ...plan, promptPresetId: preset.id } : plan) } } });
     await images.handle({ op: 'image.planMessage', ...target }, signal()); await images.idle();
-    const texts = captured!.messages.slice(0, 2).map(value => { const content = value.content; return typeof content === 'string' ? content : content.filter(block => block.type === 'text').map(block => block.text).join('\n'); });
-    assert.match(texts[0], /Visible town details/); assert.doesNotMatch(texts[0], /Hidden town details|Never activated details|Excluded book details/);
-    assert.match(texts[1], /Hidden town details/); assert.doesNotMatch(texts[1], /Visible town details|Never activated details|Excluded book details/);
+    const texts = captured!.messages.map(value => { const content = value.content; return typeof content === 'string' ? content : content.filter(block => block.type === 'text').map(block => block.text).join('\n'); });
+    assert.equal(texts[0], 'TAGS=wet_umbrella, glowing_lantern');
+    assert.equal(texts.filter(text => text.includes('Mira raises the lantern in the rain.')).length, 1);
+    assert.doesNotMatch(texts.join('\n'), /lava_flow/);
   } finally { await images.close(); await f.close(); }
 });

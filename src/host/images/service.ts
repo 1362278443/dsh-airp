@@ -2,16 +2,20 @@ import { randomUUID } from 'node:crypto';
 import { join } from 'node:path';
 import { writeFileAtomic } from '@deepseek-ai/dsh-atomic-write';
 import type { ImageAttachmentRef, SaveImageAttachment } from '@deepseek-ai/dsh-attachment';
+import type { GenerateOptions } from '@deepseek-ai/dsh-llm';
 import { ContractError, jsonObject, sessionIdValue, uuidValue, stringValue } from '../../shared/core/model.js';
-import type { JsonObject, ModelSelection } from '../../shared/core/model.js';
+import type { Asset, EvaluationStamp, JsonObject, ModelSelection } from '../../shared/core/model.js';
+import type { CompileInput, CompileResult } from '../../shared/core/compat.js';
 import type { AppearanceLayers, ImageMessageTarget, ImageSlotTarget, ImagePlanResult, ImageRuntimeStatus, RpcRequest } from '../../shared/core/protocol.js';
 import { selectedCandidate } from '../../shared/core/message.js';
 import {
-  deriveAppearances, formatAppearancesForPrompt, validateGenerateImageArgs,
-  validateIllustrationSlot, validateCharAppearanceFloorDelta, validateSessionCharAppearanceBaseline, validateUpdateAppearanceArgs, validateImageSettingsData,
+  deriveAppearances, formatAppearancesForPrompt, formatImageConstraints, formatImageInstruction, formatImageTargetStory,
+  validateGenerateImageArgs, validateIllustrationSlot, validateCharAppearanceFloorDelta,
+  validateSessionCharAppearanceBaseline, validateUpdateAppearanceArgs, validateImageSettingsData,
 } from '../../shared/images/index.js';
-import type { CharacterAppearanceEntry, CharAppearanceOp, GenerateImageArgs, IllustrationSlot, ImageBackendKind, ImageJobStatus, ImagePromptPreset, ImageSettingsData } from '../../shared/images/index.js';
+import type { CharacterAppearanceEntry, CharAppearanceOp, GenerateImageArgs, IllustrationSlot, ImageBackendKind, ImageJobStatus, ImageSettingsData } from '../../shared/images/index.js';
 import { Storage } from '../storage/storage.js';
+import { defaultView, evaluationStamp, projectMessages } from '../runtime/sessions.js';
 import { contentHash, RevisionConflict } from '../storage/file-json.js';
 import { CredentialStore, imageCredentialRef, redactSecrets } from './credential-store.js';
 import type { CredentialVault } from './credential-store.js';
@@ -31,6 +35,8 @@ import { assertSafeImageId, ensureImageDirectory, readBytesMissing } from './ima
 export type ImageRpcRequest = Extract<RpcRequest, { op: `image.${string}` }>;
 export interface ImageServiceOptions {
   completeAuxiliary: CompleteAuxiliary;
+  compilePrompt: (input: CompileInput, stamp: EvaluationStamp, signal: AbortSignal) => Promise<CompileResult>;
+  resolveBudget?: (selection: ModelSelection, signal: AbortSignal) => Promise<{ contextTokens: number; outputTokens: number }>;
   listAvailableModels: () => Promise<Array<ModelSelection & { label?: string }>>;
   defaultSelection: () => ModelSelection;
   saveAttachmentImage?: (input: SaveImageAttachment) => Promise<ImageAttachmentRef>;
@@ -133,50 +139,85 @@ export class ImageService {
     });
     return result!;
   }
-  private activePreset(settings: ImageSettingsData): ImagePromptPreset {
+  private activePreset(settings: ImageSettingsData): Asset {
     const selected = settings.activeBackend === 'nai' ? settings.nai.plans.find(value => value.id === settings.nai.activePlanId)
       : settings.activeBackend === 'comfyui' ? settings.comfyui.workflows.find(value => value.id === settings.comfyui.activeWorkflowId)
       : settings.onlineChannels.find(value => value.id === settings.activeOnlineChannelId && (settings.activeBackend === 'openai-images' ? value.protocol === 'openai-images' : value.protocol !== 'openai-images'));
     if (!selected) throw new ContractError('请选择生图渠道方案');
-    const preset = settings.promptPresets.find(value => value.id === selected.promptPresetId);
-    if (!preset) throw new ContractError('请选择生图提示词预设');
-    return preset;
+    if (!selected.promptPresetId) throw new ContractError('请选择生图提示词预设');
+    try { return this.storage.getAsset(selected.promptPresetId, 'preset'); }
+    catch (error) {
+      if (error instanceof ContractError && error.code === 'not-found') throw new ContractError('所选生图提示词预设不存在，请重新选择');
+      throw error;
+    }
   }
-  private async context(target: ImageMessageTarget, settings: ImageSettingsData, signal: AbortSignal, instruction?: string): Promise<PlannerContext> {
+  private async context(target: ImageMessageTarget, settings: ImageSettingsData, signal: AbortSignal, options: { task: 'background-plan' | 'rewrite-slot'; instruction?: string; slot?: IllustrationSlot }): Promise<PlannerContext> {
     const session = this.storage.getSession(target.sessionId), targetMessage = this.storage.getMessage(target.sessionId, target.messageId);
-    const messages = this.storage.getMessagesForPrompt(target.sessionId).filter(message => message.position <= targetMessage.position);
     const candidate = targetMessage.role === 'assistant' ? targetMessage.candidates.find(value => value.id === target.candidateId) : undefined;
     if (!candidate) throw new ContractError('候选不存在', 'not-found');
-    let start = messages.length - 1, floors = 0;
-    while (start > 0 && floors < settings.recentAiFloors) { start--; if (messages[start].role === 'assistant') floors++; }
-    const recent = settings.recentAiFloors ? messages.slice(start, -1) : [];
-    const preset = this.activePreset(settings), coreSettings = this.storage.getSettings().data;
-    const character = session.characterId ? this.storage.getAsset(session.characterId, 'character') : null;
-    const persona = coreSettings.defaultPersonaId ? this.storage.getAsset(coreSettings.defaultPersonaId, 'persona') : null;
-    let attempt = this.storage.getAttempt(target.sessionId);
-    if (attempt?.native?.canonicalVariantId !== target.candidateId)
-      attempt = this.storage.listAttempts(target.sessionId).find(value => value.native?.canonicalVariantId === target.candidateId) ?? null;
+    const history = this.storage.getMessagesForPrompt(target.sessionId).filter(message => message.position < targetMessage.position);
+    let start = history.length, floors = 0;
+    while (start > 0 && floors < settings.recentAiFloors) { start--; if (history[start].role === 'assistant') floors++; }
+    const recent = settings.recentAiFloors ? history.slice(start) : [];
+    const first = recent[0];
+    const precedingValues = first?.role === 'assistant' ? selectedCandidate(first).stateAfter.values
+      : first ? (await this.storage.getWorkingState(target.sessionId, first.position)).values : {};
+    const messageTimes = recent.some(message => message.role === 'user') ? this.storage.getUserMessageTimes(target.sessionId) : new Map<string, number>();
+    const preset = this.activePreset(settings), coreSettings = this.storage.getSettings();
+    const character: Asset = session.characterId ? this.storage.getAsset(session.characterId, 'character') : {
+      id: randomUUID(), kind: 'character', name: 'Story', revision: 1, contentHash: '', image: null,
+      data: { spec: 'chara_card_v2', spec_version: '2.0', data: { name: 'Story', description: '' } },
+      bindings: { primaryWorldbookId: null, auxiliaryWorldbookIds: [], personaWorldbookId: null, selectedOrder: null, unresolved: [], importedWorldbookIds: [] },
+    };
+    let persona: Asset | null = null;
+    if (coreSettings.data.defaultPersonaId) {
+      try { persona = this.storage.getAsset(coreSettings.data.defaultPersonaId, 'persona'); }
+      catch (error) { if (!(error instanceof ContractError) || error.code !== 'not-found') throw error; }
+    }
+    const worldbooks: Asset[] = [];
+    const worldbookIds = new Set([
+      persona?.bindings.personaWorldbookId, character.bindings.primaryWorldbookId, ...character.bindings.auxiliaryWorldbookIds,
+      ...(session.characterId ? (coreSettings.data.characterWorldbookIds[session.characterId] ?? []) : []),
+      ...preset.bindings.auxiliaryWorldbookIds, ...coreSettings.data.globalWorldbookIds, ...session.metadata.worldbookIds,
+    ]);
+    for (const id of worldbookIds) {
+      if (!id) continue;
+      try { worldbooks.push(this.storage.getAsset(id, 'worldbook')); }
+      catch (error) { if (!(error instanceof ContractError) || error.code !== 'not-found') throw error; }
+    }
     const layers = this.appearanceLayers(target.sessionId, target);
     const appearances = deriveAppearances(settings.globalAppearances, layers.baseline, layers.deltas.map(value => value.delta));
-    const descriptive = (data: JsonObject | undefined) => data ? JSON.stringify(Object.fromEntries(['name', 'description', 'personality', 'scenario', 'mes_example'].flatMap(key => typeof data[key] === 'string' ? [[key, data[key]]] : []))) : '';
-    const worldbook: Array<{ book: string; title: string; content: string }> = [];
-    for (const diagnostic of attempt?.activatedWorldInfo ?? []) {
-      if (diagnostic.activated !== true) continue;
-      const book = attempt!.resources.worldbooks.find(value => value.id === diagnostic.world);
-      const entries = book?.data.entries;
-      const values = Array.isArray(entries) ? entries.map((entry, index) => [String(index), entry] as const) : entries && typeof entries === 'object' ? Object.entries(entries) : [];
-      const identity = typeof diagnostic.entryId === 'string' ? diagnostic.entryId : `${diagnostic.world}.${String(diagnostic.uid)}`;
-      const matches = values.flatMap(([key, value]) => value && typeof value === 'object' && !Array.isArray(value) && `${book?.id}.${String(value.uid ?? key)}` === identity ? [value] : []);
-      const entry = matches.length === 1 ? matches[0] : undefined;
-      const title = String(entry?.comment ?? entry?.name ?? diagnostic.uid ?? '');
-      const content = typeof diagnostic.content === 'string' ? diagnostic.content : entry?.content;
-      if (typeof content === 'string' && content.trim()) worldbook.push({ book: String(book?.name ?? diagnostic.world), title, content });
-    }
-    return { sessionId: target.sessionId, selection: settings.plannerModel ?? session.model ?? this.options.defaultSelection(), backend: settings.activeBackend, preset,
-      text: candidate.text, character: descriptive(character?.data), persona: descriptive(persona?.data),
-      worldbook: worldbook.map(value => `${value.book}: ${value.title}\n${value.content}`).join('\n\n'), worldbookEntries: worldbook, appearances: formatAppearancesForPrompt(Object.values(appearances)),
-      history: recent.map(message => `${message.speaker}: ${message.role === 'assistant' ? selectedCandidate(message).text : message.text}`).join('\n\n'),
-      variables: settings.includeVariables ? JSON.stringify(candidate.stateAfter.values) : '', maxImages: settings.maxImagesPerFloor, instruction, signal };
+    const imageAppearances = formatAppearancesForPrompt(Object.values(appearances), settings.dynamicTemplates);
+    const imageTargetStory = formatImageTargetStory({ task: options.task, text: candidate.text, slot: options.slot }, settings.dynamicTemplates);
+    const imageInstruction = formatImageInstruction(options.instruction, settings.dynamicTemplates.instruction);
+    const imageConstraints = formatImageConstraints({ task: options.task, backend: settings.activeBackend, maxImages: options.task === 'background-plan' ? settings.maxImagesPerFloor : 1 }, settings.dynamicTemplates.constraints);
+    const selection = settings.plannerModel ?? session.model ?? this.options.defaultSelection();
+    const compileInput: CompileInput = {
+      sessionId: target.sessionId,
+      preset, character, persona, worldbooks,
+      messages: projectMessages(recent, true, precedingValues, messageTimes),
+      worldInfoScanText: [candidate.text, ...(imageInstruction ? [imageInstruction] : [])],
+      state: {
+        values: settings.includeVariables ? structuredClone(candidate.stateAfter.values) : {},
+        worldInfoTiming: structuredClone(candidate.worldInfoTiming ?? {}),
+        ...(settings.includeVariables && candidate.stateAfter.mvu ? { mvu: structuredClone(candidate.stateAfter.mvu) } : {}),
+      },
+      globals: settings.includeVariables ? structuredClone(this.storage.getGlobals().values) : {},
+      settings: coreSettings,
+      metadata: session.metadata,
+      action: 'normal',
+      model: selection,
+      budget: this.options.resolveBudget ? await this.options.resolveBudget(selection, signal) : { contextTokens: 128_000, outputTokens: 0 },
+      view: defaultView(),
+      dynamicMarkers: { imageAppearances, imageTargetStory, imageInstruction, imageConstraints },
+    };
+    const compiled = await this.options.compilePrompt(compileInput, evaluationStamp(), signal);
+    const messages = compiled.chatml.map(message => ({
+      role: message.role,
+      content: [{ type: 'text' as const, text: message.content }],
+      ...(message.role === 'assistant' ? { source: { kind: 'model' as const, provider: selection.provider, model: selection.model } } : {}),
+    })) as GenerateOptions['messages'];
+    return { sessionId: target.sessionId, selection, backend: settings.activeBackend, messages, text: candidate.text, maxImages: settings.maxImagesPerFloor, signal };
   }
   private appearanceLayers(sessionId: string, target?: ImageMessageTarget): AppearanceLayers {
     const session = this.storage.getSession(sessionId);
@@ -339,7 +380,7 @@ export class ImageService {
     this.mutate(target, extra => ({ ...extra, airpImagePlan: { version } }));
     this.background((async () => {
       let failure: string | undefined;
-      try { await this.planner.planMessage(await this.context(target, data, signal, instruction), async (args, anchor) => {
+      try { await this.planner.planMessage(await this.context(target, data, signal, { task: 'background-plan', instruction }), async (args, anchor) => {
         if (this.jobs.isCurrent(key, token)) slotIds.push(this.addSlot(target, args, anchor, data, oldSlots[slotIds.length]?.id));
       }, op => this.jobs.isCurrent(key, token) ? this.appendAppearance(target, op, data) : Promise.resolve()); }
       catch (error) { if (!signal.aborted) failure = redactSecrets(error instanceof Error ? error.message : String(error), []); }
@@ -361,17 +402,24 @@ export class ImageService {
     const settings = await this.settings.getRedactedSettings();
     if (settings.data.enabled && settings.data.autoMode === 'background') await this.planMessage({ sessionId, messageId, candidateId }, undefined, true);
   }
-  async foregroundConfiguration(sessionId: string): Promise<{ backend: ImageBackendKind; instructions: string } | null> {
+  async foregroundConfiguration(_sessionId: string): Promise<{ backend: ImageBackendKind } | null> {
     const { data } = await this.settings.getRedactedSettings();
-    if (!data.enabled || data.autoMode !== 'foreground') return null;
+    return data.enabled && data.autoMode === 'foreground' ? { backend: data.activeBackend } : null;
+  }
+  async foregroundDynamicMarkers(sessionId: string): Promise<Record<string, string> | undefined> {
+    const { data } = await this.settings.getRedactedSettings();
+    if (!data.enabled || data.autoMode !== 'foreground') return undefined;
     let entries = data.globalAppearances;
     try {
       const layers = this.appearanceLayers(sessionId);
       entries = deriveAppearances(data.globalAppearances, layers.baseline, layers.deltas.map(value => value.delta));
     } catch (error) { if (!(error instanceof ContractError) || error.code !== 'not-found') throw error; }
-    const preset = this.activePreset(data);
-    const instructions = preset.blocks.filter(block => block.enabled).map(block => block.content).filter(Boolean).join('\n');
-    return { backend: data.activeBackend, instructions: instructions + '\nUse generate_image to illustrate a meaningful scene at the current paragraph. Continue the story after submission. Use update_character_appearance for new characters and lasting appearance changes. Appearance library:\n' + formatAppearancesForPrompt(Object.values(entries)) };
+    return {
+      imageAppearances: formatAppearancesForPrompt(Object.values(entries), data.dynamicTemplates),
+      imageTargetStory: '',
+      imageInstruction: '',
+      imageConstraints: formatImageConstraints({ task: 'foreground', backend: data.activeBackend, maxImages: data.maxImagesPerFloor }, data.dynamicTemplates.constraints),
+    };
   }
   async admitForegroundGenerateImage(sessionId: string, messageId: string, candidateId: string, paragraphIndex: number, anchorText: string, args: unknown, sceneText?: string): Promise<{ ok: true; slotId: string; status: 'queued' }> {
     const { data } = await this.settings.getRedactedSettings();
@@ -489,7 +537,7 @@ export class ImageService {
       case 'image.planMessage': return this.planMessage(rpc, rpc.instruction);
       case 'image.generateSlot': { const { data } = await this.settings.getRedactedSettings(); await this.generate(rpc, data); return { jobs: this.jobs.listJobs(rpc.sessionId) }; }
       case 'image.updateSlotPrompt': { const { data } = await this.settings.getRedactedSettings(); const { paragraph: _paragraph, ...args } = validateGenerateImageArgs({ prompt: rpc.prompt, negative: rpc.negative, characters: rpc.characters }, data.activeBackend, 'foreground'); const key = JSON.stringify([rpc.sessionId, rpc.messageId, rpc.candidateId, rpc.slotId]); this.jobs.cancelJob(key); this.tasks.delete(key); this.background(this.persistTasks(), rpc); return { slot: this.updateSlot(rpc, slot => { const { prompt: _prompt, negative: _negative, characters: _characters, error: _error, ...rest } = slot; return { ...rest, ...args, status: rest.currentRenderId ? 'ready' : 'error' }; }) }; }
-      case 'image.rewriteSlotPrompt': { const { data } = await this.settings.getRedactedSettings(); const args = await this.planner.rewriteSlotPrompt(await this.context(rpc, data, signal, rpc.instruction), this.slot(rpc)); return this.handle({ ...rpc, ...args, op: 'image.updateSlotPrompt' }, signal); }
+      case 'image.rewriteSlotPrompt': { const { data } = await this.settings.getRedactedSettings(); const args = await this.planner.rewriteSlotPrompt(await this.context(rpc, data, signal, { task: 'rewrite-slot', instruction: rpc.instruction, slot: this.slot(rpc) })); return this.handle({ ...rpc, ...args, op: 'image.updateSlotPrompt' }, signal); }
       case 'image.selectSlotRender': return { slot: this.updateSlot(rpc, slot => { if (!slot.renders.some(value => value.renderId === rpc.renderId) || !this.gallery.getRenderMeta(rpc.renderId)) throw new ContractError('图片版本不存在', 'not-found'); return { ...slot, currentRenderId: rpc.renderId, status: 'ready' }; }) };
       case 'image.deleteSlot': { const key = JSON.stringify([rpc.sessionId, rpc.messageId, rpc.candidateId, rpc.slotId]); this.jobs.cancelJob(key); this.tasks.delete(key); this.background(this.persistTasks(), rpc); this.mutate(rpc, extra => { const identities = jsonObject(extra.airpImageCharacters ?? {}); delete identities[rpc.slotId]; return { ...extra, airpImages: jsonObject({ slots: this.slots(rpc).filter(value => value.id !== rpc.slotId) }).slots, airpImageCharacters: identities }; }); return { ok: true }; }
       case 'image.cancelJob': {

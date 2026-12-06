@@ -3,7 +3,7 @@ import { Button } from '@deepseek-ai/dsh-client-ui-primitives';
 import type { MainPanelId } from '@deepseek-ai/dsh-client-ui-layout/client';
 import { useImageState, type ImageController, type ImageStudioTab } from './image-controller.js';
 import { ImageSettingsPanel, useImageSettingsDraft } from './ImageSettingsPanel.js';
-import { PromptPresetEditor } from './PromptPresetEditor.js';
+import { ArtistPresetEditor } from './ArtistPresetEditor.js';
 import { GlobalAppearanceManager } from './AppearancePanel.js';
 import { ReferenceLibraryPanel } from './ReferenceLibraryPanel.js';
 import { ImageGalleryPage } from './ImageGalleryPage.js';
@@ -21,7 +21,15 @@ const STUDIO_TABS = [
   { value: 'gallery', label: '作品图库' },
 ] as const;
 
-export function ImageStudioPage({ controller }: { controller: ImageController }) {
+export function ImageStudioPage({
+  controller,
+  presets,
+  onOpenPresets,
+}: {
+  controller: ImageController;
+  presets?: readonly { id: string; name: string }[];
+  onOpenPresets?: () => void;
+}) {
   const state = useImageState(controller);
   const bindings = useImageSettingsDraft(controller);
   const [saveError, setSaveError] = useState('');
@@ -88,42 +96,19 @@ export function ImageStudioPage({ controller }: { controller: ImageController })
           {saveError && <NoticeBar tone="error" message={saveError} onDismiss={() => setSaveError('')} />}
 
           {tab === 'settings' && (
-            <ImageSettingsPanel controller={controller} bindings={bindings} includePresets={false} />
+            <ImageSettingsPanel controller={controller} bindings={bindings} presets={presets} />
           )}
 
           {tab === 'presets' && bindings.draft && (
-            <PromptPresetEditor
-              presets={bindings.draft.promptPresets}
-              onChange={promptPresets => {
-                const fallback = promptPresets[0]?.id ?? '';
-                const keep = (id: string) => (promptPresets.some(preset => preset.id === id) ? id : fallback);
-                bindings.updateDraft({
-                  promptPresets,
-                  nai: {
-                    ...bindings.draft.nai,
-                    plans: bindings.draft.nai.plans.map(plan => ({
-                      ...plan,
-                      promptPresetId: keep(plan.promptPresetId),
-                    })),
-                  },
-                  comfyui: {
-                    ...bindings.draft.comfyui,
-                    workflows: bindings.draft.comfyui.workflows.map(workflow => ({
-                      ...workflow,
-                      promptPresetId: keep(workflow.promptPresetId),
-                    })),
-                  },
-                  onlineChannels: bindings.draft.onlineChannels.map(channel => ({
-                    ...channel,
-                    promptPresetId: keep(channel.promptPresetId),
-                  })),
-                });
-              }}
+            <ArtistPresetEditor
+              dynamicTemplates={bindings.draft.dynamicTemplates}
+              onDynamicTemplatesChange={dynamicTemplates => bindings.updateDraft({ dynamicTemplates })}
               artistPresets={bindings.draft.nai.artistPresets}
               onArtistPresetsChange={artistPresets =>
                 bindings.updateDraft({ nai: { ...bindings.draft.nai, artistPresets } })
               }
               usedArtistIds={new Set(bindings.draft.nai.plans.map(plan => plan.artistId).filter(Boolean))}
+              onOpenPresets={onOpenPresets}
             />
           )}
 

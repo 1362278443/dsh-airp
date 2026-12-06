@@ -233,7 +233,7 @@ export class ModelBridge {
     for await (const chunk of this.ctx.llm.stream({
       provider: input.selection.provider, model: input.selection.model,
       sessionId: SessionId('dsh-airp-image-planner:' + input.sessionId), purpose: input.purpose ?? 'dsh-airp-image-plan',
-      system: input.system, messages: input.messages, tools: input.tools, signal: input.signal,
+      ...(input.system ? { system: input.system } : {}), messages: input.messages, tools: input.tools, signal: input.signal,
       ...(supportsEffort ? { reasoningEffort: ReasoningEffortId(effort!) } : {}),
     })) {
       if (chunk.type === 'text-delta') text += chunk.text;

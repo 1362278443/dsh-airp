@@ -378,3 +378,42 @@ test('acceptance uses real prior history and the global author note without repl
   assert.equal(result.text, 'Breakwater / storm warning');
   assert.deepEqual(result.nextState.values, {});
 });
+
+test('dynamicMarkers expand verbatim in order, stay silent when omitted, and worldInfoScanText triggers worldbook without altering chatHistory', async () => {
+  const value = input();
+  const book = asset('worldbook', {
+    name: 'DynamicBook',
+    entries: {
+      '0': { uid: 0, comment: 'Storm', key: ['thunder'], keysecondary: ['lantern'], selective: true, selectiveLogic: 0, constant: false, position: 7, outletName: 'scene_tags', content: 'stormy_sky, wet_cloak' },
+      '1': { uid: 1, comment: 'Miss', key: ['desert'], keysecondary: [], selective: false, constant: false, position: 7, outletName: 'scene_tags', content: 'sand_dunes' },
+    },
+  }, '9');
+  value.preset.bindings.auxiliaryWorldbookIds = [book.id];
+  value.worldbooks = [book];
+  setPrompts(value, [
+    { identifier: 'rules', role: 'system', content: 'OUTLET={{outlet::scene_tags}}' },
+    { identifier: 'imageAppearances', name: '角色形象档案', role: 'user', marker: true },
+    { identifier: 'chatHistory', marker: true },
+    { identifier: 'imageTargetStory', name: '目标剧情正文', role: 'user', marker: true },
+  ]);
+  // Feature off: no dynamicMarkers supplied -> no injected text and no spurious unknown-marker warnings.
+  const disabled = await compile(value);
+  assert.deepEqual(disabled.chatml.map(message => message.content), ['OUTLET=', 'Breakwater']);
+  assert.deepEqual(disabled.warnings, []);
+
+  // Feature on: dynamicMarkers expand verbatim (no macro evaluation inside them) and worldInfoScanText triggers keyword + AND worldbook entries.
+  value.dynamicMarkers = {
+    imageAppearances: 'Mira: {{char}} silver hair',
+    imageTargetStory: 'Thunder shakes the lantern.⟦P1⟧',
+  };
+  value.worldInfoScanText = ['Thunder shakes the lantern.'];
+  assert.ok(validateCompileInput(value));
+  const enabled = await compile(value);
+  assert.deepEqual(enabled.chatml.map(message => message.content), [
+    'OUTLET=stormy_sky, wet_cloak',
+    'Mira: {{char}} silver hair',
+    'Breakwater',
+    'Thunder shakes the lantern.⟦P1⟧',
+  ]);
+  assert.deepEqual(enabled.warnings, []);
+});

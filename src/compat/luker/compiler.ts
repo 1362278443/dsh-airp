@@ -152,7 +152,10 @@ function orderedNodes(input: CompileInput, warnings: string[]): PromptNode[] {
       original = template;
       template = override;
     }
-    if (prompt.marker && !Object.hasOwn(markers, identifier))
+    const isDynamicMarker =
+      Object.hasOwn(markers, identifier) ||
+      (input.dynamicMarkers !== undefined && Object.hasOwn(input.dynamicMarkers, identifier));
+    if (prompt.marker && !isDynamicMarker && template.trim().length > 0)
       warnings.push(`未知提示词 marker：${identifier}，保留其文本`);
     return [
       {
@@ -163,11 +166,11 @@ function orderedNodes(input: CompileInput, warnings: string[]): PromptNode[] {
         position: [0, 1, 2].includes(position) ? position : 0,
         depth: finiteInteger(prompt.injection_depth, 4, `${identifier}.injection_depth`),
         order: finiteInteger(prompt.injection_order, 100, `${identifier}.injection_order`),
-        mandatory: prompt.system_prompt !== false || Object.hasOwn(markers, identifier),
+        mandatory: prompt.system_prompt !== false || isDynamicMarker,
         attachRole: role(prompt.attach_role ?? 'user'),
         attachIndex: index === 0 ? 1 : index,
         attachSide: prompt.attach_side === 'start' ? ('start' as const) : ('end' as const),
-        source: Object.hasOwn(markers, identifier) ? 'marker' : 'preset',
+        source: isDynamicMarker ? 'marker' : 'preset',
         enabled,
       },
     ];
@@ -475,6 +478,8 @@ export async function compilePrompt(
     return true;
   };
   const expandNode = (node: PromptNode, working: EvaluationEnv): ChatML[] => {
+    if (input.dynamicMarkers && Object.hasOwn(input.dynamicMarkers, node.identifier))
+      return [{ role: node.role, content: input.dynamicMarkers[node.identifier] }];
     const local: MacroContext = {
       ...context,
       original: node.original === undefined ? undefined : () => expand(node.original!, context, working),

@@ -11,8 +11,10 @@ import { NativeMessageImages } from '../../src/client/images/NativeMessageImages
 import { ImageStudioPage } from '../../src/client/images/ImageStudioPage.js';
 import { ImageController, useImageState, type ImageRpc } from '../../src/client/images/image-controller.js';
 import { projectIllustrations } from '../../src/client/images/image-projection.js';
-import { DEFAULT_IMAGE_SETTINGS } from '../../src/shared/images/tool-schema.js';
+import { DEFAULT_IMAGE_SETTINGS, IMAGE_MARKER_GROUP } from '../../src/shared/images/tool-schema.js';
 import type { CharacterAppearanceEntry, IllustrationSlot, ImageJobStatus } from '../../src/shared/images/types.js';
+import { PresetEditor } from '../../src/client/resources/preset/PresetEditor.js';
+import type { ResourceScreen } from '../../src/client/resources/resource-controller.js';
 import { styles } from '../../src/client/styles.js';
 
 const target = { sessionId: 'session', messageId: 'message', candidateId: 'candidate' };
@@ -37,19 +39,31 @@ let slot: IllustrationSlot = {
 let jobs: ImageJobStatus[] = [
   { ...target, key: 'job', kind: 'slot', slotId: 'slot', phase: 'generating', percent: 40, startedAt: 1 },
 ];
+const fixturePresets = [{ id: 'image-preset-1', name: '生图专用预设' }];
 let settings = {
   ...structuredClone(DEFAULT_IMAGE_SETTINGS),
-  promptPresets: [
-    {
-      id: 'editable',
-      name: '可编辑测试预设',
-      blocks: [
-        { id: 'a', name: 'First', role: 'system' as const, content: 'first instruction', enabled: true },
-        { id: 'b', name: 'Second', role: 'user' as const, content: '', enabled: true, slot: 'worldbook' as const },
-      ],
-    },
-    ...structuredClone(DEFAULT_IMAGE_SETTINGS.promptPresets),
-  ],
+  nai: {
+    ...structuredClone(DEFAULT_IMAGE_SETTINGS.nai),
+    plans: structuredClone(DEFAULT_IMAGE_SETTINGS.nai.plans).map(plan => ({ ...plan, promptPresetId: 'image-preset-1' })),
+  },
+};
+let presetData = {
+  prompts: [{ identifier: 'rules', name: '规则', role: 'system', content: 'Illustrate.' }],
+  prompt_order: [{ character_id: 100001, order: [{ identifier: 'rules', enabled: true }] }],
+};
+const presetScreen: ResourceScreen = {
+  section: 'prompts',
+  presetList: 'order',
+  showHidden: false,
+  query: '',
+  status: 'all',
+  sort: 'original',
+  page: 0,
+  pageSize: 25,
+  expanded: new Set(),
+  selected: new Set(),
+  scrollTop: 0,
+  rowKeys: new WeakMap(),
 };
 let redraws = 0;
 let galleryDeleted = false;
@@ -289,7 +303,31 @@ function App() {
         />
       </section>
       <section id="studio" style={{ height: 720, display: 'flex' }}>
-        <ImageStudioPage controller={imageController} />
+        <ImageStudioPage
+          controller={imageController}
+          presets={fixturePresets}
+          onOpenPresets={() => {
+            studioOpenedCount++;
+            setTick(v => v + 1);
+          }}
+        />
+      </section>
+      <section id="preset-editor" style={{ marginTop: 24 }}>
+        <PresetEditor
+          data={presetData}
+          selectedOrder={0}
+          change={next => {
+            presetData = next as typeof presetData;
+            setTick(v => v + 1);
+          }}
+          selectOrder={() => {}}
+          screen={presetScreen}
+          updateScreen={patch => {
+            Object.assign(presetScreen, patch);
+            setTick(v => v + 1);
+          }}
+          extraMarkerGroups={state.settings?.enabled ? [IMAGE_MARKER_GROUP] : undefined}
+        />
       </section>
     </div>
   );

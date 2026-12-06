@@ -18,6 +18,7 @@ import {
   nullable,
   objectOf,
   optional,
+  recordOf,
   revisionValue,
   roleValue,
   stringValue,
@@ -83,6 +84,8 @@ export interface CompileInput {
   templateState?: TemplateVariableState;
   targetMessageId?: string;
   targetCandidateId?: string;
+  dynamicMarkers?: Record<string, string>;
+  worldInfoScanText?: string[];
   messages: ActiveMessage[];
   metadata: SessionMetadata;
   state: LocalState;
@@ -258,6 +261,8 @@ export const validateCompileInput = objectOf<CompileInput>({
   templateState: optional(validateTemplateVariableState),
   targetMessageId: optional(uuidValue),
   targetCandidateId: optional(uuidValue),
+  dynamicMarkers: optional(recordOf(stringValue)),
+  worldInfoScanText: optional(arrayOf(stringValue)),
   messages: arrayOf(validateActiveMessage),
   metadata: validateSessionMetadata,
   state: validateLocalState,

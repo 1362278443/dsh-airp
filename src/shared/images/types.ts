@@ -76,22 +76,6 @@ export interface ReferenceImageEntry {
   bytes: number;
   createdAt: number;
 }
-export interface ImagePromptBlock {
-  id: string;
-  name: string;
-  role: 'system' | 'user' | 'assistant';
-  enabled: boolean;
-  content: string;
-  slot?: 'character' | 'persona' | 'worldbook' | 'appearances' | 'history' | 'variables';
-  worldbookExcludeRegex?: string;
-  entryExcludeRegex?: string;
-}
-export interface ImagePromptPreset {
-  id: string;
-  name: string;
-  builtin?: boolean;
-  blocks: ImagePromptBlock[];
-}
 export interface NaiEndpointConfig {
   id: string;
   name: string;
@@ -165,6 +149,14 @@ export interface OpenAiImageChannelConfig {
   hasKey?: boolean;
   keyMask?: string;
 }
+export interface ImageDynamicMarkerTemplates {
+  appearancesWrapper: string;
+  appearanceItem: string;
+  targetStoryPlan: string;
+  targetStoryRewrite: string;
+  instruction: string;
+  constraints: string;
+}
 export interface ImageSettingsData {
   enabled: boolean;
   autoMode: AutoImageMode;
@@ -190,7 +182,7 @@ export interface ImageSettingsData {
   };
   onlineChannels: OpenAiImageChannelConfig[];
   activeOnlineChannelId: string;
-  promptPresets: ImagePromptPreset[];
+  dynamicTemplates: ImageDynamicMarkerTemplates;
   globalAppearances: Record<string, CharacterAppearanceEntry>;
   ui: { displaySize: ImageDisplaySize; autoCollapse: boolean; immersive: boolean };
 }

@@ -161,14 +161,12 @@ export interface IllustrationSlot {
 
 ## 5. 提示词预设、角色外貌库与全局参考图库
 
-### 5.1 多套可编辑「生图提示词预设」（`Image Prompt Preset`）
+### 5.1 统一使用 AIRP 预设库
 
-复用 `dsh-airp` 现有预设编排体验（多套可新建、复制、开关、拖拽排序、编辑正文）：
-- 内置 2 套默认模板（可复制修改）：
-  1. **二次元标签系**（适配 NovelAI / 二次元 ComfyUI）
-  2. **自然语言系**（适配 Flux / OpenAI Images / Gemini）
-- 支持内置上下文槽位：角色卡描述、当前人设（Persona）、激活世界书（支持按世界书/条目正则排除）、三层角色外貌库、最近 N 轮清洗正文（默认 2 个 AI 楼及其间 user 楼，不静默截断）、可选当前会话变量摘要。
-- 每个渠道方案（`Image Plan`）可绑定默认使用的提示词预设；前台模式仅注入精简版规范与外貌摘要。
+生图提示词直接复用 AIRP 的 `Asset(kind='preset')`，在左侧「预设」中创建、导入、复制和编排，不再单独维护 `promptPresets[]`。角色卡、当前人设、世界书、聊天历史等上下文沿用 AIRP 预设的动态内容能力。
+- 仅在开启剧情配图时，预设的「添加提示词 → 剧情配图动态内容」提供四个可自由排序、开关和组合的动态标记：`imageAppearances`（角色形象档案）、`imageTargetStory`（目标剧情正文）、`imageInstruction`（生图补充要求）、`imageConstraints`（生图运行约束）。关闭模块后不显示这组扩展入口。
+- NovelAI 生图方案、ComfyUI 工作流和在线渠道的 `promptPresetId` 保存 AIRP 预设资产 ID；新建配置默认为空，须明确选择生图专用预设，不自动绑定聊天预设。
+- 「配图预设」页保留 NovelAI 画风预设库，并提供「打开预设库」入口；核心预设模块仅接收通用动态标记扩展，不依赖 `images/`。
 
 ### 5.2 三层角色外貌库（`Appearance Library`）
 
@@ -271,7 +269,7 @@ export interface CharacterAppearanceFields {
 | `src/host/storage/storage.ts` | 新增 `updateCandidateImageExtra`、`updateSessionCharTags` | 唯一接触 `node:sqlite` 的文件 |
 | `src/host/generation/model-bridge.ts` | 新增 `completeAuxiliary` 与 `listAvailableModels` | 唯一调用 `ctx.llm` 的新入口 |
 | `src/host/generation/generation-settlement.ts` | 结算后触发非阻塞 `onCandidateSettled` 钩子 | 不阻塞主聊天结算 |
-| `src/client/images/` | `image-controller.ts`、`ImageStudioPage.tsx`、`ImageSlotCard.tsx`、`ImageLightbox.tsx`、`PromptEditorModal.tsx`、`ImageSettingsPanel.tsx`、`PromptPresetEditor.tsx`、`AppearancePanel.tsx`、`ReferenceLibraryPanel.tsx`、`ImageGalleryPage.tsx` | 插件设置仅保留模块总开关；全局设置与资源统一收敛至 `ImageStudioPage`，遵循 React 18 + DSH primitives + `airp-` 样式规范 |
+| `src/client/images/` | `image-controller.ts`、`ImageStudioPage.tsx`、`ImageSlotCard.tsx`、`ImageLightbox.tsx`、`PromptEditorModal.tsx`、`ImageSettingsPanel.tsx`、`ArtistPresetEditor.tsx`、`AppearancePanel.tsx`、`ReferenceLibraryPanel.tsx`、`ImageGalleryPage.tsx` | 插件设置仅保留模块总开关；生图配置复用 AIRP 预设库，「配图预设」页管理 NovelAI 画风并链接预设库；`src/client/index.tsx` 按模块开关注入四个生图动态标记，`client/resources/` 不依赖 `images/`；遵循 React 18 + DSH primitives + `airp-` 样式规范 |
 
 ---
 

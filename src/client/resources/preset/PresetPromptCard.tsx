@@ -34,6 +34,12 @@ export const PRESET_MARKERS: Record<string, string> = {
   personaDescription: '人设描述',
 };
 
+export interface DynamicMarkerGroup {
+  id: string;
+  label: string;
+  markers: Record<string, string>;
+}
+
 const ROLE_OPTIONS = [
   { value: 'system', label: '系统' },
   { value: 'user', label: '用户' },
@@ -82,6 +88,7 @@ export function PresetPromptCard({
   copy,
   breakGroup,
   setNotice,
+  extraMarkers,
 }: {
   item: PresetPromptCardItem;
   data: JsonObject;
@@ -104,6 +111,7 @@ export function PresetPromptCard({
   copy?: (indices: number[]) => void;
   breakGroup?: () => void;
   setNotice: (notice: string) => void;
+  extraMarkers?: Record<string, string>;
 }) {
   const { confirm, dialog: confirmDialog } = useConfirmDialog();
   const [advancedOpen, setAdvancedOpen] = useState(false);
@@ -323,7 +331,7 @@ export function PresetPromptCard({
                 </div>
               </div>
               {prompt!.marker ? (
-                <p className="airp-resource-hint">生成时自动填充「{PRESET_MARKERS[id] ?? id}」。</p>
+                <p className="airp-resource-hint">生成时自动填充「{PRESET_MARKERS[id] ?? extraMarkers?.[id] ?? id}」。</p>
               ) : (
                 <div className="airp-resource-field">
                   <span className="airp-resource-field-label">

@@ -96,9 +96,9 @@ test('settings normalize builtin entries, preserve empty secrets, clear explicit
   try {
     const credentials = new CredentialStore(f.root), store = new ImageSettingsStore(f.root, credentials);
     const initial = await store.getRedactedSettings(), ref = imageCredentialRef('nai', 'nai-official');
-    initial.data.nai.endpoints = []; initial.data.nai.plans = []; initial.data.promptPresets = [];
+    initial.data.nai.endpoints = []; initial.data.nai.plans = [];
     const saved = await store.saveSettings(initial, [{ ref, value: 'settings-private-key' }]);
-    assert.equal(saved.data.nai.endpoints[0].hasKey, true); assert.ok(saved.data.comfyui.workflows.length); assert.equal(saved.data.promptPresets.length, 2);
+    assert.equal(saved.data.nai.endpoints[0].hasKey, true); assert.ok(saved.data.comfyui.workflows.length); assert.equal(saved.data.nai.plans[0].promptPresetId, ''); assert.equal(saved.data.comfyui.workflows[0].promptPresetId, '');
     const disk = await readFile(join(f.root, 'image-settings.json'), 'utf8'); assert.ok(!disk.includes('settings-private-key')); assert.ok(!disk.includes('keyMask'));
     await assert.rejects(store.saveSettings(initial), { code: 'revision-conflict' });
     const preserved = await store.saveSettings(saved, [{ ref, value: '' }]); assert.equal(await credentials.getSecret(ref), 'settings-private-key');

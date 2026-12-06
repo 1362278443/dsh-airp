@@ -33,18 +33,63 @@ import { RegexManager, regexManagerId } from './regex/RegexManager.js';
 import { RegexManagerController } from './regex/regex-manager-controller.js';
 import { installStatusBarSidebarTab } from './session/StatusBar.js';
 import { installSessionResourceTabs } from './session/SessionResourceTab.js';
-import { useSyncExternalStore, type ComponentType } from 'react';
+import { useEffect, useSyncExternalStore, type ComponentType } from 'react';
 import { MessageActionIcons } from './chat/MessageActions.js';
 import type { PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots';
 import type { SessionSnapshot } from '@deepseek-ai/dsh-api-session-controller/client';
 import type { MessageImagesProps } from '@deepseek-ai/dsh-client-ui-chat/client';
 import type { StoredEntry } from '@deepseek-ai/dsh-client-ui-slots';
 import { imageAttachmentTarget } from './images/image-projection.js';
-import { ImageController, imageRpc, type ImageStudioTab } from './images/image-controller.js';
+import { ImageController, imageRpc, useImageState, type ImageStudioTab } from './images/image-controller.js';
 import { NativeMessageImages } from './images/NativeMessageImages.js';
 import { ImageStudioPage, imageStudioId } from './images/ImageStudioPage.js';
 import { AppearancePanel } from './images/AppearancePanel.js';
 import { installSessionSidebarTab } from './session/session-sidebar-tabs.js';
+import { IMAGE_MARKER_GROUP } from '../shared/images/index.js';
+
+function PresetLibraryPanel({
+  resources,
+  controller,
+  imageController,
+}: {
+  resources: ResourceController;
+  controller: Controller;
+  imageController: ImageController;
+}) {
+  const imageState = useImageState(imageController);
+  return (
+    <ResourceLibrary
+      kind="preset"
+      controller={resources}
+      sessionController={controller}
+      extraMarkerGroups={imageState.settings?.enabled ? [IMAGE_MARKER_GROUP] : undefined}
+    />
+  );
+}
+
+function ImageStudioPanel({
+  resources,
+  imageController,
+  ctx,
+}: {
+  resources: ResourceController;
+  imageController: ImageController;
+  ctx: Context;
+}) {
+  const state = useSyncExternalStore(resources.subscribe, resources.snapshot);
+  const presetList = state.catalogs.preset;
+  useEffect(() => {
+    const current = resources.snapshot();
+    if (!current.catalogs.preset && !current.loading.has('preset')) void resources.load('preset');
+  }, [resources]);
+  return (
+    <ImageStudioPage
+      controller={imageController}
+      presets={presetList}
+      onOpenPresets={() => ctx.layout.selectPanel(presetsId)}
+    />
+  );
+}
 
 function NativeMessageIcons({
   controller,
@@ -211,7 +256,7 @@ export function apply(ctx: Context): void {
   );
   ctx.slots.inject('main', () =>
     ctx.slots.register({ name: 'main', key: presetsId }, () => (
-      <ResourceLibrary kind="preset" controller={resources} sessionController={controller} />
+      <PresetLibraryPanel resources={resources} controller={controller} imageController={imageController} />
     )),
   );
   ctx.slots.inject('sidebar.panellist', () =>
@@ -240,7 +285,9 @@ export function apply(ctx: Context): void {
     )),
   );
   ctx.slots.inject('main', () =>
-    ctx.slots.register({ name: 'main', key: imageStudioId }, () => <ImageStudioPage controller={imageController} />),
+    ctx.slots.register({ name: 'main', key: imageStudioId }, () => (
+      <ImageStudioPanel resources={resources} imageController={imageController} ctx={ctx} />
+    )),
   );
   installImageAttachments(ctx, controller, imageController);
   ctx.effect(() => {

@@ -21,7 +21,6 @@ import type {
   OpenAiImageChannelConfig,
 } from '../../shared/images/index.js';
 import { useImageState, type ImageController } from './image-controller.js';
-import { PromptPresetEditor } from './PromptPresetEditor.js';
 import { SelectMenu, type SelectOption } from '../ui/SelectMenu.js';
 import { Collapsible } from '../ui/Collapsible.js';
 import { HelpTip } from '../ui/HelpTip.js';
@@ -243,13 +242,13 @@ export function useImageSettingsDraft(controller: ImageController): ImageSetting
 export interface ImageSettingsPanelProps {
   controller: ImageController;
   bindings?: ImageSettingsDraftBindings;
-  includePresets?: boolean;
+  presets?: readonly { id: string; name: string }[];
 }
 
 export function ImageSettingsPanel({
   controller,
   bindings,
-  includePresets = !bindings,
+  presets = [],
 }: ImageSettingsPanelProps) {
   const internal = useImageSettingsDraft(controller);
   const active = bindings ?? internal;
@@ -316,9 +315,9 @@ export function ImageSettingsPanel({
       setNotice(result.message || '连接正常。');
     });
 
-  const presetOptions: SelectOption[] = draft.promptPresets.map(preset => ({
+  const presetOptions: SelectOption[] = presets.map(preset => ({
     value: preset.id,
-    label: preset.builtin ? `${preset.name}（内置）` : preset.name,
+    label: preset.name,
   }));
 
   const modelOptions: SelectOption[] = [
@@ -402,7 +401,7 @@ export function ImageSettingsPanel({
       sampler: 'k_euler_ancestral',
       noiseSchedule: 'karras',
       vibeIds: [],
-      promptPresetId: draft.promptPresets[0]?.id ?? '',
+      promptPresetId: '',
     };
     updateDraft({
       nai: { ...draft.nai, plans: [...draft.nai.plans, plan], activePlanId: draft.nai.activePlanId || id },
@@ -431,7 +430,7 @@ export function ImageSettingsPanel({
       },
       width: 832,
       height: 1216,
-      promptPresetId: draft.promptPresets[0]?.id ?? '',
+      promptPresetId: '',
     };
     updateDraft({
       comfyui: {
@@ -456,7 +455,7 @@ export function ImageSettingsPanel({
       width: 1024,
       height: 1024,
       quality: 'auto',
-      promptPresetId: draft.promptPresets[0]?.id ?? '',
+      promptPresetId: '',
     };
     updateDraft({
       onlineChannels: [...draft.onlineChannels, channel],
@@ -907,7 +906,8 @@ export function ImageSettingsPanel({
                             <span className="airp-studio-label">画面构思预设</span>
                             <SelectMenu
                               ariaLabel="画面构思预设"
-                              disabled={formDisabled}
+                              disabled={formDisabled || presetOptions.length === 0}
+                              placeholder={presetOptions.length ? '请选择生图专用预设' : '请先在左侧「预设」中创建或导入'}
                               value={plan.promptPresetId}
                               options={presetOptions}
                               onChange={promptPresetId => updatePlan(plan.id, { promptPresetId })}
@@ -1231,7 +1231,8 @@ export function ImageSettingsPanel({
                           <span className="airp-studio-label">画面构思预设</span>
                           <SelectMenu
                             ariaLabel="画面构思预设"
-                            disabled={formDisabled}
+                            disabled={formDisabled || presetOptions.length === 0}
+                            placeholder={presetOptions.length ? '请选择生图专用预设' : '请先在左侧「预设」中创建或导入'}
                             value={workflow.promptPresetId}
                             options={presetOptions}
                             onChange={promptPresetId => updateWorkflow(workflow.id, { promptPresetId })}
@@ -1603,7 +1604,8 @@ export function ImageSettingsPanel({
                           <span className="airp-studio-label">画面构思预设</span>
                           <SelectMenu
                             ariaLabel="画面构思预设"
-                            disabled={formDisabled}
+                            disabled={formDisabled || presetOptions.length === 0}
+                            placeholder={presetOptions.length ? '请选择生图专用预设' : '请先在左侧「预设」中创建或导入'}
                             value={channel.promptPresetId}
                             options={presetOptions}
                             onChange={promptPresetId => updateOnline(channel.id, { promptPresetId })}
@@ -1681,34 +1683,6 @@ export function ImageSettingsPanel({
           </div>
         )}
       </section>
-
-      {includePresets && (
-        <PromptPresetEditor
-          presets={draft.promptPresets}
-          onChange={promptPresets => {
-            const fallback = promptPresets[0]?.id ?? '';
-            const keep = (id: string) => (promptPresets.some(preset => preset.id === id) ? id : fallback);
-            updateDraft({
-              promptPresets,
-              nai: { ...draft.nai, plans: draft.nai.plans.map(plan => ({ ...plan, promptPresetId: keep(plan.promptPresetId) })) },
-              comfyui: {
-                ...draft.comfyui,
-                workflows: draft.comfyui.workflows.map(workflow => ({
-                  ...workflow,
-                  promptPresetId: keep(workflow.promptPresetId),
-                })),
-              },
-              onlineChannels: draft.onlineChannels.map(channel => ({
-                ...channel,
-                promptPresetId: keep(channel.promptPresetId),
-              })),
-            });
-          }}
-          artistPresets={draft.nai.artistPresets}
-          onArtistPresetsChange={artistPresets => updateDraft({ nai: { ...draft.nai, artistPresets } })}
-          usedArtistIds={new Set(draft.nai.plans.map(plan => plan.artistId).filter(Boolean))}
-        />
-      )}
 
       <section className="airp-studio-group">
         <div className="airp-studio-group-head">

@@ -4,7 +4,7 @@ import { AttachmentId, type ImageAttachmentRef } from '@deepseek-ai/dsh-attachme
 import type { AssistantBlock } from '@deepseek-ai/dsh-client-ui-conversation/client';
 import { ImageController, type ImageRpc } from '../src/client/images/image-controller.js';
 import { imageAttachmentTarget, illustrationBlock, localIllustrationBlock, projectIllustrations, runtimeIllustrations } from '../src/client/images/image-projection.js';
-import { validateIllustrationRenderRef, validateImagePromptPreset } from '../src/shared/images/validators.js';
+import { validateIllustrationRenderRef } from '../src/shared/images/validators.js';
 import type { IllustrationSlot, ImageJobStatus } from '../src/shared/images/types.js';
 
 const target = { sessionId: 'session', messageId: 'message', candidateId: 'candidate' };
@@ -79,12 +79,6 @@ test('wrapped HTML and interactive documents stay whole, while invalid anchors a
   const blocks = projectIllustrations(text, [slot({ anchorText: 'removed', paragraphIndex: 90 })], target);
   assert.deepEqual(blocks[0], { kind: 'text', text });
   assert.equal(blocks[1].kind, 'other');
-});
-
-test('worldbook exclusion filters survive editable preset validation', () => {
-  const preset = validateImagePromptPreset({ id: 'preset', name: 'Rules', blocks: [{ id: 'world', name: 'Worldbook', role: 'user', enabled: true, content: '', slot: 'worldbook', worldbookExcludeRegex: '^private', entryExcludeRegex: 'spoiler' }] });
-  assert.equal(preset.blocks[0].worldbookExcludeRegex, '^private');
-  assert.equal(preset.blocks[0].entryExcludeRegex, 'spoiler');
 });
 
 test('equal-revision live checkpoints are usable, but stale persisted snapshots cannot replace newer canonical slots', () => {

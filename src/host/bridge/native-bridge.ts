@@ -247,11 +247,10 @@ export class HostNativeBridge {
     if (this.images) {
       const configuration = this.images.foregroundConfiguration(agent.id);
       let schema = buildGenerateImageToolSchema('comfyui', 'foreground');
-      let instructions = '';
       const generateTool: ToolDefinition = {
         name: schema.name,
         get parameters() { return schema.parameters; },
-        get description() { return schema.description + '\n' + instructions; },
+        get description() { return schema.description; },
         output: { schema: { type: 'object', properties: { ok: { type: 'boolean' }, slotId: { type: 'string' }, status: { type: 'string', enum: ['queued'] } }, required: ['ok', 'slotId', 'status'], additionalProperties: false }, render: (_args, result) => [{ type: 'text', text: JSON.stringify(result) }] },
         execute: async (args, exec) => {
           const live = this.live.get(agent.id);
@@ -274,14 +273,12 @@ export class HostNativeBridge {
         signal.throwIfAborted();
         if (!selected) return false;
         schema = buildGenerateImageToolSchema(selected.backend, 'foreground');
-        instructions = selected.instructions;
         this.foregroundImageAgents.add(agent);
         return true;
       } }));
       const appearanceSchema = buildUpdateAppearanceToolSchema();
       receivers.push(agent.ctx.tools.register({
         ...appearanceSchema,
-        get description() { return appearanceSchema.description + '\n' + instructions; },
         output: { schema: { type: 'object', properties: { ok: { type: 'boolean' } }, required: ['ok'], additionalProperties: false }, render: (_args, result) => [{ type: 'text', text: JSON.stringify(result) }] },
         execute: async (args, exec) => {
           const live = this.live.get(agent.id);
@@ -295,7 +292,7 @@ export class HostNativeBridge {
             return this.images!.admitForegroundAppearance({ sessionId: run.attempt.sessionId, messageId: identity.messageId!, candidateId: identity.candidateId! }, args);
           });
         },
-      }, { when: async ({ signal }) => { const selected = await configuration; signal.throwIfAborted(); if (selected) { instructions = selected.instructions; this.foregroundImageAgents.add(agent); } return Boolean(selected); } }));
+      }, { when: async ({ signal }) => { const selected = await configuration; signal.throwIfAborted(); if (selected) this.foregroundImageAgents.add(agent); return Boolean(selected); } }));
     }
     this.bodyReceivers.set(agent, receivers);
   }

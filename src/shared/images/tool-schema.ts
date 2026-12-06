@@ -1,8 +1,95 @@
 import type { JsonObject } from '../core/model.js';
-import type { ImageBackendKind, ImagePromptBlock, ImagePromptPreset, ImageSettingsData } from './types.js';
+import type { IllustrationSlot, ImageBackendKind, ImageDynamicMarkerTemplates, ImageSettingsData } from './types.js';
 
 export const GENERATE_IMAGE_TOOL_NAME = 'generate_image';
 export const UPDATE_APPEARANCE_TOOL_NAME = 'update_character_appearance';
+
+export const IMAGE_DYNAMIC_MARKERS: Record<string, string> = {
+  imageAppearances: '角色形象档案',
+  imageTargetStory: '目标剧情正文',
+  imageInstruction: '生图补充要求',
+  imageConstraints: '生图运行约束',
+};
+export const IMAGE_MARKER_GROUP = {
+  id: 'image',
+  label: '剧情配图动态内容',
+  markers: IMAGE_DYNAMIC_MARKERS,
+} as const;
+export type ImageTaskKind = 'background-plan' | 'rewrite-slot' | 'foreground';
+export const DEFAULT_IMAGE_DYNAMIC_TEMPLATES: ImageDynamicMarkerTemplates = {
+  appearancesWrapper: '{{items}}',
+  appearanceItem: '{{name}}{{#aliases}} (aliases: {{aliases}}){{/aliases}}{{#locked}} [locked]{{/locked}}: {{tags}}',
+  targetStoryPlan: '{{story}}',
+  targetStoryRewrite: '{{story}}\n\n{{slot}}',
+  instruction: '{{instruction}}',
+  constraints: [
+    '{{#isBackgroundPlan}}任务模式：后台规划{{/isBackgroundPlan}}{{#isRewrite}}任务模式：单图重写（最多 1 次调用）{{/isRewrite}}{{#isForeground}}任务模式：前台随文配图{{/isForeground}}',
+    '{{#maxImages}}本次最多生成 {{maxImages}} 张图片。{{/maxImages}}',
+    '{{#supportsCharacters}}当前后端支持多角色分写 `characters`，不传 `negative`。{{/supportsCharacters}}{{#supportsNegative}}当前后端支持可选 `negative`，不传 `characters`。{{/supportsNegative}}',
+  ].join('\n'),
+};
+export function renderImageTemplate(
+  template: string,
+  vars: Readonly<Record<string, string | number | boolean | undefined>>,
+): string {
+  const truthy = (key: string): boolean => {
+    const value = vars[key];
+    return typeof value === 'boolean' ? value : value !== undefined && String(value).trim().length > 0;
+  };
+  const withSections = template.replace(
+    /\{\{([#^])([a-zA-Z0-9_]+)\}\}([\s\S]*?)\{\{\/\2\}\}/g,
+    (_match, kind: string, key: string, body: string) => ((kind === '#') === truthy(key) ? body : ''),
+  );
+  return withSections
+    .replace(/\{\{([a-zA-Z0-9_]+)\}\}/g, (_match, key: string) => {
+      const value = vars[key];
+      return value === undefined ? '' : String(value);
+    })
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+}
+export function formatImageConstraints(
+  input: { task: ImageTaskKind; backend: ImageBackendKind; maxImages?: number },
+  template = DEFAULT_IMAGE_DYNAMIC_TEMPLATES.constraints,
+): string {
+  if (!template.trim()) return '';
+  return renderImageTemplate(template, {
+    task: input.task,
+    isBackgroundPlan: input.task === 'background-plan',
+    isRewrite: input.task === 'rewrite-slot',
+    isForeground: input.task === 'foreground',
+    backend: input.backend,
+    maxImages: input.maxImages,
+    supportsCharacters: input.backend === 'nai',
+    supportsNegative: input.backend !== 'nai',
+  });
+}
+export function formatImageTargetStory(
+  input: { task: 'background-plan' | 'rewrite-slot'; text: string; slot?: Pick<IllustrationSlot, 'prompt' | 'negative' | 'characters'> },
+  templates: Pick<ImageDynamicMarkerTemplates, 'targetStoryPlan' | 'targetStoryRewrite'> = DEFAULT_IMAGE_DYNAMIC_TEMPLATES,
+): string {
+  if (input.task === 'background-plan') {
+    if (!templates.targetStoryPlan.trim()) return '';
+    const story = input.text.split(/\n\s*\n/).map(value => value.trim()).filter(Boolean).map((value, index) => `${value}⟦P${index + 1}⟧`).join('\n\n');
+    if (!story) return '';
+    return renderImageTemplate(templates.targetStoryPlan, { story, rawStory: input.text });
+  }
+  if (!templates.targetStoryRewrite.trim()) return '';
+  const slot = input.slot ? { prompt: input.slot.prompt, negative: input.slot.negative, characters: input.slot.characters } : {};
+  return renderImageTemplate(templates.targetStoryRewrite, {
+    story: input.text,
+    slot: JSON.stringify(slot),
+    prompt: input.slot?.prompt ?? '',
+    negative: input.slot?.negative ?? '',
+    characters: input.slot?.characters ? JSON.stringify(input.slot.characters) : '',
+  });
+}
+export function formatImageInstruction(instruction: string | undefined, template = DEFAULT_IMAGE_DYNAMIC_TEMPLATES.instruction): string {
+  const value = instruction?.trim() ?? '';
+  if (!value || !template.trim()) return '';
+  return renderImageTemplate(template, { instruction: value });
+}
+
 export interface ImageToolSchema {
   name: string;
   description: string;
@@ -16,7 +103,7 @@ export interface ImageToolSchema {
 
 export function buildGenerateImageToolSchema(backend: ImageBackendKind, mode: 'foreground' | 'background'): ImageToolSchema {
   const properties: Record<string, JsonObject> = {
-    prompt: { type: 'string', minLength: 1, description: 'Describe the scene to illustrate using the selected image prompt preset.' },
+    prompt: { type: 'string', minLength: 1, description: 'Visual prompt for the illustration.' },
   };
   const required = ['prompt'];
   if (backend === 'nai') {
@@ -39,7 +126,7 @@ export function buildGenerateImageToolSchema(backend: ImageBackendKind, mode: 'f
   }
   return {
     name: GENERATE_IMAGE_TOOL_NAME,
-    description: 'Create an illustration anchored to the story. Generation runs asynchronously; continue the story after submitting.',
+    description: 'Submit an illustration for asynchronous generation.',
     parameters: { type: 'object', properties, required, additionalProperties: false },
   };
 }
@@ -49,7 +136,7 @@ export function buildUpdateAppearanceToolSchema(): ImageToolSchema {
   for (const field of ['fandom', 'sex', 'hair', 'eyes', 'skin', 'body', 'extra', 'outfit']) properties[field] = { type: 'string' };
   return {
     name: UPDATE_APPEARANCE_TOOL_NAME,
-    description: 'Record a character debut or changed visual traits. Send only changed fields for set; never change a locked global appearance.',
+    description: 'Create or update a character appearance record.',
     parameters: {
       type: 'object',
       properties: {
@@ -63,28 +150,6 @@ export function buildUpdateAppearanceToolSchema(): ImageToolSchema {
     },
   };
 }
-
-function promptBlocks(prefix: string, instructions: string): ImagePromptBlock[] {
-  const blocks: ImagePromptBlock[] = [{ id: `${prefix}-system`, name: 'Instructions', role: 'system', enabled: true, content: instructions }];
-  for (const [slot, name] of [
-    ['character', 'Character card'], ['persona', 'Persona'], ['worldbook', 'Worldbook'],
-    ['appearances', 'Appearance Library'], ['history', 'Recent story'], ['variables', 'Variables'],
-  ] as const) {
-    blocks.push({ id: `${prefix}-${slot}`, name, role: 'user', enabled: true, content: '', slot });
-  }
-  return blocks;
-}
-
-export const DEFAULT_IMAGE_PROMPT_PRESETS: ImagePromptPreset[] = [
-  {
-    id: 'builtin-anime-tags', name: 'Anime tags', builtin: true,
-    blocks: promptBlocks('anime', 'Select visually meaningful scenes from the story and call generate_image for each. Write concise, comma-separated anime image tags describing composition, action, setting, lighting, and character appearance. Keep each character’s identity and current outfit consistent with the Appearance Library; never modify [locked] entries. If character captions are available, put each named character’s appearance in characters and the shared scene in prompt. Use paragraph markers when the tool requires paragraph. Do not invent events or include image markup in the story. Use update_character_appearance, when available, for a debut or changed traits, sending only changed fields for set and keeping outfit separate from fixed appearance.'),
-  },
-  {
-    id: 'builtin-natural-language', name: 'Natural language', builtin: true,
-    blocks: promptBlocks('natural', 'Select visually meaningful scenes from the story and call generate_image for each. Write a coherent natural-language description of the scene, including subjects, action, composition, environment, lighting, and style. Avoid tag lists and weight syntax. Keep named characters’ identity and current outfit consistent with the Appearance Library; never modify [locked] entries. Use negative only for details to exclude when the tool supports it. Use paragraph markers when the tool requires paragraph. Do not invent events or include image markup in the story. Use update_character_appearance, when available, for a debut or changed traits, sending only changed fields for set and keeping outfit separate from fixed appearance.'),
-  },
-];
 
 export const DEFAULT_IMAGE_SETTINGS: ImageSettingsData = {
   enabled: false,
@@ -100,7 +165,7 @@ export const DEFAULT_IMAGE_SETTINGS: ImageSettingsData = {
     plans: [{
       id: 'nai-default', name: 'NovelAI 4.5', endpointId: 'nai-official', model: 'nai-diffusion-4-5-full', artistId: 'artist-default',
       width: 832, height: 1216, steps: 28, scale: 5, cfgRescale: 0, sampler: 'k_euler_ancestral', noiseSchedule: 'karras',
-      vibeIds: [], promptPresetId: 'builtin-anime-tags',
+      vibeIds: [], promptPresetId: '',
     }],
     activePlanId: 'nai-default',
     artistPresets: [{ id: 'artist-default', name: 'Model default', prompt: '', builtin: true }],
@@ -108,7 +173,7 @@ export const DEFAULT_IMAGE_SETTINGS: ImageSettingsData = {
   comfyui: { url: 'http://127.0.0.1:8188', authMode: 'none', workflows: [], activeWorkflowId: '' },
   onlineChannels: [],
   activeOnlineChannelId: '',
-  promptPresets: DEFAULT_IMAGE_PROMPT_PRESETS,
+  dynamicTemplates: DEFAULT_IMAGE_DYNAMIC_TEMPLATES,
   globalAppearances: {},
   ui: { displaySize: 'medium', autoCollapse: false, immersive: false },
 };

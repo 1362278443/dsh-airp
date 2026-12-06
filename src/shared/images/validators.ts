@@ -6,7 +6,7 @@ import type { Validator } from '../core/model.js';
 import type {
   CharacterAppearanceEntry, CharacterAppearanceFields, CharAppearanceFloorDelta, CharAppearanceOp,
   ComfyWorkflowPreset, GenerateImageArgs, IllustrationRenderRef, IllustrationSlot, ImageBackendKind,
-  ImagePromptBlock, ImagePromptPreset, ImageSettingsData, NaiArtistPreset, NaiEndpointConfig,
+  ImageDynamicMarkerTemplates, ImageSettingsData, NaiArtistPreset, NaiEndpointConfig,
   NaiPlanConfig, OpenAiImageChannelConfig, SessionCharAppearanceBaseline, UpdateCharacterAppearanceArgs,
 } from './types.js';
 
@@ -73,14 +73,6 @@ export const validateIllustrationSlot: Validator<IllustrationSlot> = (value, pat
   if (slot.renders.length > 8) throw new ContractError(`${path}.renders: maximum history is 8 renders`);
   return slot;
 };
-const validateImagePromptBlock = objectOf<ImagePromptBlock>({
-  id: nonemptyString, name: stringValue, role: enumValue(['system', 'user', 'assistant']), enabled: booleanValue,
-  content: stringValue, slot: optional(enumValue(['character', 'persona', 'worldbook', 'appearances', 'history', 'variables'])),
-  worldbookExcludeRegex: optional(stringValue), entryExcludeRegex: optional(stringValue),
-});
-export const validateImagePromptPreset = objectOf<ImagePromptPreset>({
-  id: nonemptyString, name: stringValue, builtin: optional(booleanValue), blocks: arrayOf(validateImagePromptBlock),
-});
 const validateNaiEndpoint = objectOf<NaiEndpointConfig>({
   id: nonemptyString, name: stringValue, url: nonemptyString, builtin: optional(booleanValue),
   concurrency: concurrencyValue, hasKey: optional(booleanValue), keyMask: optional(stringValue),
@@ -93,7 +85,7 @@ const validateNaiPlan = objectOf<NaiPlanConfig>({
   id: nonemptyString, name: stringValue, endpointId: nonemptyString, model: nonemptyString, artistId: stringValue,
   width: positiveInteger, height: positiveInteger, steps: positiveInteger, scale: nonnegativeNumber, cfgRescale: nonnegativeNumber,
   sampler: nonemptyString, noiseSchedule: nonemptyString, smea: optional(booleanValue), smeaDyn: optional(booleanValue),
-  varietyBoost: optional(booleanValue), vibeIds: arrayOf(nonemptyString), promptPresetId: nonemptyString,
+  varietyBoost: optional(booleanValue), vibeIds: arrayOf(nonemptyString), promptPresetId: stringValue,
 });
 const validateComfyWorkflow = objectOf<ComfyWorkflowPreset>({
   id: nonemptyString, name: stringValue, mode: enumValue(['simple', 'custom']), workflowJson: stringValue,
@@ -103,13 +95,21 @@ const validateComfyWorkflow = objectOf<ComfyWorkflowPreset>({
     steps: positiveInteger, cfg: nonnegativeNumber, sampler: nonemptyString, scheduler: nonemptyString,
     positivePrefix: stringValue, negativePrefix: stringValue,
   }),
-  width: positiveInteger, height: positiveInteger, promptPresetId: nonemptyString,
+  width: positiveInteger, height: positiveInteger, promptPresetId: stringValue,
 });
 const validateOnlineChannel = objectOf<OpenAiImageChannelConfig>({
   id: nonemptyString, name: stringValue, protocol: enumValue(['openai-images', 'gemini', 'gemini-chat']),
   baseUrl: nonemptyString, model: nonemptyString, authMode: enumValue(['bearer', 'x-goog-api-key', 'none']),
   width: positiveInteger, height: positiveInteger, quality: optional(enumValue(['auto', 'low', 'medium', 'high'])),
-  stylePrefix: optional(stringValue), promptPresetId: nonemptyString, hasKey: optional(booleanValue), keyMask: optional(stringValue),
+  stylePrefix: optional(stringValue), promptPresetId: stringValue, hasKey: optional(booleanValue), keyMask: optional(stringValue),
+});
+export const validateImageDynamicMarkerTemplates = objectOf<ImageDynamicMarkerTemplates>({
+  appearancesWrapper: stringValue,
+  appearanceItem: stringValue,
+  targetStoryPlan: stringValue,
+  targetStoryRewrite: stringValue,
+  instruction: stringValue,
+  constraints: stringValue,
 });
 export const validateImageSettingsData = objectOf<ImageSettingsData>({
   enabled: booleanValue,
@@ -129,7 +129,7 @@ export const validateImageSettingsData = objectOf<ImageSettingsData>({
   }),
   onlineChannels: arrayOf(validateOnlineChannel),
   activeOnlineChannelId: stringValue,
-  promptPresets: arrayOf(validateImagePromptPreset),
+  dynamicTemplates: validateImageDynamicMarkerTemplates,
   globalAppearances: recordOf(validateCharacterAppearanceEntry),
   ui: objectOf<ImageSettingsData['ui']>({
     displaySize: enumValue(['small', 'medium', 'large', 'full']), autoCollapse: booleanValue, immersive: booleanValue,

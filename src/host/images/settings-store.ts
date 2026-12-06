@@ -1,6 +1,6 @@
 import { join } from 'node:path';
 import { withFileLock, writeFileAtomic } from '@deepseek-ai/dsh-atomic-write';
-import { DEFAULT_IMAGE_SETTINGS, DEFAULT_IMAGE_PROMPT_PRESETS, validateImageSettingsData } from '../../shared/images/index.js';
+import { DEFAULT_IMAGE_SETTINGS, validateImageSettingsData } from '../../shared/images/index.js';
 import type { ComfyWorkflowPreset, ImageSettingsData } from '../../shared/images/index.js';
 import { assertIdentity, contentHash, formattedJson, RevisionConflict } from '../storage/file-json.js';
 import { CredentialStore, imageCredentialRef } from './credential-store.js';
@@ -11,19 +11,17 @@ export interface ImageSecretPatch { ref: string; value?: string; clear?: boolean
 const defaultWorkflow: ComfyWorkflowPreset = {
   id: 'comfy-default', name: 'Checkpoint', mode: 'simple', workflowJson: '',
   simple: { checkpoint: '', vae: '', clip: '', loras: [], steps: 28, cfg: 7, sampler: 'euler', scheduler: 'normal', positivePrefix: '', negativePrefix: '' },
-  width: 832, height: 1216, promptPresetId: 'builtin-anime-tags',
+  width: 832, height: 1216, promptPresetId: '',
 };
 export function normalizeImageSettings(input: Partial<ImageSettingsData> = {}): ImageSettingsData {
   const defaults = structuredClone(DEFAULT_IMAGE_SETTINGS);
-  const data = { ...defaults, ...input, nai: { ...defaults.nai, ...input.nai }, comfyui: { ...defaults.comfyui, ...input.comfyui }, ui: { ...defaults.ui, ...input.ui } };
+  const data = { ...defaults, ...input, nai: { ...defaults.nai, ...input.nai }, comfyui: { ...defaults.comfyui, ...input.comfyui }, dynamicTemplates: { ...defaults.dynamicTemplates, ...input.dynamicTemplates }, ui: { ...defaults.ui, ...input.ui } };
   const official = defaults.nai.endpoints[0];
   const previousOfficial = data.nai.endpoints.find(e => e.id === official.id);
   data.nai.endpoints = [{ ...official, concurrency: previousOfficial?.concurrency ?? official.concurrency }, ...data.nai.endpoints.filter(e => e.id !== official.id)];
   if (!data.nai.plans.length) data.nai.plans = defaults.nai.plans;
   if (!data.nai.artistPresets.some(a => a.id === defaults.nai.artistPresets[0].id)) data.nai.artistPresets = [...defaults.nai.artistPresets, ...data.nai.artistPresets];
   if (!data.comfyui.workflows.length) data.comfyui.workflows = [structuredClone(defaultWorkflow)];
-  data.promptPresets = [...data.promptPresets];
-  for (const builtin of DEFAULT_IMAGE_PROMPT_PRESETS) if (!data.promptPresets.some(p => p.id === builtin.id)) data.promptPresets.push(structuredClone(builtin));
   if (!data.nai.plans.some(p => p.id === data.nai.activePlanId)) data.nai.activePlanId = data.nai.plans[0].id;
   if (!data.comfyui.workflows.some(w => w.id === data.comfyui.activeWorkflowId)) data.comfyui.activeWorkflowId = data.comfyui.workflows[0].id;
   if (!data.onlineChannels.some(c => c.id === data.activeOnlineChannelId)) data.activeOnlineChannelId = data.onlineChannels[0]?.id ?? '';

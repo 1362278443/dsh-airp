@@ -105,9 +105,21 @@ try {
   assert.equal(await pluginSettings.getByText('画面构思预设').count(), 0);
   assert.equal(await pluginSettings.locator('.airp-settings-page-footer').count(), 0, 'untouched settings have no save bar');
   assert.equal(await page.evaluate(() => window.imageFixture.settings().enabled), false);
+  // Image module OFF: PresetEditor MUST NOT expose image dynamic markers
+  const presetEditor = page.locator('#preset-editor');
+  await presetEditor.getByRole('button', { name: '添加提示词', exact: true }).click();
+  assert.equal(await page.getByText('剧情配图动态内容', { exact: true }).count(), 0);
+  await page.keyboard.press('Escape');
+
   await pluginSettings.getByRole('switch', { name: '剧情配图', exact: true }).click();
   await pluginSettings.getByRole('button', { name: '打开配图管理', exact: true }).waitFor();
   assert.equal(await page.evaluate(() => window.imageFixture.settings().enabled), true);
+  // Image module ON: PresetEditor exposes image dynamic markers and allows adding them
+  await presetEditor.getByRole('button', { name: '添加提示词', exact: true }).click();
+  await page.getByText('剧情配图动态内容', { exact: true }).waitFor();
+  await page.getByText('角色形象档案', { exact: true }).click();
+  await presetEditor.getByText('角色形象档案', { exact: true }).waitFor();
+
   await pluginSettings.getByRole('button', { name: '打开配图管理', exact: true }).click();
   assert.equal(await page.evaluate(() => window.imageFixture.studioOpenedCount()), 1);
   assert.equal(await pluginSettings.locator('.airp-settings-page-footer').count(), 0, 'immediate module toggle does not stage unrelated settings');
@@ -194,24 +206,13 @@ try {
     return Boolean(connection.compareDocumentPosition(plan) & Node.DOCUMENT_POSITION_FOLLOWING);
   }), 'NovelAI connections precede generation plans');
 
-  // Tab 2: 配图预设 (drag reorder + SelectMenu + Switch + worldbook exclusion inputs)
+  // Tab 2: 配图预设 (unified AIRP preset guidance + configurable dynamic templates + NovelAI artist presets)
   await studio.getByRole('tab', { name: '配图预设', exact: true }).click();
-  const second = studio.locator('[data-row-key="b"]');
-  await second.getByLabel('排除世界书（按书名匹配，可选）', { exact: true }).fill('^private');
-  await second.getByLabel('排除条目（按标题匹配，可选）', { exact: true }).fill('spoiler');
-  await selectMenuOption(page, second, '消息身份', '助手示例');
-  await second.getByRole('switch', { name: '启用 Second', exact: true }).click();
-
-  const firstGrip = studio.getByRole('button', { name: '拖动 First', exact: true });
-  await firstGrip.scrollIntoViewIfNeeded();
-  const from = await firstGrip.boundingBox();
-  const to = await second.boundingBox();
-  await page.mouse.move(from.x + from.width / 2, from.y + from.height / 2);
-  await page.mouse.down();
-  await page.mouse.move(to.x + to.width / 2, to.y + to.height - 5, { steps: 12 });
-  await page.mouse.up();
-  await page.waitForFunction(() => document.querySelector('#studio [data-row-key]')?.getAttribute('data-row-key') === 'b');
-  assert.equal(await second.getByLabel('排除世界书（按书名匹配，可选）', { exact: true }).inputValue(), '^private');
+  await studio.getByRole('button', { name: '打开预设库', exact: true }).waitFor();
+  await studio.getByRole('button', { name: /生图运行约束/ }).click();
+  await studio.getByLabel('运行约束模板', { exact: true }).fill('MODE={{task}}');
+  await studio.getByRole('button', { name: '新建画风预设', exact: true }).click();
+  await studio.getByLabel('画风名称', { exact: true }).first().fill('水彩画风');
 
   // Tab 1: 生图设置 (shared draft preserved across tabs! ComfyUI catalog + Online Gemini save)
   await studio.getByRole('tab', { name: '生图设置', exact: true }).click();

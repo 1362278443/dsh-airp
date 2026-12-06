@@ -23,6 +23,7 @@ import { DEFAULT_PRESET } from '../../../shared/preset/preset-default.js';
 import { PresetExtensionsEditor } from './PresetExtensionsEditor.js';
 import { PageEmpty, PageSearch, PageTabs, PageToolbar } from '../../ui/PageLayout.js';
 import { PRESET_MARKERS as markers, PresetPromptCard } from './PresetPromptCard.js';
+import type { DynamicMarkerGroup } from './PresetPromptCard.js';
 import { Collapsible } from '../../ui/Collapsible.js';
 import { NoticeBar } from '../../ui/NoticeBar.js';
 import { SelectMenu } from '../../ui/SelectMenu.js';
@@ -38,6 +39,7 @@ interface Props {
   updateScreen: (patch: Partial<ResourceScreen>) => void;
   copy?: (indices: number[]) => void;
   breakGroup?: () => void;
+  extraMarkerGroups?: readonly DynamicMarkerGroup[];
 }
 
 const STATUS_OPTIONS = [
@@ -55,8 +57,12 @@ export function PresetEditor({
   updateScreen,
   copy,
   breakGroup,
+  extraMarkerGroups,
 }: Props) {
   const viewId = useId();
+  const extraMarkers: Record<string, string> = {};
+  for (const group of extraMarkerGroups ?? []) Object.assign(extraMarkers, group.markers);
+  const allMarkers = { ...markers, ...extraMarkers };
   const prompts = Array.isArray(data.prompts) ? presetDefinitions(data) : (DEFAULT_PRESET.prompts as JsonObject[]);
   const orders =
     Array.isArray(data.prompt_order) && data.prompt_order.length
@@ -154,7 +160,7 @@ export function PresetEditor({
     } else {
       prompt = prompts.find(p => p.identifier === addition) ?? {
         identifier: addition,
-        name: markers[addition],
+        name: allMarkers[addition],
         marker: true,
       };
       if (!prompts.includes(prompt)) nextPrompts = [...prompts, prompt];
@@ -301,6 +307,19 @@ export function PresetEditor({
                             label: rows.some(row => row.identifier === id) ? `${label}（已加入）` : label,
                             disabled: rows.some(row => row.identifier === id),
                           })),
+                          ...(extraMarkerGroups ?? []).flatMap(group => {
+                            const entries = Object.entries(group.markers);
+                            if (!entries.length) return [];
+                            return [
+                              { type: 'separator' as const, id: `extra-markers-sep-${group.id}` },
+                              { type: 'label' as const, id: `extra-markers-label-${group.id}`, text: group.label },
+                              ...entries.map(([id, label]) => ({
+                                id,
+                                label: rows.some(row => row.identifier === id) ? `${label}（已加入）` : label,
+                                disabled: rows.some(row => row.identifier === id),
+                              })),
+                            ];
+                          }),
                           ...(existingUnused.length
                             ? [
                                 { type: 'separator' as const, id: 'unused-sep' },
@@ -419,6 +438,7 @@ export function PresetEditor({
                     copy={copy}
                     breakGroup={breakGroup}
                     setNotice={setNotice}
+                    extraMarkers={extraMarkers}
                   />
                 ))}
               </SortableList>
