@@ -10,10 +10,19 @@ import {
 } from '../../shared/images/index.js';
 import type { CharacterAppearanceFields, CharAppearanceOp, GenerateImageArgs, ImageBackendKind } from '../../shared/images/index.js';
 
+export type AuxiliaryStreamProgress =
+  | { type: 'requesting' }
+  | { type: 'reasoning-delta'; text: string }
+  | { type: 'text-delta'; text: string }
+  | { type: 'tool-call-start'; name?: string }
+  | { type: 'tool-call-delta'; name?: string; text: string }
+  | { type: 'tool-call-end'; name: string };
+
 export interface AuxiliaryCompletionInput {
   selection: ModelSelection; sessionId: string; purpose?: ImageAuxiliaryPurpose; system?: string;
   messages: GenerateOptions['messages']; tools?: ToolSchema[]; signal: AbortSignal;
   onToolCall?: (name: string, args: unknown) => void | Promise<void>;
+  onProgress?: (event: AuxiliaryStreamProgress) => void;
 }
 export type CompleteAuxiliary = (input: AuxiliaryCompletionInput) => Promise<string>;
 export interface PlannerContext {
@@ -28,11 +37,11 @@ export interface PlannerContext {
 export interface ImageAnchor { paragraphIndex: number; anchorText: string; sceneText?: string }
 export class StreamingPlanner {
   constructor(private readonly completeAuxiliary: CompleteAuxiliary, private readonly saveAttachmentImage?: (input: SaveImageAttachment) => Promise<ImageAttachmentRef>) {}
-  async planMessage(context: PlannerContext, onGenerateImage: (args: GenerateImageArgs, anchor: ImageAnchor) => void | Promise<void>, onAppearanceOp: (op: CharAppearanceOp) => void | Promise<void>): Promise<void> {
+  async planMessage(context: PlannerContext, onGenerateImage: (args: GenerateImageArgs, anchor: ImageAnchor) => void | Promise<void>, onAppearanceOp: (op: CharAppearanceOp) => void | Promise<void>, onProgress?: (event: AuxiliaryStreamProgress) => void): Promise<void> {
     const paragraphs = context.text.split(/\n\s*\n/).map(value => value.trim()).filter(Boolean);
     if (!paragraphs.length) throw new ContractError('目标剧情正文为空', 'empty-input');
     let submitted = 0;
-    await this.completeAuxiliary({ selection: context.selection, sessionId: context.sessionId + ':' + randomUUID(), purpose: 'dsh-airp-image-plan', messages: context.messages, tools: [buildGenerateImageToolSchema(context.backend, 'background'), buildUpdateAppearanceToolSchema()], signal: context.signal,
+    await this.completeAuxiliary({ selection: context.selection, sessionId: context.sessionId + ':' + randomUUID(), purpose: 'dsh-airp-image-plan', messages: context.messages, tools: [buildGenerateImageToolSchema(context.backend, 'background'), buildUpdateAppearanceToolSchema()], signal: context.signal, onProgress,
       onToolCall: async (name, value) => {
         context.signal.throwIfAborted();
         if (name === 'generate_image') {

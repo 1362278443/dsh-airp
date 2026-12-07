@@ -201,6 +201,119 @@ export const imageStyles: string = `
   transition: width 220ms ease;
 }
 
+.airp-img-status-fill-indeterminate {
+  width: 32%;
+  opacity: 0.65;
+  animation: airp-img-plan-progress 1.8s ease-in-out infinite;
+}
+
+@keyframes airp-img-plan-progress {
+  from { transform: translateX(-100%); }
+  to { transform: translateX(320%); }
+}
+
+.airp-img-plan-card {
+  min-width: 0;
+  margin: 12px 0;
+  overflow: hidden;
+  border-radius: var(--dsw-radius-md, 8px);
+  background: var(--dsw-alias-bg-module-platform);
+}
+
+.airp-img-plan-strip {
+  margin: 0;
+  border-radius: 0;
+}
+
+.airp-img-plan-meta {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 8px;
+  color: var(--dsw-alias-label-tertiary);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+
+.airp-img-plan-meta span {
+  padding: 1px 6px;
+  border-radius: var(--dsw-radius-sm, 4px);
+  background: var(--dsw-alias-bg-page);
+}
+
+.airp-img-plan-drawer {
+  display: grid;
+  gap: 12px;
+  padding: 12px;
+  border-top: 1px solid var(--dsw-alias-border-primary);
+  color: var(--dsw-alias-label-secondary);
+  font-size: 12px;
+  line-height: 18px;
+}
+
+.airp-img-plan-info {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(120px, 1fr));
+  gap: 8px 12px;
+  margin: 0;
+}
+
+.airp-img-plan-info dt { color: var(--dsw-alias-label-tertiary); }
+.airp-img-plan-info dd { margin: 2px 0 0; overflow-wrap: anywhere; }
+
+.airp-img-plan-events {
+  display: grid;
+  gap: 6px;
+  max-height: 180px;
+  overflow: auto;
+  padding: 0;
+  margin: 0;
+  list-style: none;
+}
+
+.airp-img-plan-event {
+  display: grid;
+  grid-template-columns: 48px 34px minmax(0, 1fr);
+  align-items: baseline;
+  gap: 8px;
+  overflow-wrap: anywhere;
+}
+
+.airp-img-plan-event time {
+  color: var(--dsw-alias-label-tertiary);
+  font-variant-numeric: tabular-nums;
+}
+
+.airp-img-plan-event-kind {
+  text-align: center;
+  border-radius: var(--dsw-radius-sm, 4px);
+  background: var(--dsw-alias-bg-page);
+  color: var(--dsw-alias-label-tertiary);
+  font-size: 11px;
+}
+
+.airp-img-plan-stream-block { min-width: 0; }
+.airp-img-plan-stream-block h4 { margin: 0 0 6px; font-size: 12px; font-weight: 500; }
+
+.airp-img-plan-stream {
+  box-sizing: border-box;
+  max-height: 220px;
+  overflow: auto;
+  margin: 0;
+  padding: 10px;
+  border-radius: var(--dsw-radius-sm, 4px);
+  background: var(--dsw-alias-bg-page);
+  font: inherit;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.airp-img-plan-card > .airp-img-inline-error { margin: 0; padding: 8px 12px; }
+
+@media (prefers-reduced-motion: reduce) {
+  .airp-img-status-fill-indeterminate { animation: none; }
+}
+
 /* ============================================================================
  * 2. Full-Screen Dark-Stage Image Viewer (Lightbox)
  * ============================================================================ */

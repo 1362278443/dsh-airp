@@ -2,11 +2,11 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { AttachmentId, type ImageAttachmentRef } from '@deepseek-ai/dsh-attachment';
 import type { AssistantBlock } from '@deepseek-ai/dsh-client-ui-conversation/client';
-import { ImageController, type ImageRpc } from '../src/client/images/image-controller.js';
-import { imageAttachmentTarget, illustrationBlock, localIllustrationBlock, projectIllustrations, runtimeIllustrations } from '../src/client/images/image-projection.js';
+import { ImageController, imageTargetKey, type ImageRpc, type ImageStreamOpener } from '../src/client/images/image-controller.js';
+import { imageAttachmentTarget, illustrationBlock, localIllustrationBlock, localPlanBlock, planStatusBlock, projectIllustrations, runtimeIllustrations } from '../src/client/images/image-projection.js';
 import { validateIllustrationRenderRef } from '../src/shared/images/validators.js';
 import type { IllustrationSlot, ImageJobStatus } from '../src/shared/images/types.js';
-
+import type { ImageStreamEvent } from '../src/shared/core/protocol.js';
 const target = { sessionId: 'session', messageId: 'message', candidateId: 'candidate' };
 const renderId = '3a095f2e-83f7-4c2f-9828-c80ca70e7f92';
 function slot(patch: Partial<IllustrationSlot> = {}): IllustrationSlot {
@@ -152,4 +152,72 @@ test('only explicit missing responses hide images; generic network and server er
     await controller.checkRenderMissing(renderId);
     assert.deepEqual([...controller.snapshot().missingRenders], [renderId]);
   } finally { globalThis.fetch = original; }
+});
+
+test('SSE stream drives live plan progress, auto-closes when idle, falls back to polling on error, and re-opens on new wakeup', async () => {
+  const timer = clock();
+  let opened = 0, closed = 0, rpcReads = 0;
+  let pushEvent: ((event: ImageStreamEvent) => void) | undefined;
+  let failStream: (() => void) | undefined;
+  const opener: ImageStreamOpener = (_sessionId, onEvent, onError) => {
+    opened++;
+    pushEvent = onEvent;
+    failStream = onError;
+    return () => { closed++; };
+  };
+  const rpc: ImageRpc = async () => {
+    rpcReads++;
+    return { jobs: [], slots: [], planResults: [] } as never;
+  };
+  const controller = new ImageController(rpc, opener);
+  const unsubscribe = controller.subscribe(() => {});
+  try {
+    // Wakeup opens SSE without hitting RPC.
+    controller.observeSessionActivity(target.sessionId);
+    assert.equal(opened, 1);
+    assert.equal(rpcReads, 0);
+
+    // Initial snapshot with an active planning job cancels idle auto-close.
+    const planJob: ImageJobStatus = {
+      key: 'plan-key', kind: 'plan', ...target, phase: 'analyzing', startedAt: 100,
+      plan: { stage: 'reasoning', presetName: 'V89', modelLabel: 'p/m', plannedSlots: 0, maxSlots: 2, appearanceOps: 0, reasoningChars: 12, textChars: 0, reasoningTail: 'Thinking...', events: [] },
+    };
+    pushEvent!({ type: 'snapshot', status: { jobs: [planJob], slots: [], planResults: [] } });
+    assert.equal(controller.snapshot().jobs.length, 1);
+    assert.equal(controller.snapshot().jobs[0].plan?.stage, 'reasoning');
+    assert.equal(timer.timers.size, 0);
+
+    // Live incremental update + plan completion + job removal schedules idle auto-close.
+    pushEvent!({ type: 'job', job: { ...planJob, plan: { ...planJob.plan!, stage: 'tool-calling', plannedSlots: 1, activeTool: 'generate_image' } } });
+    assert.equal(controller.snapshot().jobs[0].plan?.plannedSlots, 1);
+    pushEvent!({ type: 'plan-result', result: { ...target, key: 'plan-key', slotIds: [], completedAt: 500, outcome: 'empty', elapsedMs: 400 } });
+    pushEvent!({ type: 'job-removed', key: 'plan-key', sessionId: target.sessionId });
+    assert.equal(controller.snapshot().jobs.length, 0);
+    assert.equal(controller.snapshot().planResults[0].outcome, 'empty');
+    assert.equal(timer.timers.size, 1);
+
+    // Idle timer fires -> closes stream (zero open connections while idle).
+    timer.tick();
+    assert.equal(closed, 1);
+
+    // Dismissal scopes to stamp; a new completion stamp un-dismisses automatically.
+    controller.dismissPlan(target, 500);
+    assert.equal(controller.isPlanDismissed(target, 500), true);
+    assert.equal(controller.isPlanDismissed(target, 900), false);
+    controller.togglePlanExpanded(target);
+    assert.equal(controller.snapshot().expandedPlans.has(imageTargetKey(target)), true);
+
+    // Fresh wakeup re-opens SSE; stream error falls back to RPC runtimeStatus.
+    controller.observeSessionActivity(target.sessionId);
+    assert.equal(opened, 2);
+    failStream!();
+    assert.equal(closed, 2);
+    await Promise.resolve();
+    assert.equal(rpcReads, 1);
+
+    // localPlanBlock WeakMap projection round-trips target and persistedError.
+    const block = planStatusBlock(target, 'old failure');
+    assert.equal(block.kind, 'other');
+    if (block.kind === 'other') assert.deepEqual(localPlanBlock(block.block), { type: 'airp-image-plan', target, persistedError: 'old failure' });
+  } finally { unsubscribe(); controller.dispose(); timer.restore(); }
 });

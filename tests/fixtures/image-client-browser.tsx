@@ -10,8 +10,8 @@ import { NativeMessageContent } from '../../src/client/chat/NativeMessageContent
 import { NativeMessageImages } from '../../src/client/images/NativeMessageImages.js';
 import { ImageStudioPage } from '../../src/client/images/ImageStudioPage.js';
 import { AppearancePanel } from '../../src/client/images/AppearancePanel.js';
-import { ImageController, useImageState, type ImageRpc } from '../../src/client/images/image-controller.js';
-import { projectIllustrations } from '../../src/client/images/image-projection.js';
+import { ImageController, imageTargetKey, useImageState, type ImageRpc } from '../../src/client/images/image-controller.js';
+import { planStatusBlock, projectIllustrations } from '../../src/client/images/image-projection.js';
 import { DEFAULT_IMAGE_SETTINGS, IMAGE_MARKER_GROUP } from '../../src/shared/images/tool-schema.js';
 import type {
   GlobalCharacterAppearanceEntry, IllustrationSlot, ImageJobStatus, ImageSettingsData,
@@ -103,6 +103,7 @@ const presetScreen: ResourceScreen = {
   rowKeys: new WeakMap(),
 };
 let redraws = 0;
+let planRetries = 0;
 let galleryDeleted = false;
 let studioOpenedCount = 0;
 
@@ -117,7 +118,12 @@ const rpc: ImageRpc = async (op, input) => {
     case 'image.listAvailableModels':
       return { models: Array.from({ length: 10 }, (_, index) => ({ provider: 'fixture', model: `model-${index}`, label: `测试模型 ${index}` })) } as never;
     case 'image.runtimeStatus':
-      return { jobs, slots: [{ ...target, sessionRevision: 1, slots: [slot] }] } as never;
+      return { jobs, slots: [{ ...target, sessionRevision: 1, slots: [slot] }], planResults: [] } as never;
+    case 'image.planMessage':
+      planRetries++;
+      return { jobs } as never;
+    case 'image.cancelJob':
+      return { ok: true } as never;
     case 'image.generateSlot':
       redraws++;
       slot = { ...slot, status: 'pending' };
@@ -298,12 +304,21 @@ function App() {
   const state = useImageState(imageController);
   const [, setTick] = useState(0);
   const current = state.slots[0]?.slots[0] ?? slot;
-  const blocks = projectIllustrations(
-    'First paragraph.\n\nSecond paragraph.\n\nAfter paragraph.',
-    [current],
-    target,
-    state.missingRenders,
-  );
+  const blocks = [
+    ...projectIllustrations(
+      'First paragraph.\n\nSecond paragraph.\n\nAfter paragraph.',
+      [current],
+      target,
+      state.missingRenders,
+    ),
+  ];
+  const activePlanJob = state.jobs.find(item => item.kind === 'plan' && item.sessionId === target.sessionId && item.messageId === target.messageId && item.candidateId === target.candidateId);
+  const activePlanResult = state.planResults.find(item => item.sessionId === target.sessionId && item.messageId === target.messageId && item.candidateId === target.candidateId);
+  const planOutcome = activePlanResult?.outcome ?? (activePlanResult?.error ? 'error' : activePlanResult?.slotIds.length ? 'planned' : 'empty');
+  if (activePlanJob || (activePlanResult && !imageController.isPlanDismissed(target, activePlanResult.completedAt) &&
+    (planOutcome !== 'planned' || state.expandedPlans.has(imageTargetKey(target))))) {
+    blocks.push(planStatusBlock(target));
+  }
   return (
     <div
       style={{
@@ -428,8 +443,10 @@ Object.assign(window, {
       await imageController.refreshRuntime();
     },
     redrawCount: () => redraws,
+    planRetryCount: () => planRetries,
     studioOpenedCount: () => studioOpenedCount,
     settings: () => settings,
+    watchSession: () => imageController.observeSessionActivity(target.sessionId),
     failAppearanceSave: (message: string) => { appearanceSaveError = message; },
     dispose: () => {
       controller.dispose();

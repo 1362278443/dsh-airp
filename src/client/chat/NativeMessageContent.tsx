@@ -7,7 +7,8 @@ import { composeNativeContent } from './native-content-composer.js';
 import { MessageContent } from './MessageContent.js';
 import type { ImageController } from '../images/image-controller.js';
 import { ImageSlotCard } from '../images/ImageSlotCard.js';
-import { localIllustrationBlock } from '../images/image-projection.js';
+import { localIllustrationBlock, localPlanBlock } from '../images/image-projection.js';
+import { ImagePlanCard } from '../images/ImagePlanCard.js';
 export function NativeMessageContent({
   Original,
   controller,
@@ -29,8 +30,11 @@ export function NativeMessageContent({
 }) {
   return composeNativeContent(Original, native, node => {
     if (node.type === JsonBlock) {
-      const local = localIllustrationBlock((node.props as ComponentProps<typeof JsonBlock>).payload);
+      const payload = (node.props as ComponentProps<typeof JsonBlock>).payload;
+      const local = localIllustrationBlock(payload);
       if (local) return <ImageSlotCard key={node.key} controller={imageController} target={local.target} slot={local.slot} />;
+      const plan = localPlanBlock(payload);
+      if (plan) return <ImagePlanCard key={node.key} controller={imageController} target={plan.target} persistedError={plan.persistedError} />;
     }
     return node.type === MarkdownText ? (
       <MessageContent

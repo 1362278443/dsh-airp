@@ -1,6 +1,7 @@
 import { useSyncExternalStore } from 'react';
 import { ApiFailure } from '../core/api.js';
 import type { ApiError, ModelSelection } from '../../shared/core/model.js';
+import type { ImagePlanResult, ImageRuntimeStatus, ImageStreamEvent } from '../../shared/core/protocol.js';
 import type {
   CharacterAppearanceEntry, CharacterAppearanceFields, CharAppearanceFloorDelta, GalleryRenderRecord, GlobalCharacterAppearanceEntry,
   GenerationMeta, GenerateImageArgs, IllustrationSlot, ImageBackendKind, ImageJobStatus,
@@ -30,7 +31,7 @@ export interface ImageRpcOperations {
   'image.selectSlotRender': { request: ImageSlotTarget & { renderId: string }; result: { slot: IllustrationSlot } };
   'image.deleteSlot': { request: ImageSlotTarget; result: { ok: boolean } };
   'image.cancelJob': { request: { key: string }; result: { ok: boolean } };
-  'image.runtimeStatus': { request: { sessionId?: string }; result: { jobs: ImageJobStatus[]; slots: ImageSlotSnapshot[]; planResults?: Array<ImageMessageTarget & { key: string; error?: string; slotIds: string[]; completedAt: number }> } };
+  'image.runtimeStatus': { request: { sessionId?: string }; result: ImageRuntimeStatus };
   'image.getRenderMeta': { request: { renderId: string }; result: { meta: GenerationMeta } };
   'image.listGallery': { request: { sessionId?: string; characterId?: string }; result: { renders: GalleryRenderRecord[] } };
   'image.deleteGalleryRenders': { request: { renderIds: string[] }; result: { deleted: string[] } };
@@ -44,6 +45,17 @@ export interface ImageRpcOperations {
   'image.extractAppearanceFromReference': { request: { referenceId: string; name?: string; model?: ModelSelection }; result: { fields: CharacterAppearanceFields } };
 }
 export type ImageRpc = <K extends keyof ImageRpcOperations>(op: K, input: ImageRpcOperations[K]['request'], signal?: AbortSignal) => Promise<ImageRpcOperations[K]['result']>;
+export type ImageStreamOpener = (
+  sessionId: string,
+  onEvent: (event: ImageStreamEvent) => void,
+  onError: () => void,
+) => () => void;
+export const openImageEventStream: ImageStreamOpener = (sessionId, onEvent, onError) => {
+  const source = new EventSource(`/api/airp/image-events?sessionId=${encodeURIComponent(sessionId)}`, { withCredentials: true });
+  source.onmessage = event => onEvent(JSON.parse(event.data) as ImageStreamEvent);
+  source.onerror = () => { source.close(); onError(); };
+  return () => source.close();
+};
 
 export const imageRpc: ImageRpc = async (op, input, signal) => {
   const response = await fetch('/api/airp/rpc', {
@@ -60,6 +72,9 @@ export interface ImageState {
   settings: ImageSettingsData | null;
   jobs: ImageJobStatus[];
   slots: ImageSlotSnapshot[];
+  planResults: ImagePlanResult[];
+  dismissedPlans: Map<string, number>;
+  expandedPlans: Set<string>;
   missingRenders: Set<string>;
   collapsedSlots: Map<string, boolean>;
   studioTab: ImageStudioTab;
@@ -67,7 +82,10 @@ export interface ImageState {
   error: string;
 }
 export class ImageController {
-  private state: ImageState = { settings: null, jobs: [], slots: [], missingRenders: new Set(), collapsedSlots: new Map(), studioTab: 'settings', loading: false, error: '' };
+  private state: ImageState = {
+    settings: null, jobs: [], slots: [], planResults: [], dismissedPlans: new Map(), expandedPlans: new Set(),
+    missingRenders: new Set(), collapsedSlots: new Map(), studioTab: 'settings', loading: false, error: '',
+  };
   private listeners = new Set<() => void>();
   private timer: number | undefined;
   private runtimeRead: Promise<void> | undefined;
@@ -79,11 +97,16 @@ export class ImageController {
   private nativeRuns = new Set<string>();
   private runtimeFailed = false;
   private missingReads = new Map<string, Promise<void>>();
-  constructor(readonly callRpc: ImageRpc = imageRpc) {}
+  private streams = new Map<string, { close: () => void; idleTimer?: number }>();
+  private streamFallback = new Set<string>();
+  constructor(readonly callRpc: ImageRpc = imageRpc, private readonly openStream?: ImageStreamOpener) {
+    this.openStream ??= typeof EventSource !== 'undefined' ? openImageEventStream : undefined;
+  }
   subscribe = (listener: () => void) => {
     this.listeners.add(listener);
     if (this.listeners.size === 1) {
       if (typeof document !== 'undefined') document.addEventListener('visibilitychange', this.visibilityChanged);
+      for (const sessionId of new Set([...this.nativeRuns, ...this.state.jobs.map(job => job.sessionId)])) this.ensureStream(sessionId);
       this.schedulePoll();
     }
     return () => {
@@ -91,6 +114,7 @@ export class ImageController {
       if (!this.listeners.size) {
         if (typeof document !== 'undefined') document.removeEventListener('visibilitychange', this.visibilityChanged);
         this.stopTimer();
+        this.closeAllStreams();
       }
     };
   };
@@ -148,11 +172,102 @@ export class ImageController {
     return read;
   }
   observeNativeRun(sessionId: string, running: boolean): void {
+    if (this.disposed) return;
     const wasRunning = this.nativeRuns.has(sessionId);
     if (running) this.nativeRuns.add(sessionId); else this.nativeRuns.delete(sessionId);
     if (wasRunning !== running) {
-      if (!running && this.runtimeRead) void this.runtimeRead.then(() => this.refreshRuntime(sessionId));
+      if (this.openStream && !this.streamFallback.has(sessionId)) this.ensureStream(sessionId);
+      else if (!running && this.runtimeRead) void this.runtimeRead.then(() => this.refreshRuntime(sessionId));
       else void this.refreshRuntime(sessionId);
+      this.schedulePoll();
+    }
+  }
+  observeSessionActivity(sessionId: string): void {
+    if (this.disposed) return;
+    this.streamFallback.delete(sessionId);
+    if (this.openStream && (typeof document === 'undefined' || document.visibilityState !== 'hidden')) this.ensureStream(sessionId);
+    else void this.refreshRuntime(sessionId);
+    this.schedulePoll();
+  }
+  private ensureStream(sessionId: string): void {
+    if (this.disposed || !this.openStream || this.streamFallback.has(sessionId) ||
+      (typeof document !== 'undefined' && document.visibilityState === 'hidden')) return;
+    if (!this.streams.has(sessionId)) {
+      let close: (() => void) | undefined;
+      const stream: { close: () => void; idleTimer?: number } = { close: () => close?.() };
+      this.streams.set(sessionId, stream);
+      close = this.openStream(sessionId, event => {
+        if (this.streams.get(sessionId) === stream) this.applyStreamEvent(sessionId, event);
+      }, () => {
+        if (this.streams.get(sessionId) !== stream) return;
+        this.closeStream(sessionId);
+        this.streamFallback.add(sessionId);
+        void this.refreshRuntime(sessionId);
+        this.schedulePoll();
+      });
+      if (this.streams.get(sessionId) !== stream) close();
+    }
+    this.scheduleStreamIdleClose(sessionId);
+  }
+  private scheduleStreamIdleClose(sessionId: string): void {
+    const stream = this.streams.get(sessionId);
+    if (!stream) return;
+    if (this.nativeRuns.has(sessionId) || this.state.jobs.some(job => job.sessionId === sessionId)) {
+      if (stream.idleTimer !== undefined) (typeof window !== 'undefined' ? window : globalThis).clearTimeout(stream.idleTimer);
+      stream.idleTimer = undefined;
+    } else if (stream.idleTimer === undefined) {
+      const close = () => this.closeStream(sessionId);
+      stream.idleTimer = (typeof window !== 'undefined' ? window.setTimeout(close, 5000) : setTimeout(close, 5000)) as unknown as number;
+    }
+  }
+  private closeStream(sessionId: string): void {
+    const stream = this.streams.get(sessionId);
+    if (!stream) return;
+    this.streams.delete(sessionId);
+    if (stream.idleTimer !== undefined) (typeof window !== 'undefined' ? window : globalThis).clearTimeout(stream.idleTimer);
+    stream.close();
+  }
+  private closeAllStreams(): void {
+    for (const sessionId of this.streams.keys()) this.closeStream(sessionId);
+  }
+  private replaceRuntime(status: ImageRuntimeStatus, sessionId?: string): void {
+    const planResults = status.planResults ?? [];
+    this.update({
+      jobs: sessionId ? [...this.state.jobs.filter(job => job.sessionId !== sessionId), ...status.jobs] : status.jobs,
+      slots: sessionId ? [...this.state.slots.filter(item => item.sessionId !== sessionId), ...status.slots] : status.slots,
+      planResults: sessionId ? [...this.state.planResults.filter(item => item.sessionId !== sessionId), ...planResults] : planResults,
+    });
+    const sessions = sessionId ? [sessionId] : new Set([...this.streams.keys(), ...this.nativeRuns, ...this.state.jobs.map(job => job.sessionId)]);
+    for (const id of sessions) {
+      if (this.nativeRuns.has(id) || this.state.jobs.some(job => job.sessionId === id)) this.ensureStream(id);
+      else this.scheduleStreamIdleClose(id);
+    }
+  }
+  private applyStreamEvent(sessionId: string, event: ImageStreamEvent): void {
+    this.runtimeEpoch++;
+    switch (event.type) {
+      case 'snapshot':
+        this.replaceRuntime(event.status, sessionId);
+        break;
+      case 'job':
+        this.update({ jobs: [...this.state.jobs.filter(job => job.key !== event.job.key), event.job] });
+        this.ensureStream(sessionId);
+        break;
+      case 'job-removed':
+        this.update({ jobs: this.state.jobs.filter(job => job.key !== event.key) });
+        this.scheduleStreamIdleClose(sessionId);
+        break;
+      case 'slots': {
+        const key = imageTargetKey(event.snapshot);
+        this.update({ slots: [...this.state.slots.filter(item => imageTargetKey(item) !== key), event.snapshot] });
+        break;
+      }
+      case 'plan-result': {
+        const key = imageTargetKey(event.result);
+        this.update({ planResults: [...this.state.planResults.filter(item => imageTargetKey(item) !== key), event.result] });
+        this.scheduleStreamIdleClose(sessionId);
+        break;
+      }
     }
   }
   applySlot(target: ImageSlotTarget, slot: IllustrationSlot | null): void {
@@ -167,6 +282,18 @@ export class ImageController {
   setCollapsed(slotKey: string, collapsed: boolean): void {
     this.update({ collapsedSlots: new Map(this.state.collapsedSlots).set(slotKey, collapsed) });
   }
+  togglePlanExpanded(target: ImageMessageTarget): void {
+    const key = imageTargetKey(target);
+    const expandedPlans = new Set(this.state.expandedPlans);
+    if (expandedPlans.has(key)) expandedPlans.delete(key); else expandedPlans.add(key);
+    this.update({ expandedPlans });
+  }
+  dismissPlan(target: ImageMessageTarget, stamp: number): void {
+    this.update({ dismissedPlans: new Map(this.state.dismissedPlans).set(imageTargetKey(target), stamp) });
+  }
+  isPlanDismissed(target: ImageMessageTarget, stamp: number): boolean {
+    return this.state.dismissedPlans.get(imageTargetKey(target)) === stamp;
+  }
   refreshRuntime(sessionId?: string): Promise<void> {
     if (this.runtimeRead) return this.runtimeReadSession === sessionId ? this.runtimeRead : this.runtimeRead.then(() => this.refreshRuntime(sessionId));
     if (this.disposed || (typeof document !== 'undefined' && document.visibilityState === 'hidden')) return Promise.resolve();
@@ -175,14 +302,7 @@ export class ImageController {
     const epoch = this.runtimeEpoch;
     this.runtimeReadSession = sessionId;
     this.runtimeRead = this.callRpc('image.runtimeStatus', { sessionId }).then(result => {
-      if (epoch === this.runtimeEpoch) {
-        const error = result.planResults?.at(-1)?.error;
-        this.update({
-          jobs: sessionId ? [...this.state.jobs.filter(job => job.sessionId !== sessionId), ...result.jobs] : result.jobs,
-          slots: sessionId ? [...this.state.slots.filter(item => item.sessionId !== sessionId), ...result.slots] : result.slots,
-          ...(error ? { error } : {}),
-        });
-      }
+      if (epoch === this.runtimeEpoch) this.replaceRuntime(result, sessionId);
     }).catch(error => { this.runtimeFailed = true; this.setError(error); }).finally(() => {
       this.runtimeRead = undefined;
       this.schedulePoll();
@@ -192,45 +312,58 @@ export class ImageController {
   async planMessage(target: ImageMessageTarget, instruction?: string): Promise<void> {
     const result = await this.callRpc('image.planMessage', { ...target, instruction });
     this.acceptJobs(result.jobs);
-    await this.refreshRuntime(target.sessionId);
+    this.ensureStream(target.sessionId);
+    if (!this.streams.has(target.sessionId)) await this.refreshRuntime(target.sessionId);
   }
   async generateSlot(target: ImageSlotTarget): Promise<void> {
     const result = await this.callRpc('image.generateSlot', target);
     this.acceptJobs(result.jobs);
-    await this.refreshRuntime(target.sessionId);
+    this.ensureStream(target.sessionId);
+    if (!this.streams.has(target.sessionId)) await this.refreshRuntime(target.sessionId);
   }
   async cancelJob(key: string): Promise<void> {
     const sessionId = this.state.jobs.find(job => job.key === key)?.sessionId;
     await this.callRpc('image.cancelJob', { key });
-    await this.refreshRuntime(sessionId);
+    if (!sessionId || !this.streams.has(sessionId)) await this.refreshRuntime(sessionId);
   }
   private acceptJobs(jobs: ImageJobStatus[]): void {
     this.runtimeEpoch++;
     const keys = new Set(jobs.map(job => job.key));
     this.update({ jobs: [...this.state.jobs.filter(job => !keys.has(job.key)), ...jobs] });
+    for (const sessionId of new Set(jobs.map(job => job.sessionId))) this.ensureStream(sessionId);
     this.schedulePoll();
   }
   private stopTimer(): void {
-    window.clearTimeout(this.timer);
+    (typeof window !== 'undefined' ? window : globalThis).clearTimeout(this.timer);
     this.timer = undefined;
   }
   private schedulePoll(): void {
     this.stopTimer();
-    if (this.disposed || !this.listeners.size || (!this.state.jobs.length && !this.nativeRuns.size) || this.runtimeRead || this.runtimeFailed ||
+    const sessions = [...new Set([...this.nativeRuns, ...this.state.jobs.map(job => job.sessionId)])].filter(sessionId => !this.streams.has(sessionId));
+    if (this.disposed || !this.listeners.size || !sessions.length || this.runtimeRead || this.runtimeFailed ||
       (typeof document !== 'undefined' && document.visibilityState === 'hidden')) return;
-    this.timer = window.setTimeout(() => {
+    const poll = () => {
       this.timer = undefined;
-      const sessions = new Set([...this.nativeRuns, ...this.state.jobs.map(job => job.sessionId)]);
-      for (const sessionId of sessions) void this.refreshRuntime(sessionId);
-    }, 1000);
+      for (const sessionId of sessions) if (!this.streams.has(sessionId)) void this.refreshRuntime(sessionId);
+    };
+    this.timer = (typeof window !== 'undefined' ? window.setTimeout(poll, 1000) : setTimeout(poll, 1000)) as unknown as number;
   }
   private visibilityChanged = () => {
-    if (document.visibilityState === 'hidden') this.stopTimer();
-    else void this.refreshRuntime();
+    if (document.visibilityState === 'hidden') {
+      this.stopTimer();
+      this.closeAllStreams();
+    } else {
+      this.streamFallback.clear();
+      const sessions = new Set([...this.nativeRuns, ...this.state.jobs.map(job => job.sessionId)]);
+      if (this.openStream && sessions.size) for (const sessionId of sessions) this.ensureStream(sessionId);
+      else void this.refreshRuntime();
+      this.schedulePoll();
+    }
   };
   dispose(): void {
     this.disposed = true;
     this.stopTimer();
+    this.closeAllStreams();
     if (typeof document !== 'undefined') document.removeEventListener('visibilitychange', this.visibilityChanged);
     this.listeners.clear();
   }
@@ -243,6 +376,9 @@ export function generatedImageUrl(renderId: string, thumbnail?: 256 | 384 | 512 
 }
 export function imageAssetUrl(kind: 'reference' | 'artist-preview' | 'vibe-thumb', id: string): string {
   return `/api/airp/image-asset?kind=${kind}&id=${encodeURIComponent(id)}`;
+}
+export function imageTargetKey(target: ImageMessageTarget): string {
+  return JSON.stringify([target.sessionId, target.messageId, target.candidateId]);
 }
 export function imageSlotKey(target: ImageSlotTarget): string {
   return JSON.stringify([target.sessionId, target.messageId, target.candidateId, target.slotId]);

@@ -9,6 +9,7 @@ import {
   objectValue,
   optional,
   revisionValue,
+  sessionIdValue,
   uuidValue,
 } from '../../shared/core/model.js';
 import {
@@ -24,7 +25,7 @@ import {
 import { zip } from '../assets/zip.js';
 import { makeCoverThumbnail } from '../assets/thumbnail.js';
 import type { ZipEntry } from '../assets/zip.js';
-import type { SessionView } from '../../shared/core/protocol.js';
+import type { ImageStreamEvent, SessionView } from '../../shared/core/protocol.js';
 import { packSessionWindow, SESSION_WINDOW_VERSION, SESSION_WINDOW_HEADER, usesSessionWindow } from '../../shared/core/session-window.js';
 import { packSnapshotFields, SNAPSHOT_WIRE_LIMIT } from '../../shared/core/snapshot-wire.js';
 import { Storage } from '../storage/storage.js';
@@ -105,6 +106,53 @@ export class Routes {
         }),
       );
     };
+    register('/api/airp/image-events', ['GET'], 'buffered', async request => {
+      if (!this.images) throw new ContractError('剧情生图服务不可用');
+      const images = this.images, raw = new URL(request.url).searchParams.get('sessionId');
+      const sessionId = raw ? sessionIdValue(raw) : undefined;
+      const streamSignal = AbortSignal.any([request.signal, this.shutdown.signal]);
+      let cleanup = () => {};
+      const stream = new ReadableStream<Uint8Array>({
+        async start(controller) {
+          const encoder = new TextEncoder(), pending: ImageStreamEvent[] = [];
+          let closed = false, ready = false;
+          let unsubscribe: (() => void) | undefined, keepalive: ReturnType<typeof setInterval> | undefined;
+          cleanup = () => {
+            if (closed) return;
+            closed = true;
+            unsubscribe?.();
+            clearInterval(keepalive);
+            streamSignal.removeEventListener('abort', cleanup);
+            pending.length = 0;
+            try { controller.close(); } catch { /* The consumer may already have closed the stream. */ }
+          };
+          const enqueue = (chunk: string) => {
+            if (closed) return;
+            try { controller.enqueue(encoder.encode(chunk)); } catch { cleanup(); }
+          };
+          const send = (event: ImageStreamEvent) => enqueue('data: ' + JSON.stringify(event) + '\n\n');
+          streamSignal.addEventListener('abort', cleanup, { once: true });
+          if (streamSignal.aborted) { cleanup(); return; }
+          unsubscribe = images.subscribe(sessionId, event => { if (ready) send(event); else pending.push(event); });
+          try {
+            const status = await images.getRuntimeSnapshot(sessionId);
+            if (closed) return;
+            send({ type: 'snapshot', status });
+            ready = true;
+            for (const event of pending) send(event);
+            pending.length = 0;
+            if (closed) return;
+            keepalive = setInterval(() => enqueue(': ping\n\n'), 20_000);
+            keepalive.unref?.();
+          } catch (error) {
+            if (!closed) controller.error(error);
+            cleanup();
+          }
+        },
+        cancel() { cleanup(); },
+      });
+      return new Response(stream, { headers: { ...headers, 'Content-Type': 'text/event-stream; charset=utf-8', 'Cache-Control': 'no-cache, no-transform', 'X-Accel-Buffering': 'no' } });
+    });
     register('/api/airp/generated-image', ['GET'], 'buffered', async request => {
       if (!this.images) throw new ContractError('剧情生图服务不可用');
       const query = new URL(request.url).searchParams;

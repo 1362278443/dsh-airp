@@ -33,8 +33,8 @@ import { MessageContent } from './MessageContent.js';
 import { composeNativeUserFactory } from './native-content-composer.js';
 import { MessageActions, MessageActionIcons } from './MessageActions.js';
 import { insertNativeActions, nativeUserBubble } from './native-user-actions.js';
-import { imageAttachmentTarget, illustrationBlock, illustrationSlots, projectIllustrations, runtimeIllustrations } from '../images/image-projection.js';
-import { generatedImageUrl, useImageState, type ImageController, type ImageMessageTarget } from '../images/image-controller.js';
+import { imageAttachmentTarget, illustrationBlock, illustrationSlots, planStatusBlock, projectIllustrations, runtimeIllustrations } from '../images/image-projection.js';
+import { generatedImageUrl, imageTargetKey, useImageState, type ImageController, type ImageMessageTarget } from '../images/image-controller.js';
 import {
   EMPTY_NAVIGATION_MODEL,
   activeStreamingMarker,
@@ -478,6 +478,7 @@ function AirpChatFlow({
   const current: SessionView | null = state.current?.session.id === props.sessionId ? state.current : null;
   const imageState = useImageState(imageController);
   const markers = useNativeMarkers(ctx, props.sessionId);
+  const nativeRevision = useNativeRevision(ctx, props.sessionId);
   const nativeSnapshot = props.useChat((snapshot: ChatSnapshot) => snapshot);
   const nativeRunning = props.useSession(
     (session: SessionSnapshot) => session.running || session.awaitingFirstTurn || session.pendingSubmissions.length > 0,
@@ -488,7 +489,9 @@ function AirpChatFlow({
   }, [imageController, props.sessionId, nativeRunning]);
   const streaming = useMemo(() => activeStreamingMarker(markers, props.sessionId), [markers, props.sessionId]);
   const settledRev = useMemo(() => latestSettlementRevision(markers, props.sessionId), [markers, props.sessionId]);
-  useEffect(() => { void imageController.refreshRuntime(props.sessionId); }, [imageController, props.sessionId, current?.session.revision, settledRev]);
+  useEffect(() => {
+    imageController.observeSessionActivity(props.sessionId);
+  }, [imageController, props.sessionId, current?.session.revision, settledRev, nativeRevision?.sessionRevision]);
   const awaitingCanonicalCatchup =
     settledRev !== undefined && (!current || current.session.revision < settledRev);
   const showLive = nativeRunning || awaitingCanonicalCatchup;
@@ -591,6 +594,17 @@ function AirpChatFlow({
       const target = { sessionId: props.sessionId, messageId: message.id, candidateId: candidate.id };
       const slots = runtimeIllustrations(imageState.slots, target, current.session.revision) ?? illustrationSlots(candidate.extra?.airpImages);
       blocks.push(...projectIllustrations(text, slots, target, imageState.missingRenders));
+      const persistedPlan = candidate.extra?.airpImagePlan;
+      const persistedError = persistedPlan && typeof persistedPlan === 'object' && 'error' in persistedPlan &&
+        typeof persistedPlan.error === 'string' && persistedPlan.error.trim() ? persistedPlan.error : undefined;
+      const planJob = imageState.jobs.find(item => item.kind === 'plan' && item.sessionId === target.sessionId && item.messageId === target.messageId && item.candidateId === target.candidateId);
+      const planResult = imageState.planResults.find(item => item.sessionId === target.sessionId && item.messageId === target.messageId && item.candidateId === target.candidateId);
+      const planOutcome = planResult?.outcome ?? (planResult?.error ? 'error' : planResult?.slotIds.length ? 'planned' : 'empty');
+      if (planJob || (planResult && !imageController.isPlanDismissed(target, planResult.completedAt) &&
+        (planOutcome !== 'planned' || imageState.expandedPlans.has(imageTargetKey(target)))) ||
+        (!planResult && persistedError && !imageController.isPlanDismissed(target, 0))) {
+        blocks.push(planStatusBlock(target, persistedError));
+      }
 
       const turnLocation = syntheticTurnLocation(turnIndex);
       const finalNode = {

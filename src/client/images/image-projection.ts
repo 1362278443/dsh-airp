@@ -10,7 +10,13 @@ export interface LocalIllustrationBlock {
   target: ImageSlotTarget;
   slot: IllustrationSlot;
 }
+export interface LocalPlanBlock {
+  type: 'airp-image-plan';
+  target: ImageMessageTarget;
+  persistedError?: string;
+}
 const localBlocks = new WeakMap<object, LocalIllustrationBlock>();
+const localPlanBlocks = new WeakMap<object, LocalPlanBlock>();
 const ownedAttachments = new WeakMap<ImageAttachmentRef, ImageSlotTarget>();
 
 export function illustrationSlots(value: unknown): IllustrationSlot[] {
@@ -21,6 +27,14 @@ export function imageAttachmentTarget(attachment: ImageAttachmentRef): ImageSlot
 }
 export function localIllustrationBlock(value: unknown): LocalIllustrationBlock | undefined {
   return typeof value === 'object' && value !== null ? localBlocks.get(value) : undefined;
+}
+export function localPlanBlock(value: unknown): LocalPlanBlock | undefined {
+  return typeof value === 'object' && value !== null ? localPlanBlocks.get(value) : undefined;
+}
+export function planStatusBlock(target: ImageMessageTarget, persistedError?: string): AssistantBlock {
+  const block: LocalPlanBlock = { type: 'airp-image-plan', target, persistedError };
+  localPlanBlocks.set(block, block);
+  return { kind: 'other', block };
 }
 export function runtimeIllustrations(snapshots: readonly ImageSlotSnapshot[], target: ImageMessageTarget, sessionRevision: number): IllustrationSlot[] | undefined {
   return snapshots.find(item => item.sessionId === target.sessionId && item.messageId === target.messageId && item.candidateId === target.candidateId && item.sessionRevision >= sessionRevision)?.slots;

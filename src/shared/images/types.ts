@@ -220,6 +220,26 @@ export interface GalleryRenderRecord {
   meta: GenerationMeta;
 }
 export type ImageJobPhase = 'analyzing' | 'queued' | 'queued-remote' | 'generating' | 'retrying' | 'saving';
+export type ImagePlanStage = 'compiling' | 'requesting' | 'reasoning' | 'writing' | 'tool-calling';
+export interface ImagePlanEvent {
+  at: number;
+  kind: 'stage' | 'slot' | 'appearance' | 'note';
+  summary: string;
+}
+export interface ImagePlanProgress {
+  stage: ImagePlanStage;
+  presetName?: string;
+  modelLabel?: string;
+  plannedSlots: number;
+  maxSlots: number;
+  appearanceOps: number;
+  activeTool?: string;
+  reasoningChars: number;
+  textChars: number;
+  reasoningTail?: string;
+  textTail?: string;
+  events: ImagePlanEvent[];
+}
 export interface ImageJobStatus {
   key: string;
   kind: 'slot' | 'plan';
@@ -228,6 +248,7 @@ export interface ImageJobStatus {
   candidateId: string;
   slotId?: string;
   phase: ImageJobPhase;
+  plan?: ImagePlanProgress;
   percent?: number;
   ahead?: number;
   retry?: { attempt: number; max: number };

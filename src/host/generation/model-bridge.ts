@@ -230,15 +230,28 @@ export class ModelBridge {
     const supportsEffort = effort !== undefined && info.reasoning?.efforts.some(value => value.id === effort);
     let text = '';
     const completedCalls = new Set<string>();
+    const toolNames = new Map<number, string>();
+    input.onProgress?.({ type: 'requesting' });
     for await (const chunk of this.ctx.llm.stream({
       provider: input.selection.provider, model: input.selection.model,
       sessionId: SessionId('dsh-airp-image-planner:' + input.sessionId), purpose: input.purpose ?? 'dsh-airp-image-plan',
       ...(input.system ? { system: input.system } : {}), messages: input.messages, tools: input.tools, signal: input.signal,
       ...(supportsEffort ? { reasoningEffort: ReasoningEffortId(effort!) } : {}),
     })) {
-      if (chunk.type === 'text-delta') text += chunk.text;
-      else if (chunk.type === 'block-end' && chunk.block.type === 'tool-call' && !completedCalls.has(chunk.block.id)) {
+      if (chunk.type === 'reasoning-delta') input.onProgress?.({ type: 'reasoning-delta', text: chunk.text });
+      else if (chunk.type === 'text-delta') {
+        text += chunk.text;
+        input.onProgress?.({ type: 'text-delta', text: chunk.text });
+      } else if (chunk.type === 'block-start' && chunk.blockType === 'tool-call') {
+        toolNames.delete(chunk.index);
+        input.onProgress?.({ type: 'tool-call-start' });
+      } else if (chunk.type === 'tool-call-delta') {
+        if (chunk.name) toolNames.set(chunk.index, chunk.name);
+        input.onProgress?.({ type: 'tool-call-delta', name: chunk.name ?? toolNames.get(chunk.index), text: chunk.argumentsDelta });
+      } else if (chunk.type === 'block-end' && chunk.block.type === 'tool-call' && !completedCalls.has(chunk.block.id)) {
         completedCalls.add(chunk.block.id);
+        toolNames.delete(chunk.index);
+        input.onProgress?.({ type: 'tool-call-end', name: chunk.block.name });
         await input.onToolCall?.(chunk.block.name, JSON.parse(chunk.block.arguments));
       }
       else if (chunk.type === 'finish' && (chunk.reason.kind === 'error' || chunk.reason.kind === 'aborted'))

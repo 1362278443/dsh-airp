@@ -10,9 +10,10 @@ import { ToolCallId } from '@deepseek-ai/dsh-llm';
 import { Storage } from '../src/host/storage/storage.js';
 import { contentHash } from '../src/host/storage/file-json.js';
 import { inspectRaster } from '../src/host/images/raster.js';
-import type { AppearanceLayers, ImageRuntimeStatus, RpcOperations } from '../src/shared/core/protocol.js';
+import type { AppearanceLayers, ImageRuntimeStatus, ImageStreamEvent, RpcOperations } from '../src/shared/core/protocol.js';
 import { validateRpcRequest } from '../src/shared/core/protocol.js';
 import { ImageService } from '../src/host/images/service.js';
+import { Routes } from '../src/host/bridge/routes.js';
 import { HostNativeBridge } from '../src/host/bridge/native-bridge.js';
 import { ModelBridge } from '../src/host/generation/model-bridge.js';
 import { selectedCandidate } from '../src/shared/core/message.js';
@@ -648,4 +649,115 @@ test('preset-bound auxiliary worldbook triggers on target story keywords via wor
     assert.equal(texts.filter(text => text.includes('Mira raises the lantern in the rain.')).length, 1);
     assert.doesNotMatch(texts.join('\n'), /lava_flow/);
   } finally { await images.close(); await f.close(); }
+});
+
+test('background planner emits real-time stage telemetry, bounded tails, cancellation results, and serves SSE snapshot+deltas', async () => {
+  const http = await endpoint();
+  let mode: 'planned' | 'empty' | 'cancel' = 'planned';
+  let cancelGate: PromiseWithResolvers<void> | undefined;
+  const f = await fixture(async input => {
+    input.onProgress?.({ type: 'requesting' });
+    if (mode === 'cancel') {
+      input.onProgress?.({ type: 'reasoning-delta', text: 'Working before cancel...' });
+      cancelGate = Promise.withResolvers<void>();
+      input.signal.addEventListener('abort', () => cancelGate?.resolve(), { once: true });
+      await cancelGate.promise;
+      input.signal.throwIfAborted();
+    }
+    input.onProgress?.({ type: 'reasoning-delta', text: 'R'.repeat(4500) });
+    input.onProgress?.({ type: 'text-delta', text: 'Drafting scene summary' });
+    if (mode === 'planned') {
+      input.onProgress?.({ type: 'tool-call-start', name: 'update_character_appearance' });
+      input.onProgress?.({ type: 'tool-call-delta', name: 'update_character_appearance', text: '{"op":"new"}' });
+      input.onProgress?.({ type: 'tool-call-end', name: 'update_character_appearance' });
+      await input.onToolCall?.('update_character_appearance', { op: 'new', name: 'Mira', fields: { hair: 'silver' } });
+      input.onProgress?.({ type: 'tool-call-start', name: 'generate_image' });
+      input.onProgress?.({ type: 'tool-call-delta', name: 'generate_image', text: '{"paragraph":"P1"}' });
+      input.onProgress?.({ type: 'tool-call-end', name: 'generate_image' });
+      await input.onToolCall?.('generate_image', { prompt: '1girl, lantern', paragraph: 'P1' });
+    }
+    return 'Drafting scene summary';
+  });
+  try {
+    await configure(f.images, http.url);
+    const events: ImageStreamEvent[] = [];
+    const unsubscribe = f.images.subscribe(f.target.sessionId, event => events.push(event));
+    try {
+      // 1. Full planned progression: compiling -> requesting -> reasoning -> writing -> tool-calling -> slot + appearance -> planned result
+      await f.images.handle({ op: 'image.planMessage', ...f.target }, signal());
+      await f.images.idle();
+      const stages = events.filter(event => event.type === 'job' && event.job.kind === 'plan').map(event => event.type === 'job' ? event.job.plan?.stage : undefined);
+      assert.ok(stages.includes('compiling'));
+      assert.ok(stages.includes('requesting'));
+      assert.ok(stages.includes('reasoning'));
+      assert.ok(stages.includes('writing'));
+      assert.ok(stages.includes('tool-calling'));
+      const planned = events.find(event => event.type === 'plan-result' && event.result.outcome === 'planned');
+      assert.ok(planned && planned.type === 'plan-result');
+      assert.equal(planned.result.slotIds.length, 1);
+      assert.equal(planned.result.appearanceOps, 1);
+      assert.equal(planned.result.reasoningChars, 4500);
+      assert.equal(planned.result.reasoningTail?.length, 4000);
+      assert.equal(planned.result.textTail, 'Drafting scene summary');
+      assert.ok((planned.result.events?.length ?? 0) >= 4 && (planned.result.events?.length ?? 0) <= 24);
+      assert.ok(planned.result.presetName);
+      assert.ok(planned.result.modelLabel);
+
+      // 2. Empty outcome when planner chooses 0 images.
+      events.length = 0;
+      mode = 'empty';
+      await f.images.handle({ op: 'image.planMessage', ...f.target }, signal());
+      await f.images.idle();
+      const emptyResult = events.find(event => event.type === 'plan-result');
+      assert.ok(emptyResult && emptyResult.type === 'plan-result');
+      assert.equal(emptyResult.result.outcome, 'empty');
+      assert.equal(emptyResult.result.slotIds.length, 0);
+
+      // 3. Real SSE route (/api/airp/image-events) sends snapshot first, streams live cancel + plan-result, and cleans up on abort.
+      const registered = new Map<string, (request: Request) => Promise<Response>>();
+      const fakeCtx = { connection: { fetch: { register: (route: { path: string; fetch: (request: Request) => Promise<Response> }) => { registered.set(route.path, route.fetch); return async () => { registered.delete(route.path); }; } } } };
+      const routes = new Routes(fakeCtx as never, f.storage, {} as never, {} as never, {} as never, { close: async () => {} } as never, undefined, f.images);
+      routes.register();
+      const sseHandler = registered.get('/api/airp/image-events');
+      assert.ok(sseHandler);
+      const abort = new AbortController();
+      const response = await sseHandler(new Request(`http://127.0.0.1/api/airp/image-events?sessionId=${encodeURIComponent(f.target.sessionId)}`, { signal: abort.signal }));
+      assert.match(response.headers.get('content-type') ?? '', /text\/event-stream/);
+      const reader = response.body!.getReader();
+      const decoder = new TextDecoder();
+      let buffer = '';
+      const received: ImageStreamEvent[] = [];
+      const nextEvent = async (): Promise<ImageStreamEvent> => {
+        while (true) {
+          const split = buffer.indexOf('\n\n');
+          if (split >= 0) {
+            const chunk = buffer.slice(0, split);
+            buffer = buffer.slice(split + 2);
+            if (chunk.startsWith('data: ')) return JSON.parse(chunk.slice(6)) as ImageStreamEvent;
+            continue;
+          }
+          const { value, done } = await reader.read();
+          if (done) throw new Error('SSE stream ended prematurely');
+          buffer += decoder.decode(value, { stream: true });
+        }
+      };
+      const first = await nextEvent();
+      assert.equal(first.type, 'snapshot');
+      mode = 'cancel';
+      const started = await f.images.handle({ op: 'image.planMessage', ...f.target }, signal()) as { jobs: Array<{ key: string; kind: string }> };
+      const planKey = started.jobs.find(job => job.kind === 'plan')!.key;
+      while (!received.some(event => event.type === 'job' && event.job.kind === 'plan' && event.job.plan?.stage === 'reasoning')) {
+        received.push(await nextEvent());
+      }
+      await f.images.handle({ op: 'image.cancelJob', key: planKey }, signal());
+      while (!received.some(event => event.type === 'plan-result' && event.result.outcome === 'cancelled')) {
+        received.push(await nextEvent());
+      }
+      assert.ok(received.some(event => event.type === 'job-removed' && event.key === planKey));
+      abort.abort();
+      await reader.cancel().catch(() => {});
+      await f.images.idle();
+      await routes.close();
+    } finally { unsubscribe(); }
+  } finally { await f.close(); await http.close(); }
 });

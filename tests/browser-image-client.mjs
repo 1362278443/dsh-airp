@@ -41,6 +41,8 @@ const rasters = new Map(await Promise.all(Object.values(imageShapes).map(async (
   await sharp({ create: { width, height, channels: 4, background: '#348bad' } }).png().toBuffer(),
 ])));
 
+const sseClients = new Set();
+let sseEnabled = false;
 const server = createServer((request, response) => {
   if (request.url === '/app.js') {
     response.setHeader('Content-Type', 'application/javascript');
@@ -48,6 +50,12 @@ const server = createServer((request, response) => {
   } else if (request.url === '/app.css') {
     response.setHeader('Content-Type', 'text/css');
     response.end(bundle.outputFiles.find(file => file.path.endsWith('.css'))?.text ?? '');
+  } else if (request.url?.startsWith('/api/airp/image-events')) {
+    if (!sseEnabled) { response.writeHead(503); response.end(); return; }
+    response.writeHead(200, { 'Content-Type': 'text/event-stream; charset=utf-8', 'Cache-Control': 'no-cache, no-transform', Connection: 'keep-alive' });
+    response.write(`data: ${JSON.stringify({ type: 'snapshot', status: { jobs: [], slots: [], planResults: [] } })}\n\n`);
+    sseClients.add(response);
+    request.on('close', () => sseClients.delete(response));
   } else if (request.url === '/ordinary.png' || request.url.startsWith('/api/airp/generated-image') || request.url.startsWith('/api/airp/image-asset')) {
     response.setHeader('Content-Type', 'image/png');
     const renderId = new URL(request.url, 'http://localhost').searchParams.get('id');
@@ -59,6 +67,10 @@ const server = createServer((request, response) => {
     );
   }
 });
+const pushSse = event => {
+  const line = `data: ${JSON.stringify(event)}\n\n`;
+  for (const client of sseClients) client.write(line);
+};
 
 const listening = Promise.withResolvers();
 server.listen(0, '127.0.0.1', listening.resolve);
@@ -494,6 +506,48 @@ try {
   await card.getByRole('button', { name: '生成图片', exact: true }).click();
   await page.waitForFunction(() => window.imageFixture.redrawCount() === 1);
   await page.locator('#message [data-image-status="pending"]').waitFor();
+  // Live SSE background planning card: running -> expandable live drawer -> empty -> error + retry + dismiss
+  sseEnabled = true;
+  const planTarget = { sessionId: 'session', messageId: 'message', candidateId: 'candidate' };
+  await page.evaluate(() => window.imageFixture.watchSession());
+  for (let i = 0; i < 40 && sseClients.size === 0; i++) await new Promise(resolve => setTimeout(resolve, 25));
+  assert.ok(sseClients.size >= 1, 'browser connected to /api/airp/image-events SSE');
+  const planKey = JSON.stringify([planTarget.sessionId, planTarget.messageId, planTarget.candidateId, 'plan']);
+  pushSse({
+    type: 'job',
+    job: {
+      ...planTarget, key: planKey, kind: 'plan', phase: 'analyzing', startedAt: Date.now() - 2500,
+      plan: {
+        stage: 'reasoning', presetName: 'V89 生图预设', modelLabel: 'deepseek/reasoner',
+        plannedSlots: 1, maxSlots: 2, appearanceOps: 1, reasoningChars: 312, textChars: 0,
+        reasoningTail: '选择 P2 窗边对峙场景作为特写构图…',
+        events: [
+          { at: Date.now() - 2500, kind: 'stage', summary: '正在编译预设「V89 生图预设」与世界书' },
+          { at: Date.now() - 1200, kind: 'slot', summary: '已规划 P2 配图并提交生图队列' },
+        ],
+      },
+    },
+  });
+  const planCard = page.locator('#message [data-airp-image-plan]');
+  await planCard.waitFor({ state: 'visible' });
+  await planCard.getByText('正在思考构思 · 312 字', { exact: true }).waitFor();
+  await planCard.getByText('已规划 1/2 张', { exact: true }).waitFor();
+  await planCard.getByRole('button', { name: '详情', exact: true }).click();
+  await planCard.getByText('V89 生图预设', { exact: true }).waitFor();
+  await planCard.getByText('deepseek/reasoner', { exact: true }).waitFor();
+  await planCard.getByText('选择 P2 窗边对峙场景作为特写构图…', { exact: true }).waitFor();
+  await assertUnifiedFontsAndNoClipping(page, '#message');
+
+  // Transition to empty outcome, then error + retry + dismiss
+  pushSse({ type: 'plan-result', result: { ...planTarget, key: planKey, slotIds: [], completedAt: 1001, elapsedMs: 3200, outcome: 'empty', presetName: 'V89 生图预设', events: [] } });
+  pushSse({ type: 'job-removed', key: planKey, sessionId: planTarget.sessionId });
+  await planCard.getByText('后台规划完成：本楼无需配图（3.2s）', { exact: true }).waitFor();
+  pushSse({ type: 'plan-result', result: { ...planTarget, key: planKey, slotIds: [], completedAt: 2002, outcome: 'error', error: '模型返回超时' } });
+  await planCard.getByText('配图规划失败：模型返回超时', { exact: true }).waitFor();
+  await planCard.getByRole('button', { name: '重试', exact: true }).click();
+  await page.waitForFunction(() => window.imageFixture.planRetryCount() === 1);
+  await planCard.getByRole('button', { name: '关闭', exact: true }).click();
+  await planCard.waitFor({ state: 'hidden' });
 
   await page.reload();
   await studio.getByRole('tab', { name: '角色形象', exact: true }).click();
@@ -502,7 +556,8 @@ try {
   assert.equal(await studio.locator('article').filter({ hasText: '参考图角色' }).getByRole('switch', { name: '启用 参考图角色 的全局形象', exact: true }).getAttribute('aria-checked'), 'false', 'disabled state also persists across a page reload');
   assert.deepEqual(errors, []);
   await page.evaluate(() => window.imageFixture.dispose());
-  console.log('Image studio, global appearance enable persistence, plugin switch, pure-image chat view, and zero-clipping typography passed');
+  for (const client of sseClients) client.end();
+  console.log('Image studio, live SSE plan card, global appearance enable persistence, plugin switch, pure-image chat view, and zero-clipping typography passed');
 } finally {
   await browser.close();
   await new Promise(resolve => server.close(resolve));

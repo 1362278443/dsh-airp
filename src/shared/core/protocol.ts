@@ -30,7 +30,7 @@ import {
 } from '../images/index.js';
 import type {
   CharacterAppearanceEntry, CharacterAppearanceFields, CharAppearanceFloorDelta, GalleryRenderRecord,
-  GenerationMeta, GenerateImageArgs, IllustrationSlot, ImageBackendKind, ImageJobStatus,
+  GenerationMeta, GenerateImageArgs, IllustrationSlot, ImageBackendKind, ImageJobStatus, ImagePlanEvent,
   GlobalCharacterAppearanceEntry, ImageSettingsData, ReferenceImageEntry, SessionCharAppearanceBaseline,
 } from '../images/index.js';
 import { validateMvuRuntimeMetadata } from './model.js';
@@ -256,12 +256,35 @@ export interface CharacterVariablePreview {
 }
 export interface ImageMessageTarget { sessionId: string; messageId: string; candidateId: string }
 export interface ImageSlotTarget extends ImageMessageTarget { slotId: string }
-export interface ImagePlanResult extends ImageMessageTarget { key: string; slotIds: string[]; completedAt: number; error?: string }
+export type ImagePlanOutcome = 'planned' | 'empty' | 'error' | 'cancelled';
+export interface ImagePlanResult extends ImageMessageTarget {
+  key: string;
+  slotIds: string[];
+  completedAt: number;
+  startedAt?: number;
+  elapsedMs?: number;
+  outcome?: ImagePlanOutcome;
+  presetName?: string;
+  modelLabel?: string;
+  appearanceOps?: number;
+  reasoningChars?: number;
+  textChars?: number;
+  reasoningTail?: string;
+  textTail?: string;
+  events?: ImagePlanEvent[];
+  error?: string;
+}
 export interface ImageRuntimeStatus {
   jobs: ImageJobStatus[];
   slots: Array<ImageMessageTarget & { sessionRevision: number; slots: IllustrationSlot[] }>;
   planResults: ImagePlanResult[];
 }
+export type ImageStreamEvent =
+  | { type: 'snapshot'; status: ImageRuntimeStatus }
+  | { type: 'job'; job: ImageJobStatus }
+  | { type: 'job-removed'; key: string; sessionId: string }
+  | { type: 'slots'; snapshot: ImageRuntimeStatus['slots'][number] }
+  | { type: 'plan-result'; result: ImagePlanResult };
 export interface AppearanceDelta { messageId: string; candidateId: string; delta: CharAppearanceFloorDelta }
 export interface AppearanceLayers {
   global: Record<string, GlobalCharacterAppearanceEntry>;
@@ -452,6 +475,7 @@ export const API_PATHS = {
   generatedImage: 'api/airp/generated-image',
   imageAsset: 'api/airp/image-asset',
   imageUpload: 'api/airp/image-upload',
+  imageEvents: 'api/airp/image-events',
 } as const;
 export const validateSessionView = objectOf<SessionView>({
   session: validateSession,
