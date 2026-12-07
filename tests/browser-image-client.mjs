@@ -271,6 +271,9 @@ try {
 
   // Tab 1: 生图设置 (shared draft preserved across tabs! ComfyUI catalog + Online Gemini save)
   await studio.getByRole('tab', { name: '生图设置', exact: true }).click();
+  await studio.getByRole('checkbox', { name: '生图构图词典', exact: true }).check();
+  assert.equal(await studio.getByRole('checkbox', { name: '生图构图词典', exact: true }).isChecked(), true);
+  assert.equal(await studio.getByRole('checkbox', { name: '主对话全局设定', exact: true }).isChecked(), false);
   await studio.getByRole('button', { name: /NovelAI official/ }).click();
   assert.equal(await studio.getByLabel('NovelAI 接口密钥', { exact: true }).getAttribute('type'), 'password');
   assert.equal(await studio.getByRole('checkbox', { name: '清除已保存的密钥', exact: true }).count(), 0);
@@ -550,6 +553,9 @@ try {
   await planCard.waitFor({ state: 'hidden' });
 
   await page.reload();
+  await studio.getByRole('checkbox', { name: '生图构图词典', exact: true }).waitFor();
+  assert.equal(await studio.getByRole('checkbox', { name: '生图构图词典', exact: true }).isChecked(), true, 'image worldbook selection persists across reload');
+  assert.equal(await studio.getByRole('checkbox', { name: '主对话全局设定', exact: true }).isChecked(), false);
   await studio.getByRole('tab', { name: '角色形象', exact: true }).click();
   await profileCard.getByText('银白短发', { exact: true }).waitFor();
   assert.equal(await profileEnabled.getAttribute('aria-checked'), 'true', 'reenabling persists across a page reload');

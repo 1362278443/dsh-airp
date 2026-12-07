@@ -166,6 +166,7 @@ export interface ImageSettingsData {
   plannerModel: ModelSelection | null;
   recentAiFloors: number;
   includeVariables: boolean;
+  worldbookIds: string[];
   maxImagesPerFloor: number;
   referenceMode: ReferenceMode;
   activeBackend: ImageBackendKind;

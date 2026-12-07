@@ -93,6 +93,7 @@ export interface CompileInput {
   character: ResourceSnapshot['character'];
   persona: ResourceSnapshot['persona'];
   preset: ResourceSnapshot['preset'];
+  regexPreset?: ResourceSnapshot['regexPreset'];
   worldbooks: ResourceSnapshot['worldbooks'];
   settings: ResourceSnapshot['settings'];
   /** Output reserve follows DSH's request cap; zero means the provider controls output length. */
@@ -270,6 +271,7 @@ export const validateCompileInput = objectOf<CompileInput>({
   character: validateAsset,
   persona: nullable(validateAsset),
   preset: validateAsset,
+  regexPreset: optional(nullable(validateAsset)),
   worldbooks: arrayOf(validateAsset),
   settings: validateSettings,
   action: actionValue,

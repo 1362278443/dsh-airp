@@ -78,14 +78,17 @@ function ImageStudioPanel({
 }) {
   const state = useSyncExternalStore(resources.subscribe, resources.snapshot);
   const presetList = state.catalogs.preset;
+  const worldbookList = state.catalogs.worldbook;
   useEffect(() => {
     const current = resources.snapshot();
     if (!current.catalogs.preset && !current.loading.has('preset')) void resources.load('preset');
+    if (!current.catalogs.worldbook && !current.loading.has('worldbook')) void resources.load('worldbook');
   }, [resources]);
   return (
     <ImageStudioPage
       controller={imageController}
       presets={presetList}
+      worldbooks={worldbookList}
       onOpenPresets={() => ctx.layout.selectPanel(presetsId)}
     />
   );

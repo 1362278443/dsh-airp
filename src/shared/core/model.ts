@@ -257,6 +257,7 @@ export interface ResourceSnapshot {
   character: Asset;
   persona: Asset | null;
   preset: Asset;
+  regexPreset?: Asset | null;
   worldbooks: Asset[];
   settings: Settings;
 }
@@ -669,6 +670,7 @@ export const validateResourceSnapshot = objectOf<ResourceSnapshot>({
   character: validateAsset,
   persona: nullable(validateAsset),
   preset: validateAsset,
+  regexPreset: optional(nullable(validateAsset)),
   worldbooks: arrayOf(validateAsset),
   settings: validateSettings,
 });

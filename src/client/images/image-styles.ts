@@ -644,7 +644,7 @@ export const imageStyles: string = `
   padding-top: 16px;
 }
 
-.airp-image-studio .airp-global-settings > :is(.airp-setting, .airp-setting-toggle):last-child {
+.airp-image-studio .airp-global-settings > :is(.airp-setting, .airp-setting-toggle, .airp-setting-stacked):last-child {
   border-bottom: 0;
 }
 .airp-image-studio .airp-global-settings-control {

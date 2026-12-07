@@ -280,12 +280,14 @@ export interface ImageSettingsPanelProps {
   controller: ImageController;
   bindings?: ImageSettingsDraftBindings;
   presets?: readonly { id: string; name: string }[];
+  worldbooks?: readonly { id: string; name: string }[];
 }
 
 export function ImageSettingsPanel({
   controller,
   bindings,
   presets = [],
+  worldbooks = [],
 }: ImageSettingsPanelProps) {
   const internal = useImageSettingsDraft(controller);
   const active = bindings ?? internal;
@@ -297,6 +299,7 @@ export function ImageSettingsPanel({
   const [error, setError] = useState('');
   const [openCards, setOpenCards] = useState<Record<string, boolean>>({});
   const [advancedCards, setAdvancedCards] = useState<Record<string, boolean>>({});
+  const [worldbookQuery, setWorldbookQuery] = useState('');
 
   useEffect(() => {
     const abort = new AbortController();
@@ -637,6 +640,53 @@ export function ImageSettingsPanel({
               disabled={formDisabled}
               onChange={includeVariables => updateDraft({ includeVariables })}
             />
+          </div>
+
+          <div className="airp-setting-stacked">
+            <div className="airp-setting-title-row">
+              <span className="airp-setting-title">生图世界书</span>
+              {draft.worldbookIds.length > 0 && <Tag>已选 {draft.worldbookIds.length} 本</Tag>}
+            </div>
+            <span className="airp-setting-desc">
+              构思画面时单独加载的世界书，不跟随全局世界书设置；生图预设、角色、人设与当前会话各自绑定的世界书仍会生效。
+            </span>
+            {worldbooks.length > 6 && (
+              <Input
+                aria-label="搜索生图世界书"
+                placeholder="搜索世界书名称"
+                disabled={formDisabled}
+                value={worldbookQuery}
+                onChange={event => setWorldbookQuery(event.target.value)}
+              />
+            )}
+            <div className="airp-check-list" role="group" aria-label="生图世界书">
+              {worldbooks.length === 0 ? (
+                <p className="airp-setting-desc">暂无可用世界书，请先在「世界书」中创建或导入。</p>
+              ) : (
+                (() => {
+                  const q = worldbookQuery.trim().toLowerCase();
+                  const filtered = q ? worldbooks.filter(book => book.name.toLowerCase().includes(q)) : worldbooks;
+                  if (!filtered.length) return <p className="airp-setting-desc">没有匹配「{worldbookQuery}」的世界书。</p>;
+                  return filtered.map(book => (
+                    <Checkbox
+                      key={book.id}
+                      label={book.name}
+                      disabled={formDisabled}
+                      checked={draft.worldbookIds.includes(book.id)}
+                      onChange={checked =>
+                        updateDraft({
+                          worldbookIds: checked
+                            ? draft.worldbookIds.includes(book.id)
+                              ? draft.worldbookIds
+                              : [...draft.worldbookIds, book.id]
+                            : draft.worldbookIds.filter(id => id !== book.id),
+                        })
+                      }
+                    />
+                  ));
+                })()
+              )}
+            </div>
           </div>
         </div>
         </div>

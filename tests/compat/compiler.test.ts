@@ -417,3 +417,40 @@ test('dynamicMarkers expand verbatim in order, stay silent when omitted, and wor
   ]);
   assert.deepEqual(enabled.warnings, []);
 });
+
+test('regexPreset overrides preset regex rules for history and world info, and null disables preset regexes', async () => {
+  const value = input();
+  value.settings.data.allowPresetRegex = true;
+  const book = asset('worldbook', { entries: { '0': { uid: 0, constant: true, position: 0, order: 100, content: 'LORE_IMG LORE_GLOBAL' } } }, '9');
+  value.worldbooks = [book];
+  value.settings.data.globalWorldbookIds = [book.id];
+  value.messages = [{ ...value.messages[0], role: 'assistant', speaker: 'Mira', text: 'HIST_IMG HIST_GLOBAL' }];
+  value.preset.data.extensions = {
+    regex_scripts: [
+      { id: 'img-hist', findRegex: 'HIST_IMG', replaceString: 'BAD_IMG_HIST', placement: [2], promptOnly: true },
+      { id: 'img-wi', findRegex: 'LORE_IMG', replaceString: 'BAD_IMG_WI', placement: [5], promptOnly: true },
+    ],
+  };
+  const globalPreset = asset('preset', {
+    ...structuredClone(DEFAULT_PRESET),
+    extensions: {
+      regex_scripts: [
+        { id: 'glob-hist', findRegex: 'HIST_GLOBAL', replaceString: 'OK_GLOBAL_HIST', placement: [2], promptOnly: true },
+        { id: 'glob-wi', findRegex: 'LORE_GLOBAL', replaceString: 'OK_GLOBAL_WI', placement: [5], promptOnly: true },
+      ],
+    },
+  }, 'a');
+  setPrompts(value, [
+    { identifier: 'worldInfoBefore', marker: true },
+    { identifier: 'chatHistory', marker: true },
+  ]);
+  value.regexPreset = globalPreset;
+  assert.ok(validateCompileInput(value));
+  const withOverride = await compile(value);
+  assert.deepEqual(withOverride.chatml.map(message => message.content), ['LORE_IMG OK_GLOBAL_WI', 'HIST_IMG OK_GLOBAL_HIST']);
+
+  value.regexPreset = null;
+  assert.ok(validateCompileInput(value));
+  const withNull = await compile(value);
+  assert.deepEqual(withNull.chatml.map(message => message.content), ['LORE_IMG LORE_GLOBAL', 'HIST_IMG HIST_GLOBAL']);
+});

@@ -157,6 +157,7 @@ export const DEFAULT_IMAGE_SETTINGS: ImageSettingsData = {
   plannerModel: null,
   recentAiFloors: 2,
   includeVariables: false,
+  worldbookIds: [],
   maxImagesPerFloor: 2,
   referenceMode: 'auto',
   activeBackend: 'nai',

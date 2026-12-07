@@ -24,6 +24,7 @@ export function normalizeImageSettings(input: Partial<ImageSettingsData> = {}): 
   if (!data.nai.plans.some(p => p.id === data.nai.activePlanId)) data.nai.activePlanId = data.nai.plans[0].id;
   if (!data.comfyui.workflows.some(w => w.id === data.comfyui.activeWorkflowId)) data.comfyui.activeWorkflowId = data.comfyui.workflows[0].id;
   if (!data.onlineChannels.some(c => c.id === data.activeOnlineChannelId)) data.activeOnlineChannelId = data.onlineChannels[0]?.id ?? '';
+  data.worldbookIds = [...new Set(data.worldbookIds.filter(Boolean))];
   data.nai.endpoints = data.nai.endpoints.map(({ hasKey: _hasKey, keyMask: _keyMask, ...endpoint }) => endpoint);
   data.onlineChannels = data.onlineChannels.map(({ hasKey: _hasKey, keyMask: _keyMask, ...channel }) => channel);
   delete data.comfyui.hasAuth;

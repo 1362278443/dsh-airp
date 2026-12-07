@@ -358,6 +358,7 @@ export async function compilePrompt(
     character: input.character,
     persona: input.persona,
     preset: input.preset,
+    ...(input.regexPreset !== undefined ? { regexPreset: input.regexPreset } : {}),
     worldbooks: input.worldbooks,
     settings: input.settings,
   };

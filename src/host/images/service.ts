@@ -227,17 +227,31 @@ export class ImageService {
       try { persona = this.storage.getAsset(coreSettings.data.defaultPersonaId, 'persona'); }
       catch (error) { if (!(error instanceof ContractError) || error.code !== 'not-found') throw error; }
     }
+    let regexPreset: Asset | null = null;
+    if (coreSettings.data.defaultPresetId) {
+      try { regexPreset = this.storage.getAsset(coreSettings.data.defaultPresetId, 'preset'); }
+      catch (error) { if (!(error instanceof ContractError) || error.code !== 'not-found') throw error; }
+    }
     const worldbooks: Asset[] = [];
+    const loadedWorldbookIds = new Set<string>();
     const worldbookIds = new Set([
       persona?.bindings.personaWorldbookId, character.bindings.primaryWorldbookId, ...character.bindings.auxiliaryWorldbookIds,
       ...(session.characterId ? (coreSettings.data.characterWorldbookIds[session.characterId] ?? []) : []),
-      ...preset.bindings.auxiliaryWorldbookIds, ...coreSettings.data.globalWorldbookIds, ...session.metadata.worldbookIds,
+      ...preset.bindings.auxiliaryWorldbookIds, ...settings.worldbookIds, ...session.metadata.worldbookIds,
     ]);
     for (const id of worldbookIds) {
       if (!id) continue;
-      try { worldbooks.push(this.storage.getAsset(id, 'worldbook')); }
-      catch (error) { if (!(error instanceof ContractError) || error.code !== 'not-found') throw error; }
+      try {
+        worldbooks.push(this.storage.getAsset(id, 'worldbook'));
+        loadedWorldbookIds.add(id);
+      } catch (error) {
+        if (!(error instanceof ContractError) || error.code !== 'not-found') throw error;
+      }
     }
+    const imageCoreSettings = {
+      ...coreSettings,
+      data: { ...coreSettings.data, globalWorldbookIds: settings.worldbookIds.filter(id => loadedWorldbookIds.has(id)) },
+    };
     const layers = this.appearanceLayers(target.sessionId, target);
     const appearances = deriveAppearances(settings.globalAppearances, layers.baseline, layers.deltas.map(value => value.delta));
     const imageAppearances = formatAppearancesForPrompt(Object.values(appearances), settings.dynamicTemplates);
@@ -247,7 +261,7 @@ export class ImageService {
     const selection = settings.plannerModel ?? session.model ?? this.options.defaultSelection();
     const compileInput: CompileInput = {
       sessionId: target.sessionId,
-      preset, character, persona, worldbooks,
+      preset, regexPreset, character, persona, worldbooks,
       messages: projectMessages(recent, true, precedingValues, messageTimes),
       worldInfoScanText: [candidate.text, ...(imageInstruction ? [imageInstruction] : [])],
       state: {
@@ -256,7 +270,7 @@ export class ImageService {
         ...(settings.includeVariables && candidate.stateAfter.mvu ? { mvu: structuredClone(candidate.stateAfter.mvu) } : {}),
       },
       globals: settings.includeVariables ? structuredClone(this.storage.getGlobals().values) : {},
-      settings: coreSettings,
+      settings: imageCoreSettings,
       metadata: session.metadata,
       action: 'normal',
       model: selection,

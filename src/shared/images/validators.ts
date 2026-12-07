@@ -122,6 +122,7 @@ export const validateImageSettingsData = objectOf<ImageSettingsData>({
   plannerModel: nullable(validateModelSelection),
   recentAiFloors: nonnegativeInteger,
   includeVariables: booleanValue,
+  worldbookIds: arrayOf(nonemptyString),
   maxImagesPerFloor: positiveInteger,
   referenceMode: enumValue(['auto', 'text', 'reference']),
   activeBackend: imageBackendKindValue,

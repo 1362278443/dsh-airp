@@ -24,10 +24,12 @@ const STUDIO_TABS = [
 export function ImageStudioPage({
   controller,
   presets,
+  worldbooks,
   onOpenPresets,
 }: {
   controller: ImageController;
   presets?: readonly { id: string; name: string }[];
+  worldbooks?: readonly { id: string; name: string }[];
   onOpenPresets?: () => void;
 }) {
   const state = useImageState(controller);
@@ -96,7 +98,7 @@ export function ImageStudioPage({
           {saveError && <NoticeBar tone="error" message={saveError} onDismiss={() => setSaveError('')} />}
 
           {tab === 'settings' && (
-            <ImageSettingsPanel controller={controller} bindings={bindings} presets={presets} />
+            <ImageSettingsPanel controller={controller} bindings={bindings} presets={presets} worldbooks={worldbooks} />
           )}
 
           {tab === 'presets' && bindings.draft && (

@@ -16,7 +16,8 @@ export interface RegexSelection {
 }
 
 export function regexScripts(resources: ResourceSnapshot): JsonObject[] {
-  const preset = resources.preset.data;
+  const presetAsset = resources.regexPreset !== undefined ? resources.regexPreset : resources.preset;
+  const preset = presetAsset?.data;
   const card = resources.character.data;
   const character = card.data && typeof card.data === 'object' && !Array.isArray(card.data) ? card.data : card;
   const extensionRules = (data: JsonObject): JsonObject[] => {
@@ -27,8 +28,8 @@ export function regexScripts(resources: ResourceSnapshot): JsonObject[] {
       ? rules.filter((rule): rule is JsonObject => Boolean(rule) && typeof rule === 'object' && !Array.isArray(rule))
       : [];
   };
-  const native = extensionRules(preset);
-  const legacy = asObject(spresetSettings(preset)?.RegexBinding).regexes;
+  const native = preset ? extensionRules(preset) : [];
+  const legacy = preset ? asObject(spresetSettings(preset)?.RegexBinding).regexes : undefined;
   const ids = new Set(native.map(rule => rule.id).filter(Boolean));
   const presetRules = [
     ...native,

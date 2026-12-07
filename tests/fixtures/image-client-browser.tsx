@@ -49,6 +49,10 @@ let jobs: ImageJobStatus[] = [
   { ...target, key: 'job', kind: 'slot', slotId: 'slot', phase: 'generating', percent: 40, startedAt: 1 },
 ];
 const fixturePresets = [{ id: 'image-preset-1', name: '生图专用预设' }];
+const fixtureWorldbooks = [
+  { id: 'image-wb-1', name: '生图构图词典' },
+  { id: 'image-wb-2', name: '主对话全局设定' },
+];
 const globalAppearance = (name: string, enabled = true): GlobalCharacterAppearanceEntry => ({
   name,
   fields: { hair: '全局长发' },
@@ -387,6 +391,7 @@ function App() {
         <ImageStudioPage
           controller={imageController}
           presets={fixturePresets}
+          worldbooks={fixtureWorldbooks}
           onOpenPresets={() => {
             studioOpenedCount++;
             setTick(v => v + 1);
