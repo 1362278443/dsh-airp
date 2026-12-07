@@ -44,6 +44,7 @@ let settings = {
   ...structuredClone(DEFAULT_IMAGE_SETTINGS),
   nai: {
     ...structuredClone(DEFAULT_IMAGE_SETTINGS.nai),
+    endpoints: structuredClone(DEFAULT_IMAGE_SETTINGS.nai.endpoints).map(endpoint => ({ ...endpoint, hasKey: true })),
     plans: structuredClone(DEFAULT_IMAGE_SETTINGS.nai.plans).map(plan => ({ ...plan, promptPresetId: 'image-preset-1' })),
   },
 };

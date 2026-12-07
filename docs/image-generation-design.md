@@ -211,7 +211,8 @@ export interface CharacterAppearanceFields {
 1. **NovelAI 4.5 / V5**
    - 方案库（`plans[]`）：接入点引用 + 模型 + 画师串引用 + 采样参数 + 勾选 Vibe + 固定尺寸 + 绑定提示词预设。
    - 多接入点库（`endpoints[]`）：内置只读官方入口 + 第三方兼容站，每接入点独立并发上限（1–4）与独立闸门冷却。
-   - 画师串库（`artistPresets[]`）：内置只读 + 用户自定义 + 预览图；正向拼装顺序 `画师串 → 画面 prompt → 质量词`，质量词与负面词按「画师串自定义 → 留空回落模型官方词」独立回落；V5 Full Medium 遵循官方锁参；4.5/V5 支持原生 `v4_prompt.char_captions`；V5 跳过 Vibe 但保留勾选。
+   - 画风预设库（`artistPresets[]`）：仅保留用户自定义预设，可编辑或复制；正向拼装顺序 `画风描述词 → 画面 prompt → 画质补充词`，画质与排除词留空时使用模型默认词。不选择画风时也使用模型默认词；V5 Full Medium 遵循官方锁参；4.5/V5 支持原生 `v4_prompt.char_captions`；V5 跳过 Vibe 但保留勾选。
+   - 模型、采样方式与噪声调度采用官方选项下拉框，尺寸、步数与描述贴合程度保留数值输入。
 2. **ComfyUI**
    - 工作流库（`workflows[]`）：每套独立 `mode: 'simple' | 'custom'`、固定尺寸与绑定提示词预设。
    - 简易模式直连 `GET /object_info` 拉取模型/LoRA/VAE/CLIP/采样器；自定义模式支持 `%prompt%` / `%negative_prompt%` / `%seed%` / `%width%` / `%height%` 占位符及 `LoadImage` 参考图节点。
@@ -226,7 +227,7 @@ export interface CharacterAppearanceFields {
   - 仅明确 `429 / 503` 触发每接入点闸门冷却（默认 15s）+ 最小间隔（1500ms）+ 指数退避重试（最多 4 次，带抖动与 `Retry-After` 下界）；
   - **网络断开 / 请求超时**绝不自动重发付费请求，槽位标为 `uncertain`（若后端有平台任务号则支持只读续查，否则交由用户手动重试）；
   - `400 / 401 / 402` 立即报错不重试。
-- **出站与错误安全**：所有错误经 `redact()` 剥离密钥（含 URL 编码/Base64 变体）、签名 URL 与本地路径；下载远程返回的图片 URL 时剥离认证头、设置 `redirect: 'error'`、校验 PNG/JPEG/WebP/GIF 魔数与 32 MiB 上限。
+- **出站与错误安全**：所有错误经 `redact()` 剥离密钥（含 URL 编码/Base64 变体）、签名 URL 与本地路径；下载远程返回的图片 URL 时剥离认证头、设置 `redirect: 'error'`、校验 PNG/JPEG/WebP/GIF 魔数。生成图片的下载、解压与落盘不设文件体积上限；非成功 HTTP 响应仅读取前 64 KiB，保留状态码与脱敏错误详情。
 
 ---
 

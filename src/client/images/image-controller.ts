@@ -19,7 +19,7 @@ export interface AppearanceLayers {
 export type ImageStudioTab = 'settings' | 'presets' | 'appearances' | 'references' | 'gallery';
 export interface ImageRpcOperations {
   'image.getSettings': { request: Record<string, never>; result: { settings: ImageSettingsData; revision: string } };
-  'image.saveSettings': { request: { settings: ImageSettingsData; expectedRevision: string; secrets?: Record<string, string>; clearSecrets?: string[] }; result: { settings: ImageSettingsData; revision: string } };
+  'image.saveSettings': { request: { settings: ImageSettingsData; expectedRevision: string; secrets?: Record<string, string> }; result: { settings: ImageSettingsData; revision: string } };
   'image.testChannel': { request: { backend: ImageBackendKind; channelId?: string }; result: { ok: boolean; message: string } };
   'image.listAvailableModels': { request: Record<string, never>; result: { models: Array<ModelSelection & { label?: string }> } };
   'image.comfyCatalog': { request: Record<string, never>; result: { options: { checkpoints: string[]; vaes: string[]; clips: string[]; loras: string[]; samplers: string[]; schedulers: string[] } } };
@@ -114,10 +114,10 @@ export class ImageController {
     });
     return this.settingsRead;
   }
-  async saveSettings(settings: ImageSettingsData, secrets?: Record<string, string>, clearSecrets?: string[]): Promise<void> {
+  async saveSettings(settings: ImageSettingsData, secrets?: Record<string, string>): Promise<void> {
     this.update({ loading: true, error: '' });
     try {
-      const result = await this.callRpc('image.saveSettings', { settings, expectedRevision: this.revision, secrets, clearSecrets });
+      const result = await this.callRpc('image.saveSettings', { settings, expectedRevision: this.revision, secrets });
       this.revision = result.revision;
       this.update({ settings: result.settings });
     } catch (error) { this.setError(error); throw error; }

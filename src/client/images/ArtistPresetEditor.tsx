@@ -90,7 +90,7 @@ export function ArtistPresetEditor({
   const updateTemplate = (key: keyof ImageDynamicMarkerTemplates, value: string) =>
     onDynamicTemplatesChange({ ...dynamicTemplates, [key]: value });
   return (
-    <div className="airp-studio-stack" data-airp-swipe-ignore="true">
+    <div className="airp-studio-stack airp-studio-sections" data-airp-swipe-ignore="true">
       <section className="airp-studio-group">
         <div className="airp-studio-group-head">
           <div>
@@ -226,7 +226,6 @@ export function ArtistPresetEditor({
                       {artist.prompt && <span className="airp-entry-subtitle">{artist.prompt}</span>}
                     </div>
                   </button>
-                  {artist.builtin && <Tag tone="neutral">内置</Tag>}
                   {inUse && <Tag tone="info">方案使用中</Tag>}
                   <Button
                     size="sm"
@@ -242,24 +241,21 @@ export function ArtistPresetEditor({
                           ...artist,
                           id,
                           name: `${artist.name}（副本）`,
-                          builtin: false,
                           hasPreview: false,
                         },
                       ]);
                       setOpenArtists(prev => ({ ...prev, [id]: true }));
                     }}
                   />
-                  {!artist.builtin && (
-                    <Button
-                      size="sm"
-                      variant="ghost"
-                      title={inUse ? '当前有方案正在使用此画风' : '删除画风预设'}
-                      aria-label={`删除 ${artist.name}`}
-                      disabled={inUse}
-                      icon={<IconTrashOutlineRegular size={14} />}
-                      onClick={() => onArtistPresetsChange(artistPresets.filter(item => item.id !== artist.id))}
-                    />
-                  )}
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    title={inUse ? '当前有方案正在使用此画风' : '删除画风预设'}
+                    aria-label={`删除 ${artist.name}`}
+                    disabled={inUse}
+                    icon={<IconTrashOutlineRegular size={14} />}
+                    onClick={() => onArtistPresetsChange(artistPresets.filter(item => item.id !== artist.id))}
+                  />
                 </div>
 
                 {isOpen && (
@@ -279,7 +275,6 @@ export function ArtistPresetEditor({
                       <Input
                         id={`artist-name-${artist.id}`}
                         className="airp-studio-input"
-                        disabled={artist.builtin}
                         value={artist.name}
                         onChange={event => updateArtist({ name: event.target.value })}
                       />
@@ -291,7 +286,6 @@ export function ArtistPresetEditor({
                       <textarea
                         id={`artist-prompt-${artist.id}`}
                         rows={3}
-                        disabled={artist.builtin}
                         placeholder="例如：artist:..., watercolor, soft lighting"
                         value={artist.prompt}
                         onChange={event => updateArtist({ prompt: event.target.value })}
@@ -305,7 +299,6 @@ export function ArtistPresetEditor({
                         <textarea
                           id={`artist-quality-${artist.id}`}
                           rows={2}
-                          disabled={artist.builtin}
                           value={artist.quality ?? ''}
                           onChange={event => updateArtist({ quality: event.target.value })}
                         />
@@ -317,7 +310,6 @@ export function ArtistPresetEditor({
                         <textarea
                           id={`artist-neg-${artist.id}`}
                           rows={2}
-                          disabled={artist.builtin}
                           value={artist.negative ?? ''}
                           onChange={event => updateArtist({ negative: event.target.value })}
                         />

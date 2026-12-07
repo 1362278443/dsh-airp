@@ -91,7 +91,6 @@ export interface NaiArtistPreset {
   prompt: string;
   quality?: string;
   negative?: string;
-  builtin?: boolean;
   hasPreview?: boolean;
 }
 export interface NaiPlanConfig {

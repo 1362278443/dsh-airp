@@ -1,13 +1,13 @@
 import sharp from 'sharp';
 import { ContractError } from '../../shared/core/model.js';
-import { detectImageMediaType, MAX_IMAGE_BYTES } from './backends/types.js';
+import { detectImageMediaType } from './backends/types.js';
 import type { ImageMediaType } from '../../shared/images/index.js';
 
 const MAX_PIXELS = 64 * 1024 * 1024;
 
 function raster(bytes: Uint8Array) {
-  if (!bytes.byteLength || bytes.byteLength > MAX_IMAGE_BYTES || !detectImageMediaType(bytes))
-    throw new ContractError('图片格式或文件大小不合法', 'invalid-import');
+  if (!bytes.byteLength || !detectImageMediaType(bytes))
+    throw new ContractError('图片格式不合法', 'invalid-import');
   return sharp(Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength), {
     limitInputPixels: MAX_PIXELS, failOn: 'error',
   });

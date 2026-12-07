@@ -43,11 +43,44 @@ const SIZE_PRESETS = [
   { label: '方图 1024×1024', width: 1024, height: 1024 },
 ] as const;
 
-const NAI_MODEL_SUGGESTIONS = [
-  'nai-diffusion-4-5-full',
-  'nai-diffusion-4-5-curated',
-  'nai-diffusion-4-full',
-  'nai-diffusion-3',
+// Official menus: https://novelai.net/image
+const NAI_MODEL_OPTIONS: readonly SelectOption[] = [
+  { value: 'nai-diffusion-5-curated', label: 'NAI Diffusion V5 Curated' },
+  { value: 'nai-diffusion-5-full', label: 'NAI Diffusion V5 Full' },
+  { value: 'nai-diffusion-4-5-curated', label: 'NAI Diffusion V4.5 Curated' },
+  { value: 'nai-diffusion-4-5-full', label: 'NAI Diffusion V4.5 Full' },
+  { value: 'nai-diffusion-4-curated-preview', label: 'NAI Diffusion V4 Curated' },
+  { value: 'nai-diffusion-4-full', label: 'NAI Diffusion V4 Full' },
+  { value: 'nai-diffusion-3', label: 'NAI Diffusion Anime V3' },
+  { value: 'nai-diffusion-furry-3', label: 'NAI Diffusion Furry V3' },
+];
+const NAI_SAMPLER_OPTIONS: readonly SelectOption[] = [
+  { value: 'k_euler_ancestral', label: 'Euler Ancestral' },
+  { value: 'k_euler', label: 'Euler' },
+  { value: 'k_dpmpp_2s_ancestral', label: 'DPM++ 2S Ancestral' },
+  { value: 'k_dpmpp_2m_sde', label: 'DPM++ 2M SDE' },
+  { value: 'k_dpmpp_2m', label: 'DPM++ 2M' },
+  { value: 'k_dpmpp_sde', label: 'DPM++ SDE' },
+];
+const NAI_V3_SAMPLER_OPTIONS: readonly SelectOption[] = [
+  ...NAI_SAMPLER_OPTIONS, { value: 'ddim_v3', label: 'DDIM' },
+];
+const NAI_NOISE_SCHEDULE_OPTIONS: readonly SelectOption[] = [
+  { value: 'karras', label: 'Karras' },
+  { value: 'exponential', label: 'Exponential' },
+  { value: 'polyexponential', label: 'Polyexponential' },
+];
+const NAI_V3_NOISE_SCHEDULE_OPTIONS: readonly SelectOption[] = [
+  { value: 'native', label: 'Native' }, ...NAI_NOISE_SCHEDULE_OPTIONS,
+];
+const NAI_EFFORT_OPTIONS: readonly SelectOption[] = [
+  { value: 'medium', label: 'Medium' },
+  { value: 'high', label: 'High' },
+];
+const NAI_SMEA_OPTIONS: readonly SelectOption[] = [
+  { value: 'off', label: '关闭' },
+  { value: 'smea', label: 'SMEA' },
+  { value: 'smea-dyn', label: 'SMEA DYN' },
 ];
 
 function LabeledInput({
@@ -94,6 +127,23 @@ function LabeledInput({
           ))}
         </datalist>
       )}
+    </div>
+  );
+}
+
+function LabeledSelect({
+  label, value, options, disabled = false, onChange,
+}: {
+  label: string;
+  value: string;
+  options: readonly SelectOption[];
+  disabled?: boolean;
+  onChange: (value: string) => void;
+}) {
+  return (
+    <div className="airp-studio-field">
+      <span className="airp-studio-label">{label}</span>
+      <SelectMenu ariaLabel={label} value={value} options={options} disabled={disabled} onChange={onChange} />
     </div>
   );
 }
@@ -145,10 +195,8 @@ export interface ImageSettingsDraftBindings {
   saved: boolean;
   saving: boolean;
   secrets: Record<string, string>;
-  clearSecrets: string[];
   updateDraft: (patch: Partial<ImageSettingsData>) => void;
   setSecrets: (secrets: Record<string, string>) => void;
-  setClearSecrets: (keys: string[]) => void;
   saveDraft: () => Promise<void>;
   resetDraft: () => void;
 }
@@ -163,7 +211,6 @@ export function useImageSettingsDraft(controller: ImageController): ImageSetting
   const [saved, setSaved] = useState(false);
   const [saving, setSaving] = useState(false);
   const [secrets, setSecretsState] = useState<Record<string, string>>({});
-  const [clearSecrets, setClearSecretsState] = useState<string[]>([]);
 
   useEffect(() => {
     if (!state.settings && !state.loading) {
@@ -190,21 +237,14 @@ export function useImageSettingsDraft(controller: ImageController): ImageSetting
     setSaved(false);
   };
 
-  const setClearSecrets = (next: string[]) => {
-    setClearSecretsState(next);
-    setDirty(true);
-    setSaved(false);
-  };
-
   const saveDraft = async () => {
     if (!draft) return;
     setSaving(true);
     try {
-      await controller.saveSettings(draft, secrets, clearSecrets);
+      await controller.saveSettings(draft, secrets);
       const latest = controller.snapshot().settings;
       if (latest) setDraft(structuredClone(latest));
       setSecretsState({});
-      setClearSecretsState([]);
       setDirty(false);
       setSaved(true);
     } finally {
@@ -216,7 +256,6 @@ export function useImageSettingsDraft(controller: ImageController): ImageSetting
     if (!state.settings) return;
     setDraft(structuredClone(state.settings));
     setSecretsState({});
-    setClearSecretsState([]);
     setDirty(false);
     setSaved(false);
     controller.clearError();
@@ -228,10 +267,8 @@ export function useImageSettingsDraft(controller: ImageController): ImageSetting
     saved,
     saving,
     secrets,
-    clearSecrets,
     updateDraft,
     setSecrets,
-    setClearSecrets,
     saveDraft,
     resetDraft,
     loading: state.loading && !draft,
@@ -291,7 +328,7 @@ export function ImageSettingsPanel({
     );
   }
 
-  const { draft, dirty, saved, saving, secrets, clearSecrets, updateDraft, setSecrets, setClearSecrets, saveDraft, resetDraft } =
+  const { draft, dirty, saved, saving, secrets, updateDraft, setSecrets, saveDraft, resetDraft } =
     active;
   const formDisabled = busy || saving;
 
@@ -341,31 +378,18 @@ export function ImageSettingsPanel({
       : []),
   ];
 
-  const renderSecretField = (key: string, configured: boolean, label = '接口密钥') => {
-    const clearing = clearSecrets.includes(key);
-    return (
-      <div className="airp-studio-secret" key={key}>
-        <LabeledInput
-          label={label}
-          type="password"
-          value={secrets[key] ?? ''}
-          disabled={formDisabled || clearing}
-          placeholder={configured ? '已保存密钥；留空则保持原密钥不变' : '粘贴密钥后点击底部保存'}
-          onChange={value => setSecrets({ ...secrets, [key]: value })}
-        />
-        {configured && (
-          <Checkbox
-            label="清除已保存的密钥"
-            checked={clearing}
-            disabled={formDisabled}
-            onChange={checked =>
-              setClearSecrets(checked ? [...clearSecrets, key] : clearSecrets.filter(item => item !== key))
-            }
-          />
-        )}
-      </div>
-    );
-  };
+  const renderSecretField = (key: string, configured: boolean, label = '接口密钥') => (
+    <div className="airp-studio-secret" key={key}>
+      <LabeledInput
+        label={label}
+        type="password"
+        value={secrets[key] ?? ''}
+        disabled={formDisabled}
+        placeholder={configured ? '已保存密钥；留空则保持原密钥不变' : '粘贴密钥后点击底部保存'}
+        onChange={value => setSecrets({ ...secrets, [key]: value })}
+      />
+    </div>
+  );
 
   const updatePlan = (id: string, patch: Partial<NaiPlanConfig>) =>
     updateDraft({
@@ -467,7 +491,7 @@ export function ImageSettingsPanel({
   const saveStatus: SaveStatus = saving ? 'saving' : dirty ? 'dirty' : saved ? 'saved' : 'idle';
 
   return (
-    <div data-airp className="airp-studio-stack" data-airp-swipe-ignore="true">
+    <div data-airp className="airp-studio-stack airp-studio-sections" data-airp-swipe-ignore="true">
       {(error || state.error) && (
         <NoticeBar
           tone="error"
@@ -488,6 +512,7 @@ export function ImageSettingsPanel({
           </div>
         </div>
 
+        <div className="airp-studio-card">
         <div className="airp-global-settings">
           <div className="airp-setting">
             <div className="airp-setting-text">
@@ -614,6 +639,7 @@ export function ImageSettingsPanel({
             />
           </div>
         </div>
+        </div>
       </section>
 
       <section className="airp-studio-group">
@@ -622,33 +648,43 @@ export function ImageSettingsPanel({
             <h3>绘图服务与方案</h3>
             <p>选择用于生成图片的绘图服务，并配置对应的连接地址、密钥与画面尺寸。</p>
           </div>
-          <div className="airp-studio-service-picker">
-            <SelectMenu
-              ariaLabel="生图后端"
-              disabled={formDisabled}
-              value={draft.activeBackend}
-              options={[
-                { value: 'nai', label: 'NovelAI' },
-                { value: 'comfyui', label: 'ComfyUI（本地 / 自建）' },
-                { value: 'openai-images', label: 'OpenAI 兼容生图' },
-                { value: 'gemini', label: 'Gemini 生图' },
-              ]}
-              onChange={value => {
-                const activeBackend = value as ImageSettingsData['activeBackend'];
-                const channel = draft.onlineChannels.find(item =>
-                  activeBackend === 'openai-images'
-                    ? item.protocol === 'openai-images'
-                    : activeBackend === 'gemini' && item.protocol !== 'openai-images',
-                );
-                updateDraft({ activeBackend, ...(channel ? { activeOnlineChannelId: channel.id } : {}) });
-              }}
-            />
-          </div>
         </div>
 
-        {draft.activeBackend === 'nai' && (
-          <div className="airp-studio-stack">
-            <div className="airp-studio-subsection">
+        <div className="airp-studio-card airp-studio-backend-card">
+          <div className="airp-setting airp-studio-backend-picker-row">
+            <div className="airp-setting-text">
+              <span className="airp-setting-title">当前生图服务</span>
+              <span className="airp-setting-desc">切换下方生效的绘图引擎及对应连接与方案配置。</span>
+            </div>
+            <div className="airp-studio-service-picker">
+              <SelectMenu
+                ariaLabel="生图后端"
+                disabled={formDisabled}
+                align="end"
+                value={draft.activeBackend}
+                options={[
+                  { value: 'nai', label: 'NovelAI' },
+                  { value: 'comfyui', label: 'ComfyUI（本地 / 自建）' },
+                  { value: 'openai-images', label: 'OpenAI 兼容生图' },
+                  { value: 'gemini', label: 'Gemini 生图' },
+                ]}
+                onChange={value => {
+                  const activeBackend = value as ImageSettingsData['activeBackend'];
+                  const channel = draft.onlineChannels.find(item =>
+                    activeBackend === 'openai-images'
+                      ? item.protocol === 'openai-images'
+                      : activeBackend === 'gemini' && item.protocol !== 'openai-images',
+                  );
+                  updateDraft({ activeBackend, ...(channel ? { activeOnlineChannelId: channel.id } : {}) });
+                }}
+              />
+            </div>
+          </div>
+
+          <div className="airp-studio-backend-body">
+            {draft.activeBackend === 'nai' && (
+              <div className="airp-studio-stack">
+                <div className="airp-studio-subsection">
               <div className="airp-studio-section-head">
                 <div>
                   <h4>NovelAI 服务节点与密钥</h4>
@@ -674,6 +710,7 @@ export function ImageSettingsPanel({
                 </Button>
               </div>
 
+              <div className="airp-studio-entry-list">
               {draft.nai.endpoints.map(endpoint => {
                 const cardKey = `ep:${endpoint.id}`;
                 const isOpen = openCards[cardKey] ?? !endpoint.hasKey;
@@ -785,29 +822,42 @@ export function ImageSettingsPanel({
                   </div>
                 );
               })}
-            </div>
-            <div className="airp-studio-bar">
-              <div className="airp-studio-bar-select">
-                <span className="airp-studio-label">当前启用方案</span>
-                <SelectMenu
-                  ariaLabel="当前启用方案"
-                  disabled={formDisabled}
-                  value={draft.nai.activePlanId}
-                  options={draft.nai.plans.map(plan => ({ value: plan.id, label: plan.name }))}
-                  onChange={activePlanId => updateDraft({ nai: { ...draft.nai, activePlanId } })}
-                />
               </div>
-              <Button size="sm" variant="outline" disabled={formDisabled} icon={<IconPlusOutlineRegular size={14} />} onClick={addPlan}>
-                新建方案
-              </Button>
             </div>
 
-            <div>
+            <div className="airp-studio-subsection">
+              <div className="airp-studio-section-head">
+                <div>
+                  <h4>生图方案</h4>
+                  <span className="airp-field-hint">选择当前启用的模型、画幅、预设与采样参数。</span>
+                </div>
+                <Button size="sm" variant="outline" disabled={formDisabled} icon={<IconPlusOutlineRegular size={14} />} onClick={addPlan}>
+                  新建方案
+                </Button>
+              </div>
+              <div className="airp-studio-bar">
+                <div className="airp-studio-bar-select">
+                  <span className="airp-studio-label">当前启用方案</span>
+                  <SelectMenu
+                    ariaLabel="当前启用方案"
+                    disabled={formDisabled}
+                    value={draft.nai.activePlanId}
+                    options={draft.nai.plans.map(plan => ({ value: plan.id, label: plan.name }))}
+                    onChange={activePlanId => updateDraft({ nai: { ...draft.nai, activePlanId } })}
+                  />
+                </div>
+              </div>
+
+              <div className="airp-studio-entry-list">
               {draft.nai.plans.map(plan => {
                 const cardKey = `plan:${plan.id}`;
                 const isOpen = openCards[cardKey] ?? plan.id === draft.nai.activePlanId;
                 const advOpen = advancedCards[cardKey] ?? false;
                 const isCurrent = plan.id === draft.nai.activePlanId;
+                const v3 = plan.model === 'nai-diffusion-3' || plan.model === 'nai-diffusion-furry-3';
+                const v5 = plan.model.startsWith('nai-diffusion-5-');
+                const medium = plan.model === 'nai-diffusion-5-full-medium';
+                const ddim = plan.sampler === 'ddim_v3';
                 return (
                   <div key={plan.id} className="airp-entry airp-studio-entry">
                     <div className="airp-entry-head">
@@ -882,13 +932,33 @@ export function ImageSettingsPanel({
                               onChange={endpointId => updatePlan(plan.id, { endpointId })}
                             />
                           </div>
-                          <LabeledInput
+                          <LabeledSelect
                             label="绘图模型"
-                            value={plan.model}
-                            options={NAI_MODEL_SUGGESTIONS}
+                            value={medium ? 'nai-diffusion-5-full' : plan.model}
+                            options={NAI_MODEL_OPTIONS}
                             disabled={formDisabled}
-                            onChange={model => updatePlan(plan.id, { model })}
+                            onChange={model => {
+                              const nextV3 = model === 'nai-diffusion-3' || model === 'nai-diffusion-furry-3';
+                              updatePlan(plan.id, {
+                                model,
+                                ...(nextV3 ? {} : { smea: false, smeaDyn: false }),
+                                ...(!nextV3 && ddim ? { sampler: 'k_euler_ancestral', noiseSchedule: 'karras' } : {}),
+                                ...(!nextV3 && plan.noiseSchedule === 'native' ? { noiseSchedule: 'karras' } : {}),
+                              });
+                            }}
                           />
+                          {(plan.model === 'nai-diffusion-5-full' || medium) && (
+                            <LabeledSelect
+                              label="生成精力（Effort）"
+                              value={medium ? 'medium' : 'high'}
+                              options={NAI_EFFORT_OPTIONS}
+                              disabled={formDisabled}
+                              onChange={effort => updatePlan(plan.id, {
+                                model: effort === 'medium' ? 'nai-diffusion-5-full-medium' : 'nai-diffusion-5-full',
+                                ...(effort === 'medium' ? { sampler: 'k_euler_ancestral', steps: 14, cfgRescale: 0 } : {}),
+                              })}
+                            />
+                          )}
                           <div className="airp-studio-field">
                             <span className="airp-studio-label">画风预设</span>
                             <SelectMenu
@@ -951,9 +1021,9 @@ export function ImageSettingsPanel({
                           />
                           <LabeledNumber
                             label="精细度（步数）"
-                            value={plan.steps}
+                            value={medium ? 14 : plan.steps}
                             min={1}
-                            disabled={formDisabled}
+                            disabled={formDisabled || medium}
                             onChange={steps => updatePlan(plan.id, { steps })}
                           />
                           <LabeledNumber
@@ -976,25 +1046,33 @@ export function ImageSettingsPanel({
                           />
                           <Collapsible open={advOpen} className="airp-studio-adv-body">
                             <div className="airp-resource-fields">
-                              <LabeledInput
+                              <LabeledSelect
                                 label="采样方式"
-                                value={plan.sampler}
-                                disabled={formDisabled}
-                                onChange={sampler => updatePlan(plan.id, { sampler })}
+                                value={medium ? 'k_euler_ancestral' : plan.sampler}
+                                options={v3 ? NAI_V3_SAMPLER_OPTIONS : NAI_SAMPLER_OPTIONS}
+                                disabled={formDisabled || medium}
+                                onChange={sampler => updatePlan(plan.id, {
+                                  sampler,
+                                  noiseSchedule: sampler === 'k_dpmpp_2m' ? 'exponential' : 'karras',
+                                  ...(sampler === 'ddim_v3' ? { smea: false, smeaDyn: false } : {}),
+                                })}
                               />
-                              <LabeledInput
-                                label="噪声调度"
-                                value={plan.noiseSchedule}
-                                disabled={formDisabled}
-                                onChange={noiseSchedule => updatePlan(plan.id, { noiseSchedule })}
-                              />
+                              {!v5 && !ddim && (
+                                <LabeledSelect
+                                  label="噪声调度"
+                                  value={plan.noiseSchedule}
+                                  options={v3 ? NAI_V3_NOISE_SCHEDULE_OPTIONS : NAI_NOISE_SCHEDULE_OPTIONS}
+                                  disabled={formDisabled}
+                                  onChange={noiseSchedule => updatePlan(plan.id, { noiseSchedule })}
+                                />
+                              )}
                               <LabeledNumber
                                 label="色彩抑制（0–1）"
-                                value={plan.cfgRescale}
+                                value={medium ? 0 : plan.cfgRescale}
                                 min={0}
                                 max={1}
                                 step={0.05}
-                                disabled={formDisabled}
+                                disabled={formDisabled || medium}
                                 onChange={cfgRescale => updatePlan(plan.id, { cfgRescale })}
                               />
                               <LabeledInput
@@ -1014,21 +1092,16 @@ export function ImageSettingsPanel({
                             <div className="airp-studio-check-row">
                               <Checkbox
                                 label="增强构图多样性"
-                                checked={Boolean(plan.varietyBoost)}
-                                disabled={formDisabled}
+                                checked={!v5 && Boolean(plan.varietyBoost)}
+                                disabled={formDisabled || v5}
                                 onChange={varietyBoost => updatePlan(plan.id, { varietyBoost })}
                               />
-                              <Checkbox
-                                label="大尺寸细节优化（SMEA）"
-                                checked={Boolean(plan.smea)}
-                                disabled={formDisabled}
-                                onChange={smea => updatePlan(plan.id, { smea })}
-                              />
-                              <Checkbox
-                                label="动态细节优化（SMEA Dyn）"
-                                checked={Boolean(plan.smeaDyn)}
-                                disabled={formDisabled}
-                                onChange={smeaDyn => updatePlan(plan.id, { smeaDyn })}
+                              <LabeledSelect
+                                label="大尺寸细节优化"
+                                value={v3 && !ddim && plan.smea ? (plan.smeaDyn ? 'smea-dyn' : 'smea') : 'off'}
+                                options={NAI_SMEA_OPTIONS}
+                                disabled={formDisabled || !v3 || ddim}
+                                onChange={mode => updatePlan(plan.id, { smea: mode !== 'off', smeaDyn: mode === 'smea-dyn' })}
                               />
                             </div>
                           </Collapsible>
@@ -1039,14 +1112,21 @@ export function ImageSettingsPanel({
                 );
               })}
             </div>
+            </div>
 
           </div>
         )}
 
         {draft.activeBackend === 'comfyui' && (
           <div className="airp-studio-stack">
-            <div className="airp-studio-section-box airp-studio-stack">
-              <h4 className="airp-studio-label">ComfyUI 连接设置</h4>
+            <div className="airp-studio-subsection">
+              <div className="airp-studio-section-head">
+                <div>
+                  <h4>ComfyUI 连接设置</h4>
+                  <span className="airp-field-hint">配置本地或自建 ComfyUI 服务地址与验证信息。</span>
+                </div>
+              </div>
+              <div className="airp-studio-section-box airp-studio-stack">
               <div className="airp-resource-fields">
                 <LabeledInput
                   label="ComfyUI 服务地址"
@@ -1110,30 +1190,39 @@ export function ImageSettingsPanel({
                 </Button>
               </div>
             </div>
-
-            <div className="airp-studio-bar">
-              <div className="airp-studio-bar-select">
-                <span className="airp-studio-label">当前启用工作流</span>
-                <SelectMenu
-                  ariaLabel="当前工作流"
-                  disabled={formDisabled || draft.comfyui.workflows.length === 0}
-                  placeholder="请先添加工作流"
-                  value={draft.comfyui.activeWorkflowId}
-                  options={draft.comfyui.workflows.map(workflow => ({ value: workflow.id, label: workflow.name }))}
-                  onChange={activeWorkflowId => updateDraft({ comfyui: { ...draft.comfyui, activeWorkflowId } })}
-                />
-              </div>
-              <Button
-                size="sm"
-                variant="outline"
-                disabled={formDisabled}
-                icon={<IconPlusOutlineRegular size={14} />}
-                onClick={addWorkflow}
-              >
-                添加工作流
-              </Button>
             </div>
 
+            <div className="airp-studio-subsection">
+              <div className="airp-studio-section-head">
+                <div>
+                  <h4>生图工作流</h4>
+                  <span className="airp-field-hint">管理快速配置或自定义 API 工作流 JSON。</span>
+                </div>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  disabled={formDisabled}
+                  icon={<IconPlusOutlineRegular size={14} />}
+                  onClick={addWorkflow}
+                >
+                  添加工作流
+                </Button>
+              </div>
+              <div className="airp-studio-bar">
+                <div className="airp-studio-bar-select">
+                  <span className="airp-studio-label">当前启用工作流</span>
+                  <SelectMenu
+                    ariaLabel="当前工作流"
+                    disabled={formDisabled || draft.comfyui.workflows.length === 0}
+                    placeholder="请先添加工作流"
+                    value={draft.comfyui.activeWorkflowId}
+                    options={draft.comfyui.workflows.map(workflow => ({ value: workflow.id, label: workflow.name }))}
+                    onChange={activeWorkflowId => updateDraft({ comfyui: { ...draft.comfyui, activeWorkflowId } })}
+                  />
+                </div>
+              </div>
+
+              <div className="airp-studio-entry-list">
             {draft.comfyui.workflows.map(workflow => {
               const cardKey = `wf:${workflow.id}`;
               const isOpen = openCards[cardKey] ?? workflow.id === draft.comfyui.activeWorkflowId;
@@ -1457,42 +1546,52 @@ export function ImageSettingsPanel({
                 </div>
               );
             })}
+              </div>
+            </div>
           </div>
         )}
 
         {(draft.activeBackend === 'openai-images' || draft.activeBackend === 'gemini') && (
           <div className="airp-studio-stack">
-            <div className="airp-studio-bar">
-              <div className="airp-studio-bar-select">
-                <span className="airp-studio-label">当前在线服务渠道</span>
-                <SelectMenu
-                  ariaLabel="当前渠道"
-                  disabled={formDisabled || draft.onlineChannels.length === 0}
-                  placeholder="请先添加在线渠道"
-                  value={draft.activeOnlineChannelId}
-                  options={draft.onlineChannels.map(channel => ({ value: channel.id, label: channel.name }))}
-                  onChange={activeOnlineChannelId => {
-                    const channel = draft.onlineChannels.find(item => item.id === activeOnlineChannelId);
-                    if (channel) {
-                      updateDraft({
-                        activeOnlineChannelId,
-                        activeBackend: channel.protocol === 'openai-images' ? 'openai-images' : 'gemini',
-                      });
-                    }
-                  }}
-                />
+            <div className="airp-studio-subsection">
+              <div className="airp-studio-section-head">
+                <div>
+                  <h4>在线服务渠道</h4>
+                  <span className="airp-field-hint">管理 OpenAI 兼容或 Gemini 生图接口地址、密钥与模型配置。</span>
+                </div>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  disabled={formDisabled}
+                  icon={<IconPlusOutlineRegular size={14} />}
+                  onClick={addOnline}
+                >
+                  添加在线渠道
+                </Button>
               </div>
-              <Button
-                size="sm"
-                variant="outline"
-                disabled={formDisabled}
-                icon={<IconPlusOutlineRegular size={14} />}
-                onClick={addOnline}
-              >
-                添加在线渠道
-              </Button>
-            </div>
+              <div className="airp-studio-bar">
+                <div className="airp-studio-bar-select">
+                  <span className="airp-studio-label">当前在线服务渠道</span>
+                  <SelectMenu
+                    ariaLabel="当前渠道"
+                    disabled={formDisabled || draft.onlineChannels.length === 0}
+                    placeholder="请先添加在线渠道"
+                    value={draft.activeOnlineChannelId}
+                    options={draft.onlineChannels.map(channel => ({ value: channel.id, label: channel.name }))}
+                    onChange={activeOnlineChannelId => {
+                      const channel = draft.onlineChannels.find(item => item.id === activeOnlineChannelId);
+                      if (channel) {
+                        updateDraft({
+                          activeOnlineChannelId,
+                          activeBackend: channel.protocol === 'openai-images' ? 'openai-images' : 'gemini',
+                        });
+                      }
+                    }}
+                  />
+                </div>
+              </div>
 
+              <div className="airp-studio-entry-list">
             {draft.onlineChannels.map(channel => {
               const cardKey = `online:${channel.id}`;
               const isOpen = openCards[cardKey] ?? channel.id === draft.activeOnlineChannelId;
@@ -1680,8 +1779,12 @@ export function ImageSettingsPanel({
                 </div>
               );
             })}
+              </div>
+            </div>
           </div>
         )}
+          </div>
+        </div>
       </section>
 
       <section className="airp-studio-group">
@@ -1692,6 +1795,7 @@ export function ImageSettingsPanel({
           </div>
         </div>
 
+        <div className="airp-studio-card">
         <div className="airp-global-settings">
           <div className="airp-setting">
             <div className="airp-setting-text">
@@ -1729,6 +1833,7 @@ export function ImageSettingsPanel({
               onChange={autoCollapse => updateDraft({ ui: { ...draft.ui, autoCollapse } })}
             />
           </div>
+        </div>
         </div>
       </section>
 

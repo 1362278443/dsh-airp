@@ -303,10 +303,10 @@ export function apply(ctx: Context): void {
         const disposeAppearanceTab = installSessionSidebarTab(ctx, {
           id: 'dsh-airp/appearance',
           kind: 'dsh-airp-appearance',
-          title: '本局形象',
+          title: '配图形象',
           order: 28,
           icon: IconUserOutlineRegular,
-          description: '查看并调整当前对话中的角色形象与换装变化',
+          description: '查看并调整当前对话中用于生图的角色形象与换装变化',
           body: ({ sessionId }) => (
             <AppearancePanel
               controller={imageController}

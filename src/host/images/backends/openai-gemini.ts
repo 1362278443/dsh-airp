@@ -1,6 +1,6 @@
 import { convertWeights } from '../../../shared/images/index.js';
 import type { OpenAiImageChannelConfig } from '../../../shared/images/index.js';
-import { assertBackendResponse, fetchRemoteImageSafe, imageOutput, ImageBackendError, MAX_IMAGE_BYTES, readBoundedBytes, requestBackend } from './types.js';
+import { assertBackendResponse, fetchRemoteImageSafe, imageOutput, ImageBackendError, readBackendBytes, requestBackend } from './types.js';
 import type { ImageBackendAdapter, ImageGenerateInput, ImageGenerateOutput } from './types.js';
 import { NaiRateLimiter } from './nai-rate-limit.js';
 
@@ -91,7 +91,7 @@ export class OpenAiGeminiBackend implements ImageBackendAdapter {
     const response = await onlineLimiter.execute('online:' + channel.id, 1, input.signal, () => requestBackend(endpoint, { method: 'POST', headers, body }, input.signal, [this.secret]), input.onProgress);
     await assertBackendResponse(response, [this.secret]);
     let result: OnlineResponse;
-    const raw = await readBoundedBytes(response, input.signal, Math.ceil(MAX_IMAGE_BYTES * 4 / 3) + 1024 * 1024);
+    const raw = await readBackendBytes(response, input.signal);
     try { result = JSON.parse(Buffer.from(raw.buffer, raw.byteOffset, raw.byteLength).toString('utf8')) as OnlineResponse; }
     catch { throw new ImageBackendError('backend_error', 'Invalid image channel response'); }
     return imageOutput(await decodeOnlineImage(result, channel.protocol, input.signal), { backend, model: channel.model, width: channel.width, height: channel.height, prompt, negative: input.negative, createdAt: Date.now() });

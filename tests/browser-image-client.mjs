@@ -209,14 +209,54 @@ try {
   // Tab 2: 配图预设 (unified AIRP preset guidance + configurable dynamic templates + NovelAI artist presets)
   await studio.getByRole('tab', { name: '配图预设', exact: true }).click();
   await studio.getByRole('button', { name: '打开预设库', exact: true }).waitFor();
+  assert.equal(await studio.getByText('Model default', { exact: true }).count(), 0);
   await studio.getByRole('button', { name: /生图运行约束/ }).click();
   await studio.getByLabel('运行约束模板', { exact: true }).fill('MODE={{task}}');
   await studio.getByRole('button', { name: '新建画风预设', exact: true }).click();
   await studio.getByLabel('画风名称', { exact: true }).first().fill('水彩画风');
+  await studio.getByLabel('画风描述词', { exact: true }).fill('watercolor, soft lighting');
+  await studio.getByLabel('画质补充词（留空使用模型默认）', { exact: true }).fill('masterpiece');
+  await studio.getByLabel('画面排除词（留空使用模型默认）', { exact: true }).fill('blurry');
 
   // Tab 1: 生图设置 (shared draft preserved across tabs! ComfyUI catalog + Online Gemini save)
   await studio.getByRole('tab', { name: '生图设置', exact: true }).click();
+  await studio.getByRole('button', { name: /NovelAI official/ }).click();
   assert.equal(await studio.getByLabel('NovelAI 接口密钥', { exact: true }).getAttribute('type'), 'password');
+  assert.equal(await studio.getByRole('checkbox', { name: '清除已保存的密钥', exact: true }).count(), 0);
+  assert.equal(await studio.getByLabel('NovelAI 接口密钥', { exact: true }).inputValue(), '');
+
+  await studio.getByRole('button', { name: '更多生成参数', exact: true }).click();
+  await selectMenuOption(page, studio, '绘图模型', 'NAI Diffusion Anime V3');
+  await selectMenuOption(page, studio, '大尺寸细节优化', 'SMEA DYN');
+  await selectMenuOption(page, studio, '采样方式', 'DDIM');
+  assert.equal(await studio.getByRole('combobox', { name: '噪声调度', exact: true }).count(), 0);
+  assert.equal(await studio.getByRole('combobox', { name: '大尺寸细节优化', exact: true }).isDisabled(), true);
+  await selectMenuOption(page, studio, '采样方式', 'Euler Ancestral');
+  await selectMenuOption(page, studio, '噪声调度', 'Native');
+  await selectMenuOption(page, studio, '绘图模型', 'NAI Diffusion V4 Curated');
+  assert.equal(await studio.getByRole('combobox', { name: '噪声调度', exact: true }).textContent(), 'Karras');
+  await selectMenuOption(page, studio, '绘图模型', 'NAI Diffusion V5 Full');
+  assert.equal(await studio.getByRole('combobox', { name: '噪声调度', exact: true }).count(), 0);
+  await selectMenuOption(page, studio, '生成精力（Effort）', 'Medium');
+  assert.equal(await studio.getByLabel('精细度（步数）', { exact: true }).inputValue(), '14');
+  assert.equal(await studio.getByLabel('精细度（步数）', { exact: true }).isDisabled(), true);
+  assert.equal(await studio.getByRole('combobox', { name: '采样方式', exact: true }).isDisabled(), true);
+  assert.equal(await studio.getByRole('combobox', { name: '采样方式', exact: true }).textContent(), 'Euler Ancestral');
+  assert.equal(await studio.getByLabel('色彩抑制（0–1）', { exact: true }).inputValue(), '0');
+  await selectMenuOption(page, studio, '生成精力（Effort）', 'High');
+  assert.equal(await studio.getByLabel('精细度（步数）', { exact: true }).isDisabled(), false);
+  assert.equal(await studio.getByRole('combobox', { name: '采样方式', exact: true }).isDisabled(), false);
+  await selectMenuOption(page, studio, '绘图模型', 'NAI Diffusion V4.5 Curated');
+  await selectMenuOption(page, studio, '采样方式', 'DPM++ 2M SDE');
+  await selectMenuOption(page, studio, '噪声调度', 'Polyexponential');
+  await studio.getByLabel('精细度（步数）', { exact: true }).fill('30');
+  await selectMenuOption(page, studio, '画风预设', '水彩画风');
+  await assertUnifiedFontsAndNoClipping(page, '#studio');
+  await studio.screenshot({ path: '/tmp/airp-novelai-desktop.png' });
+  await page.setViewportSize({ width: 390, height: 920 });
+  await assertUnifiedFontsAndNoClipping(page, '#studio');
+  await studio.screenshot({ path: '/tmp/airp-novelai-mobile.png' });
+  await page.setViewportSize({ width: 1180, height: 920 });
   await selectMenuOption(page, studio, '生图后端', 'ComfyUI（本地 / 自建）');
   assert.ok(await studio.evaluate(element => {
     const connection = element.querySelector('.airp-studio-section-box');
@@ -239,6 +279,13 @@ try {
   await studio.getByRole('button', { name: '保存设置', exact: true }).click();
   await studio.locator('.airp-editor-footer-status').getByText('已保存', { exact: true }).waitFor();
   assert.equal(await page.evaluate(() => window.imageFixture.settings().activeBackend), 'gemini');
+  assert.deepEqual(await page.evaluate(() => window.imageFixture.settings().nai.artistPresets.map(({ name, prompt, quality, negative }) => ({ name, prompt, quality, negative }))), [
+    { name: '水彩画风', prompt: 'watercolor, soft lighting', quality: 'masterpiece', negative: 'blurry' },
+  ]);
+  assert.deepEqual(await page.evaluate(() => {
+    const { model, sampler, noiseSchedule, steps, smea, smeaDyn, artistId } = window.imageFixture.settings().nai.plans[0];
+    return { model, sampler, noiseSchedule, steps, smea, smeaDyn, artistName: window.imageFixture.settings().nai.artistPresets.find(preset => preset.id === artistId)?.name };
+  }), { model: 'nai-diffusion-4-5-curated', sampler: 'k_dpmpp_2m_sde', noiseSchedule: 'polyexponential', steps: 30, smea: false, smeaDyn: false, artistName: '水彩画风' });
   const savedFooter = studio.locator('.airp-studio-footer');
   assert.equal(await savedFooter.getByRole('button').count(), 0, 'saved state has no disabled actions');
   assert.equal(await savedFooter.locator('svg').count(), 1, 'saved state shows one checkmark');

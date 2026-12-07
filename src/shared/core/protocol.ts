@@ -270,7 +270,7 @@ export interface AppearanceLayers {
 }
 export interface ImageRpcOperations {
   'image.getSettings': { request: Record<string, never>; result: { settings: ImageSettingsData; revision: string } };
-  'image.saveSettings': { request: { settings: ImageSettingsData; expectedRevision: string; secrets?: Record<string, string>; clearSecrets?: string[] }; result: { settings: ImageSettingsData; revision: string } };
+  'image.saveSettings': { request: { settings: ImageSettingsData; expectedRevision: string; secrets?: Record<string, string> }; result: { settings: ImageSettingsData; revision: string } };
   'image.testChannel': { request: { backend: ImageBackendKind; channelId?: string }; result: { ok: boolean; message: string } };
   'image.listAvailableModels': { request: Record<string, never>; result: { models: Array<ModelSelection & { label?: string }> } };
   'image.comfyCatalog': { request: Record<string, never>; result: { options: { checkpoints: string[]; vaes: string[]; clips: string[]; loras: string[]; samplers: string[]; schedulers: string[] } } };
@@ -546,7 +546,7 @@ const imageMessageTarget = { sessionId: sessionIdValue, messageId: uuidValue, ca
 const imageSlotTarget = { ...imageMessageTarget, slotId: uuidValue };
 const rpcValidators: { [K in RpcOperation]: Validator<RpcInput<K>> } = {
   'image.getSettings': objectOf({ op: literalValue('image.getSettings') }),
-  'image.saveSettings': objectOf({ op: literalValue('image.saveSettings'), settings: validateImageSettingsData, expectedRevision: stringValue, secrets: optional(recordOf(stringValue)), clearSecrets: optional(arrayOf(stringValue)) }),
+  'image.saveSettings': objectOf({ op: literalValue('image.saveSettings'), settings: validateImageSettingsData, expectedRevision: stringValue, secrets: optional(recordOf(stringValue)) }),
   'image.testChannel': objectOf({ op: literalValue('image.testChannel'), backend: imageBackendKindValue, channelId: optional(stringValue) }),
   'image.listAvailableModels': objectOf({ op: literalValue('image.listAvailableModels') }),
   'image.comfyCatalog': objectOf({ op: literalValue('image.comfyCatalog') }),

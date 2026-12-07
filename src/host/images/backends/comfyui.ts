@@ -2,7 +2,7 @@ import { randomInt, randomUUID } from 'node:crypto';
 import { convertWeights, dedupeTags } from '../../../shared/images/index.js';
 import type { ComfyWorkflowPreset, ImageSettingsData } from '../../../shared/images/index.js';
 import { watchComfyProgress } from './comfy-progress.js';
-import { abortableDelay, assertBackendResponse, detectImageMediaType, imageOutput, ImageBackendError, readBoundedBytes, requestBackend } from './types.js';
+import { abortableDelay, assertBackendResponse, detectImageMediaType, imageOutput, ImageBackendError, readBackendBytes, requestBackend } from './types.js';
 import type { ImageBackendAdapter, ImageGenerateInput, ImageGenerateOutput } from './types.js';
 
 export type ComfyPrompt = Record<string, { class_type: string; inputs: Record<string, unknown> }>;
@@ -17,7 +17,7 @@ async function comfyJson<T>(baseUrl: string, path: string, signal: AbortSignal, 
   const secrets = Object.values(headers).flatMap(value => value.startsWith('Basic ') ? [value, value.slice(6), Buffer.from(value.slice(6), 'base64').toString('utf8').split(':').slice(1).join(':')] : [value, value.replace(/^Bearer /, '')]);
   const response = await requestBackend(baseUrl.replace(/\/$/, '') + path, { headers: { ...headers, ...(body === undefined ? {} : { 'content-type': 'application/json' }) }, ...(body === undefined ? {} : { method: 'POST', body: JSON.stringify(body) }) }, signal, secrets);
   await assertBackendResponse(response, secrets);
-  const bytes = await readBoundedBytes(response, signal);
+  const bytes = await readBackendBytes(response, signal);
   if (!bytes.byteLength && body !== undefined) return undefined as T;
   try { return JSON.parse(Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).toString('utf8')) as T; }
   catch { throw new ImageBackendError('backend_error', 'Invalid ComfyUI response'); }
@@ -99,7 +99,7 @@ export class ComfyUiBackend implements ImageBackendAdapter {
         const response = await requestBackend(this.config.url.replace(/\/$/, '') + path, { headers }, input.signal, [this.secret]);
         await assertBackendResponse(response, [this.secret]);
         const simple = this.workflow.mode === 'simple' ? this.workflow.simple : undefined;
-        return imageOutput(await readBoundedBytes(response, input.signal), { backend: 'comfyui', model: simple?.checkpoint || this.workflow.name, width: this.workflow.width, height: this.workflow.height, seed: input.seed,
+        return imageOutput(await readBackendBytes(response, input.signal), { backend: 'comfyui', model: simple?.checkpoint || this.workflow.name, width: this.workflow.width, height: this.workflow.height, seed: input.seed,
           prompt: [simple?.positivePrefix, input.prompt].filter(Boolean).join(', '), negative: [simple?.negativePrefix, input.negative].filter(Boolean).join(', '), sampler: simple?.sampler, steps: simple?.steps, cfg: simple?.cfg, createdAt: Date.now() });
       }
       if (result?.status?.completed) throw new ImageBackendError('backend_error', 'ComfyUI workflow produced no image');

@@ -79,7 +79,7 @@ const validateNaiEndpoint = objectOf<NaiEndpointConfig>({
 });
 const validateNaiArtist = objectOf<NaiArtistPreset>({
   id: nonemptyString, name: stringValue, prompt: stringValue, quality: optional(stringValue), negative: optional(stringValue),
-  builtin: optional(booleanValue), hasPreview: optional(booleanValue),
+  hasPreview: optional(booleanValue),
 });
 const validateNaiPlan = objectOf<NaiPlanConfig>({
   id: nonemptyString, name: stringValue, endpointId: nonemptyString, model: nonemptyString, artistId: stringValue,

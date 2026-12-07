@@ -511,9 +511,9 @@ export class ImageService {
           ...rpc.settings.nai.endpoints.map(endpoint => [`nai:${endpoint.id}`, imageCredentialRef('nai', endpoint.id)] as [string, string]),
           ...rpc.settings.onlineChannels.map(channel => [`online:${channel.id}`, imageCredentialRef('online', channel.id)] as [string, string]),
         ]);
-        const patches = [...Object.entries(rpc.secrets ?? {}).filter(([, value]) => value).map(([key, value]) => {
+        const patches = Object.entries(rpc.secrets ?? {}).filter(([, value]) => value).map(([key, value]) => {
           const ref = secretRefs.get(key); if (!ref) throw new ContractError('无效的生图凭据标识'); return { ref, value };
-        }), ...(rpc.clearSecrets ?? []).map(key => { const ref = secretRefs.get(key); if (!ref) throw new ContractError('无效的生图凭据标识'); return { ref, clear: true }; })];
+        });
         const value = await this.settings.saveSettings({ ...current, data: rpc.settings }, patches);
         return { settings: value.data, revision: `${value.revision}:${value.contentHash}` };
       }

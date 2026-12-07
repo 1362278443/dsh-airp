@@ -7,7 +7,7 @@ import { CredentialStore, imageCredentialRef } from './credential-store.js';
 import { ensureImageDirectory, readJsonMissing } from './image-files.js';
 
 export interface ImageSettings { revision: number; contentHash: string; data: ImageSettingsData }
-export interface ImageSecretPatch { ref: string; value?: string; clear?: boolean }
+export interface ImageSecretPatch { ref: string; value: string }
 const defaultWorkflow: ComfyWorkflowPreset = {
   id: 'comfy-default', name: 'Checkpoint', mode: 'simple', workflowJson: '',
   simple: { checkpoint: '', vae: '', clip: '', loras: [], steps: 28, cfg: 7, sampler: 'euler', scheduler: 'normal', positivePrefix: '', negativePrefix: '' },
@@ -20,7 +20,6 @@ export function normalizeImageSettings(input: Partial<ImageSettingsData> = {}): 
   const previousOfficial = data.nai.endpoints.find(e => e.id === official.id);
   data.nai.endpoints = [{ ...official, concurrency: previousOfficial?.concurrency ?? official.concurrency }, ...data.nai.endpoints.filter(e => e.id !== official.id)];
   if (!data.nai.plans.length) data.nai.plans = defaults.nai.plans;
-  if (!data.nai.artistPresets.some(a => a.id === defaults.nai.artistPresets[0].id)) data.nai.artistPresets = [...defaults.nai.artistPresets, ...data.nai.artistPresets];
   if (!data.comfyui.workflows.length) data.comfyui.workflows = [structuredClone(defaultWorkflow)];
   if (!data.nai.plans.some(p => p.id === data.nai.activePlanId)) data.nai.activePlanId = data.nai.plans[0].id;
   if (!data.comfyui.workflows.some(w => w.id === data.comfyui.activeWorkflowId)) data.comfyui.activeWorkflowId = data.comfyui.workflows[0].id;
@@ -64,8 +63,7 @@ export class ImageSettingsStore {
       if (current.revision !== next.revision) throw new RevisionConflict(current.revision);
       assertIdentity(current.revision, current.contentHash, next.revision, next.contentHash);
       for (const patch of secretsPatch) {
-        if (patch.clear) await this.credentials.deleteSecret(patch.ref);
-        else if (patch.value) await this.credentials.setSecret(patch.ref, patch.value);
+        if (patch.value) await this.credentials.setSecret(patch.ref, patch.value);
       }
       await writeFileAtomic(this.filename, formattedJson({ revision: current.revision + 1, data }), { mode: 0o600 });
     });

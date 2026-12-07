@@ -578,10 +578,10 @@ export function AppearancePanel({
   const deltas = layers?.deltas ?? [];
 
   return (
-    <aside data-airp className="airp-session-resource" aria-label="本局角色形象" data-airp-swipe-ignore="true">
+    <aside data-airp className="airp-session-resource" aria-label="配图角色形象" data-airp-swipe-ignore="true">
       <div className="airp-session-resource-scroll airp-studio-stack">
         <div className="airp-studio-section-head">
-          <p className="airp-session-resource-hint">查看并调整本场对话中的角色形象与换装变化</p>
+          <p className="airp-session-resource-hint">查看并调整本场对话中用于生图的角色形象与换装变化</p>
           <div className="airp-studio-toolbar-btns">
             <Button
               size="sm"

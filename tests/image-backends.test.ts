@@ -91,7 +91,7 @@ test('credential fallback persists atomically with 0600 and native vault values 
     await store.setSecret(ref, 'recoverable-private-key'); assert.equal(await store.getSecret(ref), 'recoverable-private-key');
   } finally { await f.dispose(); }
 });
-test('settings normalize builtin entries, preserve empty secrets, clear explicitly and enforce CAS', async () => {
+test('settings normalize builtin endpoints, preserve empty secrets, replace keys and enforce CAS', async () => {
   const f = await fixture();
   try {
     const credentials = new CredentialStore(f.root), store = new ImageSettingsStore(f.root, credentials);
@@ -102,7 +102,20 @@ test('settings normalize builtin entries, preserve empty secrets, clear explicit
     const disk = await readFile(join(f.root, 'image-settings.json'), 'utf8'); assert.ok(!disk.includes('settings-private-key')); assert.ok(!disk.includes('keyMask'));
     await assert.rejects(store.saveSettings(initial), { code: 'revision-conflict' });
     const preserved = await store.saveSettings(saved, [{ ref, value: '' }]); assert.equal(await credentials.getSecret(ref), 'settings-private-key');
-    await store.saveSettings(preserved, [{ ref, clear: true }]); assert.equal(await credentials.hasSecret(ref), false);
+    const replaced = await store.saveSettings(preserved, [{ ref, value: 'replacement-private-key' }]);
+    assert.equal(await credentials.getSecret(ref), 'replacement-private-key');
+    replaced.data.nai.artistPresets = [{ id: 'watercolor', name: '水彩', prompt: 'watercolor', quality: 'masterpiece', negative: 'blurry' }];
+    replaced.data.nai.plans[0]!.artistId = 'watercolor';
+    await store.saveSettings(replaced);
+    const reloaded = await new ImageSettingsStore(f.root, credentials).getRedactedSettings();
+    assert.deepEqual(reloaded.data.nai.artistPresets, replaced.data.nai.artistPresets);
+    assert.equal(reloaded.data.nai.plans[0]!.artistId, 'watercolor');
+    reloaded.data.nai.plans[0]!.artistId = '';
+    reloaded.data.nai.artistPresets = [];
+    await store.saveSettings(reloaded);
+    const withoutArtist = await new ImageSettingsStore(f.root, credentials).getRedactedSettings();
+    assert.deepEqual(withoutArtist.data.nai.artistPresets, []);
+    assert.equal(withoutArtist.data.nai.plans[0]!.artistId, '');
   } finally { await f.dispose(); }
 });
 test('GalleryStore saves one file, searches, deletes and tolerates missing render bytes', async () => {
@@ -153,10 +166,29 @@ test('ComfyUI custom placeholders preserve escaped text and numeric types; simpl
   const anima = Object.values(buildSimpleComfyPrompt(workflow, { prompt: 'harbor', signal: signal() })); assert.ok(anima.some(n => n.class_type === 'UNETLoader')); assert.equal(anima.find(n => n.class_type === 'CLIPLoader')?.inputs.type, 'stable_diffusion');
 });
 test('NAI Medium enforces official locked parameters and character captions', () => {
-  const plan = { ...DEFAULT_IMAGE_SETTINGS.nai.plans[0], model: 'nai-diffusion-5-full-medium', steps: 99, sampler: 'other', cfgRescale: 0.8 };
+  const plan = { ...DEFAULT_IMAGE_SETTINGS.nai.plans[0], model: 'nai-diffusion-5-full-medium', steps: 99, sampler: 'other', cfgRescale: 0.8, noiseSchedule: 'polyexponential', smea: true, smeaDyn: true };
   const payload = buildNaiPayload(plan, { id: 'artist', name: 'artist', prompt: 'style', negative: 'custom-negative' }, { prompt: 'harbor', characters: [{ name: 'Mira', prompt: 'blue hair' }], signal: signal(), seed: 123 });
   assert.equal(payload.parameters.steps, 14); assert.equal(payload.parameters.sampler, 'k_euler_ancestral'); assert.equal(payload.parameters.cfg_rescale, 0); assert.ok(!(payload.parameters.negative_prompt as string).includes('custom-negative'));
+  assert.equal(payload.parameters.noise_schedule, 'karras');
+  assert.equal(payload.parameters.sm, false); assert.equal(payload.parameters.sm_dyn, false);
   assert.ok(JSON.stringify(payload.parameters.v4_prompt).includes('blue hair')); assert.equal(payload.parameters.seed, 123);
+});
+test('NAI model families honor selected samplers, schedules and supported SMEA modes', () => {
+  for (const model of ['nai-diffusion-5-curated', 'nai-diffusion-5-full', 'nai-diffusion-4-5-full', 'nai-diffusion-4-full', 'nai-diffusion-3', 'nai-diffusion-furry-3']) {
+    const plan = { ...DEFAULT_IMAGE_SETTINGS.nai.plans[0], model, sampler: 'k_dpmpp_2m', noiseSchedule: 'polyexponential', smea: true, smeaDyn: true };
+    const payload = buildNaiPayload(plan, undefined, { prompt: 'harbor', signal: signal() });
+    assert.equal(payload.parameters.sampler, 'k_dpmpp_2m');
+    assert.equal(payload.parameters.noise_schedule, model.startsWith('nai-diffusion-5-') ? 'karras' : 'polyexponential');
+    assert.equal(payload.parameters.sm, model === 'nai-diffusion-3' || model === 'nai-diffusion-furry-3');
+    assert.equal(payload.parameters.sm_dyn, payload.parameters.sm);
+  }
+});
+test('NAI V3 DDIM has no configurable schedule or SMEA', () => {
+  const plan = { ...DEFAULT_IMAGE_SETTINGS.nai.plans[0], model: 'nai-diffusion-3', sampler: 'ddim_v3', noiseSchedule: 'polyexponential', smea: true, smeaDyn: true };
+  const payload = buildNaiPayload(plan, undefined, { prompt: 'harbor', signal: signal() });
+  assert.equal(payload.parameters.sampler, 'ddim_v3');
+  assert.equal('noise_schedule' in payload.parameters, false);
+  assert.equal(payload.parameters.sm, false); assert.equal(payload.parameters.sm_dyn, false);
 });
 test('NAI extracts deflated ZIP image using central-directory sizes and rejects malformed archives', () => {
   const compressed = deflateRawSync(png), name = Buffer.from('image.png'), local = Buffer.alloc(30), directory = Buffer.alloc(46), end = Buffer.alloc(22);
@@ -166,17 +198,15 @@ test('NAI extracts deflated ZIP image using central-directory sizes and rejects 
   assert.deepEqual(extractNaiZip(Buffer.concat([local, name, compressed, directory, name, end])), png);
   assert.throws(() => extractNaiZip(Buffer.from('not a zip')), { code: 'backend_error' });
 });
-test('remote image downloads omit authentication, reject redirects, oversize and invalid magic', async () => {
+test('remote image downloads omit authentication and reject redirects and invalid magic', async () => {
   const http = await httpFixture((req, res) => {
     assert.equal(req.headers.authorization, undefined);
     if (req.url === '/redirect') { res.statusCode = 302; res.setHeader('location', '/image'); res.end(); }
-    else if (req.url === '/large') { res.setHeader('content-length', 33 * 1024 * 1024); res.end(png); }
     else res.end(req.url === '/invalid' ? 'not image' : png);
   });
   try {
     assert.deepEqual(Buffer.from((await fetchRemoteImageSafe(http.url.replace('http://', 'http://user:password@') + '/image', signal())).bytes), png);
     await assert.rejects(fetchRemoteImageSafe(http.url + '/redirect', signal()), { code: 'uncertain' });
-    await assert.rejects(fetchRemoteImageSafe(http.url + '/large', signal()), { code: 'backend_error' });
     await assert.rejects(fetchRemoteImageSafe(http.url + '/invalid', signal()), { code: 'backend_error' });
     assert.equal(detectImageMediaType(png), 'image/png'); assert.equal(detectImageMediaType(Buffer.from('GIF89a')), 'image/gif'); assert.equal(detectImageMediaType(Buffer.from([255, 216, 255])), 'image/jpeg'); assert.equal(detectImageMediaType(Buffer.from('RIFF0000WEBP')), 'image/webp');
   } finally { await http.dispose(); }

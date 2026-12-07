@@ -13,7 +13,6 @@ export interface ImageGenerateInput {
 }
 export interface ImageGenerateOutput { bytes: Uint8Array; mediaType: string; seed?: number; width: number; height: number; meta: GenerationMeta }
 export interface ImageBackendAdapter { generate(input: ImageGenerateInput): Promise<ImageGenerateOutput>; resume?(input: ImageGenerateInput, remoteTaskId: string): Promise<ImageGenerateOutput> }
-export const MAX_IMAGE_BYTES = 32 * 1024 * 1024;
 export function detectImageMediaType(bytes: Uint8Array): ImageMediaType | null {
   if (bytes.length >= 8 && [137, 80, 78, 71, 13, 10, 26, 10].every((byte, i) => bytes[i] === byte)) return 'image/png';
   if (bytes.length >= 3 && bytes[0] === 255 && bytes[1] === 216 && bytes[2] === 255) return 'image/jpeg';
@@ -63,20 +62,19 @@ export async function requestBackend(url: string, init: RequestInit, signal: Abo
 }
 export async function assertBackendResponse(response: Response, secrets: readonly string[] = []): Promise<void> {
   if (response.ok) return;
-  const detail = redactSecrets(Buffer.from(await readBoundedBytes(response, new AbortController().signal, 64 * 1024)).toString('utf8'), secrets).slice(0, 2000);
+  const detail = redactSecrets(Buffer.from(await readBackendBytes(response, new AbortController().signal, 64 * 1024)).toString('utf8'), secrets).slice(0, 2000);
   throw new ImageBackendError(response.status === 429 || response.status === 503 ? 'rate_limited' : 'backend_error', `Image channel HTTP ${response.status}: ${detail}`, retryAfterMs(response.headers.get('retry-after')));
 }
-export async function readBoundedBytes(response: Response, signal: AbortSignal, maxBytes = MAX_IMAGE_BYTES): Promise<Uint8Array> {
-  if (Number(response.headers.get('content-length')) > maxBytes) { await response.body?.cancel(); throw new ImageBackendError('backend_error', 'Image exceeds size limit'); }
+export async function readBackendBytes(response: Response, signal: AbortSignal, maxBytes?: number): Promise<Uint8Array> {
   const reader = response.body?.getReader();
   if (!reader) throw new ImageBackendError('backend_error', 'Empty image response');
   const chunks: Uint8Array[] = []; let size = 0;
   try {
     for (;;) {
       const { value, done } = await reader.read(); if (done) break;
-      size += value.byteLength;
-      if (size > maxBytes) { await reader.cancel(); throw new ImageBackendError('backend_error', 'Image exceeds size limit'); }
-      chunks.push(value);
+      const chunk = maxBytes === undefined ? value : value.subarray(0, maxBytes - size);
+      chunks.push(chunk); size += chunk.byteLength;
+      if (size === maxBytes) { await reader.cancel(); break; }
     }
   } catch (error) {
     if (error instanceof ImageBackendError) throw error;
@@ -90,13 +88,13 @@ export async function fetchRemoteImageSafe(url: string, signal: AbortSignal): Pr
   parsed.username = ''; parsed.password = '';
   const response = await requestBackend(parsed.toString(), { headers: {} }, signal);
   await assertBackendResponse(response);
-  const bytes = await readBoundedBytes(response, signal), mediaType = detectImageMediaType(bytes);
+  const bytes = await readBackendBytes(response, signal), mediaType = detectImageMediaType(bytes);
   if (!mediaType) throw new ImageBackendError('backend_error', 'Remote response is not a supported image');
   return { bytes, mediaType };
 }
 export function imageOutput(bytes: Uint8Array, meta: GenerationMeta): ImageGenerateOutput {
   const mediaType = detectImageMediaType(bytes);
-  if (!mediaType || bytes.byteLength > MAX_IMAGE_BYTES) throw new ImageBackendError('backend_error', 'Invalid generated image');
+  if (!mediaType) throw new ImageBackendError('backend_error', 'Invalid generated image');
   const dimensions = imageDimensions(bytes), width = dimensions.width ?? meta.width, height = dimensions.height ?? meta.height;
   return { bytes, mediaType, seed: meta.seed, width, height, meta: { ...meta, width, height } };
 }
