@@ -4,7 +4,7 @@ import {
 } from '../core/model.js';
 import type { Validator } from '../core/model.js';
 import type {
-  CharacterAppearanceEntry, CharacterAppearanceFields, CharAppearanceFloorDelta, CharAppearanceOp,
+  CharacterAppearanceEntry, CharacterAppearanceFields, CharAppearanceFloorDelta, CharAppearanceOp, GlobalCharacterAppearanceEntry,
   ComfyWorkflowPreset, GenerateImageArgs, IllustrationRenderRef, IllustrationSlot, ImageBackendKind,
   ImageDynamicMarkerTemplates, ImageSettingsData, NaiArtistPreset, NaiEndpointConfig,
   NaiPlanConfig, OpenAiImageChannelConfig, SessionCharAppearanceBaseline, UpdateCharacterAppearanceArgs,
@@ -43,9 +43,14 @@ export const validateCharacterAppearanceEntry = objectOf<CharacterAppearanceEntr
   fields: validateCharacterAppearanceFields,
   referenceImageIds: optional(arrayOf(nonemptyString)),
   scope: enumValue(['global', 'session', 'floor']),
+  enabled: optional(booleanValue),
   locked: optional(booleanValue),
   updatedAt: nonnegativeInteger,
 });
+export const validateGlobalCharacterAppearanceEntry: Validator<GlobalCharacterAppearanceEntry> = (value, path = 'value') => {
+  const entry = validateCharacterAppearanceEntry(value, path);
+  return { ...entry, enabled: booleanValue(entry.enabled, `${path}.enabled`) };
+};
 export const validateCharAppearanceOp = objectOf<CharAppearanceOp>({
   op: enumValue(['new', 'set']), name: nonemptyString, aliases: optional(arrayOf(nonemptyString)),
   fields: validateCharacterAppearanceFields, createdAt: nonnegativeInteger,
@@ -130,7 +135,7 @@ export const validateImageSettingsData = objectOf<ImageSettingsData>({
   onlineChannels: arrayOf(validateOnlineChannel),
   activeOnlineChannelId: stringValue,
   dynamicTemplates: validateImageDynamicMarkerTemplates,
-  globalAppearances: recordOf(validateCharacterAppearanceEntry),
+  globalAppearances: recordOf(validateGlobalCharacterAppearanceEntry),
   ui: objectOf<ImageSettingsData['ui']>({
     displaySize: enumValue(['small', 'medium', 'large', 'full']), autoCollapse: booleanValue, immersive: booleanValue,
   }),

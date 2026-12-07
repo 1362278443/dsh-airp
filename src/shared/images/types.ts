@@ -46,8 +46,12 @@ export interface CharacterAppearanceEntry {
   fields: CharacterAppearanceFields;
   referenceImageIds?: string[];
   scope: 'global' | 'session' | 'floor';
+  enabled?: boolean;
   locked?: boolean;
   updatedAt: number;
+}
+export interface GlobalCharacterAppearanceEntry extends CharacterAppearanceEntry {
+  enabled: boolean;
 }
 export interface CharAppearanceOp {
   op: 'new' | 'set';
@@ -182,7 +186,7 @@ export interface ImageSettingsData {
   onlineChannels: OpenAiImageChannelConfig[];
   activeOnlineChannelId: string;
   dynamicTemplates: ImageDynamicMarkerTemplates;
-  globalAppearances: Record<string, CharacterAppearanceEntry>;
+  globalAppearances: Record<string, GlobalCharacterAppearanceEntry>;
   ui: { displaySize: ImageDisplaySize; autoCollapse: boolean; immersive: boolean };
 }
 export interface GenerationMeta {

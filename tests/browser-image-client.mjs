@@ -48,7 +48,7 @@ const server = createServer((request, response) => {
   } else if (request.url === '/app.css') {
     response.setHeader('Content-Type', 'text/css');
     response.end(bundle.outputFiles.find(file => file.path.endsWith('.css'))?.text ?? '');
-  } else if (request.url === '/ordinary.png' || request.url.startsWith('/api/airp/generated-image')) {
+  } else if (request.url === '/ordinary.png' || request.url.startsWith('/api/airp/generated-image') || request.url.startsWith('/api/airp/image-asset')) {
     response.setHeader('Content-Type', 'image/png');
     const renderId = new URL(request.url, 'http://localhost').searchParams.get('id');
     response.end(rasters.get(renderId) ?? png);
@@ -363,20 +363,118 @@ try {
   await themeRoot.evaluate((element, style) => element.setAttribute('style', style), lightStyles);
   await page.setViewportSize({ width: 1180, height: 920 });
 
-  // Tab 3: 角色形象 (Global profile creation without jargon)
+  // Tab 3: 角色形象 (Global profile creation, Switch toggles, status filters & right sidebar global toggles)
   await studio.getByRole('tab', { name: '角色形象', exact: true }).click();
+  const sidebar = page.locator('#appearance-sidebar');
+  const sidebarGlobals = sidebar.locator('.airp-studio-collapsible-group').filter({ hasText: '全局形象（已启用' });
+  await sidebarGlobals.getByText('全局形象（已启用 3/4）', { exact: true }).waitFor();
+  const sidebarActiveRow = sidebarGlobals.locator('article').filter({ hasText: '全局常驻角色' });
+  const sidebarDisabledRow = sidebarGlobals.locator('article').filter({ hasText: '停用全局角色' });
+  const sidebarOverriddenRow = sidebarGlobals.locator('article').filter({ hasText: '本局覆盖角色' });
+  const sidebarRemovedRow = sidebarGlobals.locator('article').filter({ hasText: '本局移除角色' });
+  await sidebarActiveRow.getByText('生效中', { exact: true }).waitFor();
+  await sidebarDisabledRow.getByText('已停用', { exact: true }).waitFor();
+  await sidebarOverriddenRow.getByText('本局覆盖', { exact: true }).waitFor();
+  await sidebarRemovedRow.getByText('本局已移除', { exact: true }).waitFor();
+  // Toggle a disabled global ON and back OFF directly from the right sidebar
+  const sidebarDisabledSwitch = sidebarDisabledRow.getByRole('switch', { name: '启用 停用全局角色 的全局形象', exact: true });
+  assert.equal(await sidebarDisabledSwitch.getAttribute('aria-checked'), 'false');
+  await sidebarDisabledSwitch.click();
+  await page.waitForFunction(() => window.imageFixture.settings().globalAppearances['停用全局角色'].enabled === true);
+  await sidebarGlobals.getByText('全局形象（已启用 4/4）', { exact: true }).waitFor();
+  await sidebarDisabledRow.getByText('生效中', { exact: true }).waitFor();
+  await sidebarDisabledSwitch.click();
+  await page.waitForFunction(() => window.imageFixture.settings().globalAppearances['停用全局角色'].enabled === false);
+  await sidebarGlobals.getByText('全局形象（已启用 3/4）', { exact: true }).waitFor();
+  await sidebarDisabledRow.getByText('已停用', { exact: true }).waitFor();
+  // Expand a global row in the right sidebar to inspect details
+  await sidebarActiveRow.getByRole('button', { expanded: false }).click();
+  await sidebarActiveRow.getByRole('button', { name: '编辑全局档案', exact: true }).waitFor();
+  await assertUnifiedFontsAndNoClipping(page, '#appearance-sidebar');
+
+  const overrideCard = sidebar.locator('article').filter({ hasText: '本局覆盖角色' }).first();
+  await overrideCard.getByRole('button', { name: '编辑', exact: true }).click();
+  const sessionProfileModal = page.getByRole('dialog', { name: '编辑角色形象 · 本局覆盖角色', exact: true });
+  await sessionProfileModal.waitFor({ state: 'visible' });
+  assert.equal(await sessionProfileModal.getByRole('switch', { name: '启用全局形象', exact: true }).count(), 0);
+  await sessionProfileModal.getByRole('button', { name: '取消', exact: true }).click();
   await studio.getByRole('button', { name: '新建角色形象', exact: true }).first().click();
   const profileModal = page.getByRole('dialog', { name: '新建全局角色形象', exact: true });
   await profileModal.waitFor({ state: 'visible' });
   await profileModal.getByLabel('角色姓名', { exact: true }).fill('测试女主');
   await profileModal.getByLabel('发型与发色', { exact: true }).fill('银白长发');
+  const draftEnabled = profileModal.getByRole('switch', { name: '启用全局形象', exact: true });
+  assert.equal(await draftEnabled.getAttribute('aria-checked'), 'true', 'new globals default to enabled');
+  await draftEnabled.click();
+  assert.equal(await draftEnabled.getAttribute('aria-checked'), 'false');
+  assert.equal(await page.evaluate(() => window.imageFixture.settings().globalAppearances['测试女主']), undefined, 'editor changes are drafts');
+  await draftEnabled.click();
+  assert.equal(await draftEnabled.getAttribute('aria-checked'), 'true');
   await profileModal.getByRole('button', { name: '保存角色形象', exact: true }).click();
   await profileModal.waitFor({ state: 'hidden' });
   await studio.getByText('测试女主', { exact: true }).waitFor();
   assert.ok(!(await studio.innerText()).includes('[locked]'));
+  const profileCard = studio.locator('article').filter({ hasText: '测试女主' });
+  const profileEnabled = profileCard.getByRole('switch', { name: '启用 测试女主 的全局形象', exact: true });
+  await sidebarGlobals.getByText('全局形象（已启用 4/5）', { exact: true }).waitFor();
+  await page.evaluate(() => window.imageFixture.failAppearanceSave('全局形象保存失败'));
+  await profileEnabled.click();
+  await studio.getByText('全局形象保存失败', { exact: true }).waitFor();
+  assert.equal(await profileEnabled.getAttribute('aria-checked'), 'true', 'failed toggles retain the saved enabled state');
+  assert.equal(await page.evaluate(() => window.imageFixture.settings().globalAppearances['测试女主'].enabled), true);
+  await profileEnabled.click();
+  await page.waitForFunction(() => window.imageFixture.settings().globalAppearances['测试女主'].enabled === false);
+  assert.equal(await profileEnabled.getAttribute('aria-checked'), 'false');
+  assert.equal(await profileCard.getAttribute('data-disabled'), 'true');
+  assert.equal(await profileCard.isVisible(), true, 'disabled globals remain in the manager');
+  await sidebarGlobals.getByText('全局形象（已启用 3/5）', { exact: true }).waitFor();
+  // Status filter chips work cleanly in GlobalAppearanceManager
+  await studio.getByRole('button', { name: '已停用（2）', exact: true }).click();
+  assert.equal(await studio.locator('article').count(), 2);
+  await studio.getByRole('button', { name: '全部（5）', exact: true }).click();
+  await profileCard.getByRole('button', { name: '编辑', exact: true }).click();
+  const editProfileModal = page.getByRole('dialog', { name: '编辑角色形象 · 测试女主', exact: true });
+  await editProfileModal.waitFor({ state: 'visible' });
+  assert.equal(await editProfileModal.getByRole('switch', { name: '启用全局形象', exact: true }).getAttribute('aria-checked'), 'false');
+  await editProfileModal.getByLabel('发型与发色', { exact: true }).fill('银白短发');
+  await editProfileModal.getByRole('button', { name: '保存角色形象', exact: true }).click();
+  await editProfileModal.waitFor({ state: 'hidden' });
+  assert.equal(await profileEnabled.getAttribute('aria-checked'), 'false', 'editing a disabled global keeps it disabled');
+  await profileCard.getByText('银白短发', { exact: true }).waitFor();
+  await profileCard.getByRole('button', { name: '编辑', exact: true }).click();
+  await editProfileModal.getByRole('switch', { name: '启用全局形象', exact: true }).click();
+  assert.equal(await page.evaluate(() => window.imageFixture.settings().globalAppearances['测试女主'].enabled), false, 'editor enable changes wait for save');
+  await editProfileModal.getByRole('button', { name: '保存角色形象', exact: true }).click();
+  await editProfileModal.waitFor({ state: 'hidden' });
+  await page.waitForFunction(() => window.imageFixture.settings().globalAppearances['测试女主'].enabled === true);
+  await sidebarGlobals.getByText('全局形象（已启用 4/5）', { exact: true }).waitFor();
+  const overrideEnabled = studio.locator('article').filter({ hasText: '本局覆盖角色' }).getByRole('switch', { name: '启用 本局覆盖角色 的全局形象', exact: true });
+  await overrideEnabled.click();
+  await page.waitForFunction(() => window.imageFixture.settings().globalAppearances['本局覆盖角色'].enabled === false);
+  await overrideCard.getByText('本局短发', { exact: true }).waitFor();
+  assert.equal(await overrideCard.isVisible(), true, 'disabling a global does not disable its independent session appearance');
+  await assertUnifiedFontsAndNoClipping(page, '#studio');
 
   // Tab 4: 参考图库 (Upload modal check)
   await studio.getByRole('tab', { name: '参考图库', exact: true }).click();
+  await studio.getByRole('button', { name: '提取外观', exact: true }).click();
+  const referenceProfileModal = page.getByRole('dialog', { name: '新建全局角色形象', exact: true });
+  await referenceProfileModal.waitFor({ state: 'visible' });
+  assert.equal(await referenceProfileModal.getByRole('switch', { name: '启用全局形象', exact: true }).getAttribute('aria-checked'), 'true', 'reference-created globals default to enabled');
+  await referenceProfileModal.getByRole('button', { name: '保存角色形象', exact: true }).click();
+  await referenceProfileModal.waitFor({ state: 'hidden' });
+  assert.equal(await page.evaluate(() => window.imageFixture.settings().globalAppearances['参考图角色'].enabled), true);
+  await studio.getByRole('tab', { name: '角色形象', exact: true }).click();
+  await studio.locator('article').filter({ hasText: '参考图角色' }).getByRole('switch', { name: '启用 参考图角色 的全局形象', exact: true }).click();
+  await page.waitForFunction(() => window.imageFixture.settings().globalAppearances['参考图角色'].enabled === false);
+  await studio.getByRole('tab', { name: '参考图库', exact: true }).click();
+  await studio.getByRole('button', { name: '提取外观', exact: true }).click();
+  const editReferenceModal = page.getByRole('dialog', { name: '编辑角色形象 · 参考图角色', exact: true });
+  await editReferenceModal.waitFor({ state: 'visible' });
+  assert.equal(await editReferenceModal.getByRole('switch', { name: '启用全局形象', exact: true }).getAttribute('aria-checked'), 'false', 'reference extraction preserves a disabled existing global');
+  await editReferenceModal.getByRole('button', { name: '保存角色形象', exact: true }).click();
+  await editReferenceModal.waitFor({ state: 'hidden' });
+  assert.equal(await page.evaluate(() => window.imageFixture.settings().globalAppearances['参考图角色'].enabled), false);
   await studio.getByRole('button', { name: '上传参考图', exact: true }).first().click();
   const uploadModal = page.getByRole('dialog', { name: '上传参考图', exact: true });
   await uploadModal.waitFor({ state: 'visible' });
@@ -397,9 +495,14 @@ try {
   await page.waitForFunction(() => window.imageFixture.redrawCount() === 1);
   await page.locator('#message [data-image-status="pending"]').waitFor();
 
+  await page.reload();
+  await studio.getByRole('tab', { name: '角色形象', exact: true }).click();
+  await profileCard.getByText('银白短发', { exact: true }).waitFor();
+  assert.equal(await profileEnabled.getAttribute('aria-checked'), 'true', 'reenabling persists across a page reload');
+  assert.equal(await studio.locator('article').filter({ hasText: '参考图角色' }).getByRole('switch', { name: '启用 参考图角色 的全局形象', exact: true }).getAttribute('aria-checked'), 'false', 'disabled state also persists across a page reload');
   assert.deepEqual(errors, []);
   await page.evaluate(() => window.imageFixture.dispose());
-  console.log('Image studio, plugin switch, pure-image chat view, and zero-clipping typography passed');
+  console.log('Image studio, global appearance enable persistence, plugin switch, pure-image chat view, and zero-clipping typography passed');
 } finally {
   await browser.close();
   await new Promise(resolve => server.close(resolve));

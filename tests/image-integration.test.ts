@@ -11,6 +11,7 @@ import { Storage } from '../src/host/storage/storage.js';
 import { contentHash } from '../src/host/storage/file-json.js';
 import { inspectRaster } from '../src/host/images/raster.js';
 import type { AppearanceLayers, ImageRuntimeStatus, RpcOperations } from '../src/shared/core/protocol.js';
+import { validateRpcRequest } from '../src/shared/core/protocol.js';
 import { ImageService } from '../src/host/images/service.js';
 import { HostNativeBridge } from '../src/host/bridge/native-bridge.js';
 import { ModelBridge } from '../src/host/generation/model-bridge.js';
@@ -330,7 +331,7 @@ test('appearance chronology follows selected candidates and global locks with ex
   const f = await fixture();
   try {
     const current = await f.images.settings.getRedactedSettings();
-    const global = { name: 'Mira', fields: { hair: 'black' }, scope: 'global' as const, locked: true, updatedAt: 1 };
+    const global = { name: 'Mira', fields: { hair: 'black' }, scope: 'global' as const, enabled: true, locked: true, updatedAt: 1 };
     await f.images.settings.saveSettings({ ...current, data: { ...current.data, enabled: true, autoMode: 'foreground', globalAppearances: { Mira: global } } });
     await f.images.admitForegroundAppearance(f.target, { op: 'set', name: 'Mira', fields: { hair: 'red' } });
     const lockedLayers = await f.images.handle({ op: 'image.listAppearances', sessionId: f.target.sessionId }, signal()) as AppearanceLayers;
@@ -350,6 +351,64 @@ test('appearance chronology follows selected candidates and global locks with ex
     layers = await f.images.handle({ op: 'image.listAppearances', sessionId: f.target.sessionId }, signal()) as AppearanceLayers;
     assert.equal(deriveAppearances(layers.global, layers.baseline, layers.deltas.map(value => value.delta)).Mira.fields.hair, 'silver');
   } finally { await f.close(); }
+});
+
+test('global appearance toggles persist and filter planner, rewrite, foreground and reference inputs', async () => {
+  const bodies: string[] = [];
+  const server = createServer(async (req, res) => {
+    const parts: Buffer[] = []; for await (const part of req) parts.push(Buffer.from(part));
+    bodies.push(Buffer.concat(parts).toString('latin1'));
+    res.setHeader('Content-Type', 'application/json'); res.end(JSON.stringify({ data: [{ b64_json: png.toString('base64') }] }));
+  });
+  server.listen(0, '127.0.0.1'); await once(server, 'listening');
+  const address = server.address(); assert.ok(address && typeof address !== 'string');
+  const captured: AuxiliaryCompletionInput[] = [];
+  const f = await fixture(async input => {
+    captured.push(input);
+    await input.onToolCall?.('generate_image', { prompt: 'scene ' + captured.length, ...(input.purpose === 'dsh-airp-image-plan' ? { paragraph: 'P1' } : {}) });
+    return '';
+  });
+  try {
+    await configure(f.images, `http://127.0.0.1:${address.port}`, { autoMode: 'foreground' });
+    const activeRef = await f.images.references.saveReference({ name: 'active.png', group: '', tags: [], bytes: png, mediaType: 'image/png' });
+    const disabledRef = await f.images.references.saveReference({ name: 'disabled.png', group: '', tags: [], bytes: png, mediaType: 'image/png' });
+    const active = { name: 'Mira', fields: { hair: 'ACTIVE_GLOBAL_HAIR' }, referenceImageIds: [activeRef.id], scope: 'global' as const, enabled: true, updatedAt: 1 };
+    const disabled = { name: 'Luna', fields: { hair: 'DISABLED_GLOBAL_HAIR' }, referenceImageIds: [disabledRef.id], scope: 'global' as const, enabled: false, updatedAt: 1 };
+    for (const entry of [active, disabled]) await f.images.handle(validateRpcRequest({ op: 'image.saveAppearance', entry }) as Parameters<ImageService['handle']>[0], signal());
+    const message = f.storage.getMessage(f.target.sessionId, f.target.messageId);
+    if (message.role !== 'assistant') throw new Error('expected assistant');
+    message.candidates[0].text = 'Mira meets Luna.'; f.storage.saveMessage(message.sessionId, message.revision, message);
+    await f.images.handle({ op: 'image.planMessage', ...f.target }, signal()); await f.images.idle();
+    assert.equal(slots(f.storage, f.target)[0].status, 'ready');
+    assert.match(JSON.stringify(captured[0].messages), /ACTIVE_GLOBAL_HAIR/);
+    assert.doesNotMatch(JSON.stringify(captured[0].messages), /DISABLED_GLOBAL_HAIR/);
+    assert.match(bodies[0], /active\.png/); assert.doesNotMatch(bodies[0], /disabled\.png/);
+
+    await f.images.handle(validateRpcRequest({ op: 'image.saveAppearance', entry: { ...active, enabled: false } }) as Parameters<ImageService['handle']>[0], signal());
+    assert.equal((await f.images.foregroundDynamicMarkers(f.target.sessionId))!.imageAppearances, '');
+    assert.equal((await f.images.foregroundDynamicMarkers(randomUUID()))!.imageAppearances, '');
+    await f.images.handle({ op: 'image.planMessage', ...f.target }, signal()); await f.images.idle();
+    assert.equal(slots(f.storage, f.target)[0].status, 'ready');
+    assert.doesNotMatch(JSON.stringify(captured[1].messages), /ACTIVE_GLOBAL_HAIR|DISABLED_GLOBAL_HAIR/);
+    assert.doesNotMatch(bodies[1], /active\.png|disabled\.png/);
+    await f.images.handle({ op: 'image.rewriteSlotPrompt', ...f.target, slotId: slots(f.storage, f.target)[0].id }, signal());
+    assert.equal(captured[2].purpose, 'dsh-airp-image-rewrite');
+    assert.doesNotMatch(JSON.stringify(captured[2].messages), /ACTIVE_GLOBAL_HAIR|DISABLED_GLOBAL_HAIR/);
+    const persisted = JSON.parse(await readFile(join(f.storage.root, 'image-settings.json'), 'utf8'));
+    assert.equal(persisted.data.globalAppearances.Mira.enabled, false);
+    assert.equal(persisted.data.globalAppearances.Luna.enabled, false);
+    assert.deepEqual(persisted.data.globalAppearances.Mira.referenceImageIds, [activeRef.id]);
+
+    await f.images.handle({ op: 'image.saveAppearance', entry: active }, signal());
+    assert.match((await f.images.foregroundDynamicMarkers(f.target.sessionId))!.imageAppearances, /ACTIVE_GLOBAL_HAIR/);
+    await f.images.handle({ op: 'image.saveAppearance', entry: { ...active, enabled: false } }, signal());
+    await f.images.handle({ op: 'image.saveAppearance', sessionId: f.target.sessionId, entry: { name: 'Mira', fields: { hair: 'SESSION_HAIR' }, scope: 'session', updatedAt: 1 } }, signal());
+    await f.images.admitForegroundAppearance(f.target, { op: 'set', name: 'Mira', fields: { outfit: 'SESSION_COAT' } });
+    const markers = (await f.images.foregroundDynamicMarkers(f.target.sessionId))!.imageAppearances;
+    assert.match(markers, /SESSION_HAIR.*SESSION_COAT/); assert.doesNotMatch(markers, /ACTIVE_GLOBAL_HAIR|DISABLED_GLOBAL_HAIR/);
+    await f.images.handle({ op: 'image.promoteAppearance', sessionId: f.target.sessionId, name: 'Mira' }, signal());
+    assert.equal((await f.images.settings.getRedactedSettings()).data.globalAppearances.Mira.enabled, true);
+  } finally { await f.close(); server.closeAllConnections(); const closed = once(server, 'close'); server.close(); await closed; }
 });
 
 test('SPreset VM-only write and image completion during its paused final worker settle together', async () => {

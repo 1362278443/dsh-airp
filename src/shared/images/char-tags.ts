@@ -1,15 +1,18 @@
-import type { CharacterAppearanceEntry, CharAppearanceFloorDelta, ImageDynamicMarkerTemplates, SessionCharAppearanceBaseline } from './types.js';
+import type { CharacterAppearanceEntry, CharAppearanceFloorDelta, GlobalCharacterAppearanceEntry, ImageDynamicMarkerTemplates, SessionCharAppearanceBaseline } from './types.js';
 import { DEFAULT_IMAGE_DYNAMIC_TEMPLATES, renderImageTemplate } from './tool-schema.js';
 import { composeAppearanceTag } from './weights.js';
 
 /** Deltas are in physical floor order; floor is an optional inclusive, zero-based cutoff. */
 export function deriveAppearances(
-  globalMap: Readonly<Record<string, CharacterAppearanceEntry>>,
+  globalMap: Readonly<Record<string, GlobalCharacterAppearanceEntry>>,
   sessionBaseline: SessionCharAppearanceBaseline | null | undefined,
   floorDeltasUpToFloor: readonly (CharAppearanceFloorDelta | null | undefined)[],
   floor = floorDeltasUpToFloor.length - 1,
 ): Record<string, CharacterAppearanceEntry> {
-  const entries = new Map<string, CharacterAppearanceEntry>(Object.entries(globalMap).map(([name, entry]) => [name, { ...entry, scope: 'global', locked: true }]));
+  const entries = new Map<string, CharacterAppearanceEntry>();
+  for (const [name, entry] of Object.entries(globalMap)) {
+    if (entry.enabled) entries.set(name, { ...entry, scope: 'global', locked: true });
+  }
   const findKey = (name: string): string | undefined => {
     if (entries.has(name)) return name;
     for (const [key, entry] of entries) {

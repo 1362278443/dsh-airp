@@ -7,7 +7,7 @@ import {
   formatAppearancesForPrompt, promptHash, validateCharacterAppearanceFields,
   validateGenerateImageArgs, validateIllustrationSlot, validateImageSettingsData, validateUpdateAppearanceArgs,
 } from '../src/shared/images/index.js';
-import type { CharacterAppearanceEntry, CharAppearanceFloorDelta, ImageBackendKind, IllustrationSlot } from '../src/shared/images/index.js';
+import type { GlobalCharacterAppearanceEntry, CharAppearanceFloorDelta, ImageBackendKind, IllustrationSlot } from '../src/shared/images/index.js';
 
 test('weights convert NAI braces and numeric weights to SD and back', () => {
   assert.equal(convertWeights('{red hair}, {{blue eyes}}, 1.2::smile::', 'comfyui'), '(red hair:1.05), (blue eyes:1.1025), (smile:1.2)');
@@ -44,8 +44,8 @@ test('appearance tags follow field order and omit blank fields', () => {
 });
 
 test('global appearances are locked against both new and set, including aliases', () => {
-  const global: Record<string, CharacterAppearanceEntry> = {
-    Alice: { name: 'Alice', aliases: ['Al'], fields: { hair: 'red hair', outfit: 'dress' }, scope: 'global', updatedAt: 1 },
+  const global: Record<string, GlobalCharacterAppearanceEntry> = {
+    Alice: { name: 'Alice', aliases: ['Al'], fields: { hair: 'red hair', outfit: 'dress' }, scope: 'global', enabled: true, updatedAt: 1 },
   };
   const deltas: CharAppearanceFloorDelta[] = [{ v: 1, ops: [
     { op: 'new', name: 'Alice', fields: { hair: 'green hair' }, createdAt: 2 },
@@ -59,8 +59,8 @@ test('global appearances are locked against both new and set, including aliases'
 });
 
 test('session overrides unlock globals and floor replay patches only changed fields', () => {
-  const global: Record<string, CharacterAppearanceEntry> = {
-    Alice: { name: 'Alice', fields: { hair: 'red hair', eyes: 'blue eyes', outfit: 'dress' }, scope: 'global', updatedAt: 1 },
+  const global: Record<string, GlobalCharacterAppearanceEntry> = {
+    Alice: { name: 'Alice', fields: { hair: 'red hair', eyes: 'blue eyes', outfit: 'dress' }, scope: 'global', enabled: true, updatedAt: 1 },
   };
   const baseline = { v: 1 as const, entries: { Alice: { ...global.Alice!, scope: 'session' as const } } };
   const deltas: CharAppearanceFloorDelta[] = [
@@ -75,6 +75,22 @@ test('session overrides unlock globals and floor replay patches only changed fie
   assert.deepEqual(last.Alice!.fields, { hair: 'black hair', eyes: 'blue eyes', outfit: 'coat' });
   assert.equal(last.Alice!.updatedAt, 10, 'physical floor order wins over timestamps');
   assert.deepEqual(baseline.entries.Alice.fields, { hair: 'red hair', eyes: 'blue eyes', outfit: 'dress' });
+});
+
+test('disabled globals are omitted without locking independent session or floor appearances', () => {
+  const global: Record<string, GlobalCharacterAppearanceEntry> = {
+    Alice: { name: 'Alice', aliases: ['Al'], fields: { hair: 'global red' }, scope: 'global', enabled: false, updatedAt: 1 },
+    Bob: { name: 'Bob', fields: { hair: 'global brown' }, scope: 'global', enabled: true, updatedAt: 1 },
+  };
+  assert.deepEqual(Object.keys(deriveAppearances(global, null, [])), ['Bob']);
+  const baseline = { v: 1 as const, entries: { Alice: { name: 'Alice', fields: { hair: 'session blue' }, scope: 'session' as const, updatedAt: 2 } } };
+  const delta: CharAppearanceFloorDelta = { v: 1, ops: [{ op: 'set', name: 'Alice', fields: { outfit: 'coat' }, createdAt: 3 }] };
+  const derived = deriveAppearances(global, baseline, [delta]);
+  assert.deepEqual(derived.Alice.fields, { hair: 'session blue', outfit: 'coat' });
+  assert.equal(derived.Alice.locked, false);
+  assert.deepEqual(deriveAppearances(global, null, [{ v: 1, ops: [{ op: 'new', name: 'Al', fields: { hair: 'floor silver' }, createdAt: 3 }] }]).Al.fields, { hair: 'floor silver' });
+  assert.deepEqual(Object.keys(deriveAppearances({ ...global, Alice: { ...global.Alice, enabled: true } }, null, [])), ['Alice', 'Bob']);
+  assert.deepEqual(deriveAppearances(global, { ...baseline, deletedNames: ['Alice'] }, [delta]).Alice, undefined);
 });
 
 test('floor creation, missing floors, alias updates, and manual deletions replay deterministically', () => {
@@ -144,6 +160,9 @@ test('runtime tool validators enforce the same backend and mode matrix', () => {
 
 test('settings and slot validation reject malformed persistence and credential leaks', () => {
   assert.deepEqual(validateImageSettingsData(DEFAULT_IMAGE_SETTINGS), DEFAULT_IMAGE_SETTINGS);
+  const globalEntry = { name: 'Alice', scope: 'global', fields: {}, updatedAt: 1 };
+  assert.throws(() => validateImageSettingsData({ ...DEFAULT_IMAGE_SETTINGS, globalAppearances: { Alice: globalEntry } }), ContractError);
+  assert.equal(validateImageSettingsData({ ...DEFAULT_IMAGE_SETTINGS, globalAppearances: { Alice: { ...globalEntry, enabled: false } } }).globalAppearances.Alice.enabled, false);
   const withSecret = structuredClone(DEFAULT_IMAGE_SETTINGS);
   Object.assign(withSecret.nai.endpoints[0]!, { apiKey: 'must not enter shared settings' });
   assert.throws(() => validateImageSettingsData(withSecret), ContractError);

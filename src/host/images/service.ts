@@ -11,7 +11,7 @@ import { selectedCandidate } from '../../shared/core/message.js';
 import {
   deriveAppearances, formatAppearancesForPrompt, formatImageConstraints, formatImageInstruction, formatImageTargetStory,
   validateGenerateImageArgs, validateIllustrationSlot, validateCharAppearanceFloorDelta,
-  validateSessionCharAppearanceBaseline, validateUpdateAppearanceArgs, validateImageSettingsData,
+  validateSessionCharAppearanceBaseline, validateUpdateAppearanceArgs, validateImageSettingsData, validateGlobalCharacterAppearanceEntry,
 } from '../../shared/images/index.js';
 import type { CharacterAppearanceEntry, CharAppearanceOp, GenerateImageArgs, IllustrationSlot, ImageBackendKind, ImageJobStatus, ImageSettingsData } from '../../shared/images/index.js';
 import { Storage } from '../storage/storage.js';
@@ -409,11 +409,11 @@ export class ImageService {
   async foregroundDynamicMarkers(sessionId: string): Promise<Record<string, string> | undefined> {
     const { data } = await this.settings.getRedactedSettings();
     if (!data.enabled || data.autoMode !== 'foreground') return undefined;
-    let entries = data.globalAppearances;
+    let layers: AppearanceLayers | undefined;
     try {
-      const layers = this.appearanceLayers(sessionId);
-      entries = deriveAppearances(data.globalAppearances, layers.baseline, layers.deltas.map(value => value.delta));
+      layers = this.appearanceLayers(sessionId);
     } catch (error) { if (!(error instanceof ContractError) || error.code !== 'not-found') throw error; }
+    const entries = deriveAppearances(data.globalAppearances, layers?.baseline, layers?.deltas.map(value => value.delta) ?? []);
     return {
       imageAppearances: formatAppearancesForPrompt(Object.values(entries), data.dynamicTemplates),
       imageTargetStory: '',
@@ -557,7 +557,7 @@ export class ImageService {
       case 'image.saveAppearance': {
         const entry: CharacterAppearanceEntry = { ...rpc.entry, scope: rpc.sessionId ? 'session' : 'global', locked: !rpc.sessionId, updatedAt: Date.now() };
         if (rpc.sessionId) { const { baseline } = this.appearanceLayers(rpc.sessionId); const names = new Set([entry.name, ...(entry.aliases ?? [])]); this.storage.transaction(() => { this.clearAppearanceDeltas(rpc.sessionId!, names); baseline.entries[entry.name] = entry; if (baseline.deletedNames) baseline.deletedNames = baseline.deletedNames.filter(name => !names.has(name)); this.storage.updateSessionCharTags(rpc.sessionId!, baseline); }); await this.options.onSessionMutated(rpc.sessionId); }
-        else { const current = await this.settings.getRedactedSettings(); await this.settings.saveSettings({ ...current, data: { ...current.data, globalAppearances: { ...current.data.globalAppearances, [entry.name]: entry } } }); }
+        else { const globalEntry = validateGlobalCharacterAppearanceEntry(entry); const current = await this.settings.getRedactedSettings(); await this.settings.saveSettings({ ...current, data: { ...current.data, globalAppearances: { ...current.data.globalAppearances, [entry.name]: globalEntry } } }); }
         return { entry };
       }
       case 'image.deleteAppearance': {
@@ -570,7 +570,7 @@ export class ImageService {
         const current = await this.settings.getRedactedSettings(), layers = this.appearanceLayers(rpc.sessionId);
         const entries = Object.values(deriveAppearances(current.data.globalAppearances, layers.baseline, layers.deltas.map(value => value.delta)));
         const found = entries.find(value => value.name === rpc.name || value.aliases?.includes(rpc.name)); if (!found) throw new ContractError('角色外貌不存在', 'not-found');
-        const entry = { ...found, scope: 'global' as const, locked: true, updatedAt: Date.now() }; current.data.globalAppearances[entry.name] = entry; await this.settings.saveSettings(current);
+        const entry = { ...found, scope: 'global' as const, enabled: true, locked: true, updatedAt: Date.now() }; current.data.globalAppearances[entry.name] = entry; await this.settings.saveSettings(current);
         const names = new Set([entry.name, ...(entry.aliases ?? [])]); this.storage.transaction(() => { this.clearAppearanceDeltas(rpc.sessionId, names); for (const [key, value] of Object.entries(layers.baseline.entries)) if (names.has(value.name) || names.has(key)) delete layers.baseline.entries[key]; if (layers.baseline.deletedNames) layers.baseline.deletedNames = layers.baseline.deletedNames.filter(name => !names.has(name)); this.storage.updateSessionCharTags(rpc.sessionId, layers.baseline); }); await this.options.onSessionMutated(rpc.sessionId); return { entry };
       }
       case 'image.listReferences': return { references: this.references.listReferences() };

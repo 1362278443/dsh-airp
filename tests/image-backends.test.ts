@@ -97,6 +97,7 @@ test('settings normalize builtin endpoints, preserve empty secrets, replace keys
     const credentials = new CredentialStore(f.root), store = new ImageSettingsStore(f.root, credentials);
     const initial = await store.getRedactedSettings(), ref = imageCredentialRef('nai', 'nai-official');
     initial.data.nai.endpoints = []; initial.data.nai.plans = [];
+    initial.data.globalAppearances = { Mira: { name: 'Mira', aliases: ['M'], fields: { hair: 'silver' }, referenceImageIds: ['reference-1'], scope: 'global', enabled: false, locked: true, updatedAt: 1 } };
     const saved = await store.saveSettings(initial, [{ ref, value: 'settings-private-key' }]);
     assert.equal(saved.data.nai.endpoints[0].hasKey, true); assert.ok(saved.data.comfyui.workflows.length); assert.equal(saved.data.nai.plans[0].promptPresetId, ''); assert.equal(saved.data.comfyui.workflows[0].promptPresetId, '');
     const disk = await readFile(join(f.root, 'image-settings.json'), 'utf8'); assert.ok(!disk.includes('settings-private-key')); assert.ok(!disk.includes('keyMask'));
@@ -110,12 +111,16 @@ test('settings normalize builtin endpoints, preserve empty secrets, replace keys
     const reloaded = await new ImageSettingsStore(f.root, credentials).getRedactedSettings();
     assert.deepEqual(reloaded.data.nai.artistPresets, replaced.data.nai.artistPresets);
     assert.equal(reloaded.data.nai.plans[0]!.artistId, 'watercolor');
+    assert.deepEqual(reloaded.data.globalAppearances, initial.data.globalAppearances);
+    reloaded.data.globalAppearances.Mira.enabled = true;
     reloaded.data.nai.plans[0]!.artistId = '';
     reloaded.data.nai.artistPresets = [];
     await store.saveSettings(reloaded);
     const withoutArtist = await new ImageSettingsStore(f.root, credentials).getRedactedSettings();
     assert.deepEqual(withoutArtist.data.nai.artistPresets, []);
     assert.equal(withoutArtist.data.nai.plans[0]!.artistId, '');
+    assert.equal(withoutArtist.data.globalAppearances.Mira.enabled, true);
+    assert.deepEqual(withoutArtist.data.globalAppearances.Mira.referenceImageIds, ['reference-1']);
   } finally { await f.dispose(); }
 });
 test('GalleryStore saves one file, searches, deletes and tolerates missing render bytes', async () => {

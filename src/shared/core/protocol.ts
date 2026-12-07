@@ -31,7 +31,7 @@ import {
 import type {
   CharacterAppearanceEntry, CharacterAppearanceFields, CharAppearanceFloorDelta, GalleryRenderRecord,
   GenerationMeta, GenerateImageArgs, IllustrationSlot, ImageBackendKind, ImageJobStatus,
-  ImageSettingsData, ReferenceImageEntry, SessionCharAppearanceBaseline,
+  GlobalCharacterAppearanceEntry, ImageSettingsData, ReferenceImageEntry, SessionCharAppearanceBaseline,
 } from '../images/index.js';
 import { validateMvuRuntimeMetadata } from './model.js';
 import type { SessionTurnOutlineEntry } from './turn-outline.js';
@@ -264,7 +264,7 @@ export interface ImageRuntimeStatus {
 }
 export interface AppearanceDelta { messageId: string; candidateId: string; delta: CharAppearanceFloorDelta }
 export interface AppearanceLayers {
-  global: Record<string, CharacterAppearanceEntry>;
+  global: Record<string, GlobalCharacterAppearanceEntry>;
   baseline: SessionCharAppearanceBaseline;
   deltas: AppearanceDelta[];
 }

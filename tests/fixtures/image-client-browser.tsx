@@ -9,10 +9,14 @@ import { GlobalSettings } from '../../src/client/core/GlobalSettings.js';
 import { NativeMessageContent } from '../../src/client/chat/NativeMessageContent.js';
 import { NativeMessageImages } from '../../src/client/images/NativeMessageImages.js';
 import { ImageStudioPage } from '../../src/client/images/ImageStudioPage.js';
+import { AppearancePanel } from '../../src/client/images/AppearancePanel.js';
 import { ImageController, useImageState, type ImageRpc } from '../../src/client/images/image-controller.js';
 import { projectIllustrations } from '../../src/client/images/image-projection.js';
 import { DEFAULT_IMAGE_SETTINGS, IMAGE_MARKER_GROUP } from '../../src/shared/images/tool-schema.js';
-import type { CharacterAppearanceEntry, IllustrationSlot, ImageJobStatus } from '../../src/shared/images/types.js';
+import type {
+  GlobalCharacterAppearanceEntry, IllustrationSlot, ImageJobStatus, ImageSettingsData,
+  ReferenceImageEntry, SessionCharAppearanceBaseline,
+} from '../../src/shared/images/types.js';
 import { PresetEditor } from '../../src/client/resources/preset/PresetEditor.js';
 import type { ResourceScreen } from '../../src/client/resources/resource-controller.js';
 import { styles } from '../../src/client/styles.js';
@@ -45,14 +49,41 @@ let jobs: ImageJobStatus[] = [
   { ...target, key: 'job', kind: 'slot', slotId: 'slot', phase: 'generating', percent: 40, startedAt: 1 },
 ];
 const fixturePresets = [{ id: 'image-preset-1', name: '生图专用预设' }];
-let settings = {
+const globalAppearance = (name: string, enabled = true): GlobalCharacterAppearanceEntry => ({
+  name,
+  fields: { hair: '全局长发' },
+  scope: 'global',
+  enabled,
+  locked: true,
+  updatedAt: 1,
+});
+let appearanceBaseline: SessionCharAppearanceBaseline = {
+  v: 1,
+  entries: {
+    本局覆盖角色: { name: '本局覆盖角色', fields: { hair: '本局短发' }, scope: 'session', locked: false, updatedAt: 1 },
+  },
+  deletedNames: ['本局移除角色'],
+};
+const fixtureReference: ReferenceImageEntry = {
+  id: 'fixture-reference', name: '参考图角色', group: '', tags: [], mediaType: 'image/png', bytes: 68, createdAt: 1,
+};
+const savedSettings = localStorage.getItem('image-client-settings');
+let settings: ImageSettingsData = savedSettings ? JSON.parse(savedSettings) : {
   ...structuredClone(DEFAULT_IMAGE_SETTINGS),
+  globalAppearances: {
+    全局常驻角色: globalAppearance('全局常驻角色'),
+    停用全局角色: globalAppearance('停用全局角色', false),
+    本局覆盖角色: globalAppearance('本局覆盖角色'),
+    本局移除角色: globalAppearance('本局移除角色'),
+  },
   nai: {
     ...structuredClone(DEFAULT_IMAGE_SETTINGS.nai),
     endpoints: structuredClone(DEFAULT_IMAGE_SETTINGS.nai.endpoints).map(endpoint => ({ ...endpoint, hasKey: true })),
     plans: structuredClone(DEFAULT_IMAGE_SETTINGS.nai.plans).map(plan => ({ ...plan, promptPresetId: 'image-preset-1' })),
   },
 };
+const persistSettings = () => localStorage.setItem('image-client-settings', JSON.stringify(settings));
+let appearanceSaveError = '';
 let presetData = {
   prompts: [{ identifier: 'rules', name: '规则', role: 'system', content: 'Illustrate.' }],
   prompt_order: [{ character_id: 100001, order: [{ identifier: 'rules', enabled: true }] }],
@@ -81,6 +112,7 @@ const rpc: ImageRpc = async (op, input) => {
       return { settings: structuredClone(settings), revision: '1' } as never;
     case 'image.saveSettings':
       if ('settings' in input) settings = structuredClone(input.settings);
+      persistSettings();
       return { settings: structuredClone(settings), revision: '2' } as never;
     case 'image.listAvailableModels':
       return { models: Array.from({ length: 10 }, (_, index) => ({ provider: 'fixture', model: `model-${index}`, label: `测试模型 ${index}` })) } as never;
@@ -134,24 +166,52 @@ const rpc: ImageRpc = async (op, input) => {
     case 'image.deleteGalleryRenders':
       galleryDeleted = true;
       return { deleted: [renderId] } as never;
+    case 'image.listAppearances':
+      return { global: structuredClone(settings.globalAppearances), baseline: structuredClone(appearanceBaseline), deltas: [] } as never;
     case 'image.listReferences':
-      return { references: [] } as never;
+      return { references: [fixtureReference] } as never;
+    case 'image.extractAppearanceFromReference':
+      return { fields: { hair: '栗色短发' } } as never;
     case 'image.saveAppearance': {
       if ('entry' in input) {
-        const entry = input.entry as CharacterAppearanceEntry;
-        settings = {
-          ...settings,
-          globalAppearances: { ...settings.globalAppearances, [entry.name]: entry },
-        };
+        if (appearanceSaveError) {
+          const message = appearanceSaveError;
+          appearanceSaveError = '';
+          throw new Error(message);
+        }
+        const entry = structuredClone(input.entry);
+        if (entry.scope === 'global') {
+          if (typeof entry.enabled !== 'boolean') throw new Error('Global appearance requires enabled');
+          const globalEntry: GlobalCharacterAppearanceEntry = { ...entry, enabled: entry.enabled };
+          settings = { ...settings, globalAppearances: { ...settings.globalAppearances, [entry.name]: globalEntry } };
+          persistSettings();
+        } else {
+          appearanceBaseline = {
+            ...appearanceBaseline,
+            entries: { ...appearanceBaseline.entries, [entry.name]: entry },
+            deletedNames: appearanceBaseline.deletedNames?.filter(name => name !== entry.name),
+          };
+        }
         return { entry } as never;
       }
       throw new Error('Missing appearance entry');
     }
     case 'image.deleteAppearance': {
-      if ('name' in input && typeof input.name === 'string') {
-        const next = { ...settings.globalAppearances };
-        delete next[input.name];
-        settings = { ...settings, globalAppearances: next };
+      if ('scope' in input) {
+        if (input.scope === 'global') {
+          const next = { ...settings.globalAppearances };
+          delete next[input.name];
+          settings = { ...settings, globalAppearances: next };
+          persistSettings();
+        } else {
+          const next = { ...appearanceBaseline.entries };
+          delete next[input.name];
+          appearanceBaseline = {
+            ...appearanceBaseline,
+            entries: next,
+            deletedNames: [...new Set([...(appearanceBaseline.deletedNames ?? []), input.name])],
+          };
+        }
       }
       return { ok: true } as never;
     }
@@ -318,6 +378,9 @@ function App() {
           }}
         />
       </section>
+      <section id="appearance-sidebar" style={{ maxWidth: 420, margin: '24px auto' }}>
+        <AppearancePanel controller={imageController} sessionController={controller} sessionId={target.sessionId} />
+      </section>
       <section id="preset-editor" style={{ marginTop: 24 }}>
         <PresetEditor
           data={presetData}
@@ -367,6 +430,7 @@ Object.assign(window, {
     redrawCount: () => redraws,
     studioOpenedCount: () => studioOpenedCount,
     settings: () => settings,
+    failAppearanceSave: (message: string) => { appearanceSaveError = message; },
     dispose: () => {
       controller.dispose();
       imageController.dispose();

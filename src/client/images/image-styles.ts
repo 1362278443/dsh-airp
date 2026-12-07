@@ -820,11 +820,70 @@ export const imageStyles: string = `
 /* ============================================================================
  * 4. Character Profiles, Reference Library & Artwork Gallery
  * ============================================================================ */
+.airp-studio-toggle-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+}
+
+.airp-studio-toggle-text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.airp-studio-toggle-text .airp-field-hint {
+  margin-top: 0;
+}
+
+.airp-studio-filter-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.airp-studio-filter-chip {
+  display: inline-flex;
+  align-items: center;
+  height: 28px;
+  padding: 0 11px;
+  border-radius: 999px;
+  border: 0.5px solid var(--dsw-alias-border-l3);
+  background: var(--dsw-alias-bg-layer-1);
+  color: var(--dsw-alias-label-secondary);
+  font: inherit;
+  font-size: 12px;
+  line-height: 18px;
+  cursor: pointer;
+  transition: background 0.14s ease, border-color 0.14s ease, color 0.14s ease;
+}
+
+.airp-studio-filter-chip:hover {
+  background: var(--dsw-alias-interactive-bg-hover);
+  color: var(--dsw-alias-label-primary);
+}
+
+.airp-studio-filter-chip[aria-pressed="true"] {
+  border-color: var(--dsw-alias-state-business-primary);
+  background: color-mix(in srgb, var(--dsw-alias-state-business-primary) 10%, var(--dsw-alias-bg-layer-1));
+  color: var(--dsw-alias-state-business-primary);
+  font-weight: 500;
+}
+
 .airp-studio-profile-card {
   padding: 14px 16px;
   display: flex;
   flex-direction: column;
   gap: 10px;
+  transition: background 0.14s ease, border-color 0.14s ease;
+}
+
+.airp-studio-profile-card[data-disabled="true"] {
+  background: var(--dsw-alias-bg-module-platform);
+  border-color: var(--dsw-alias-border-l2);
 }
 
 .airp-studio-profile-head {
@@ -833,6 +892,35 @@ export const imageStyles: string = `
   justify-content: space-between;
   flex-wrap: wrap;
   gap: 8px 12px;
+}
+
+.airp-studio-profile-identity {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  flex: 1 1 180px;
+}
+
+.airp-studio-profile-avatar {
+  width: 32px;
+  height: 32px;
+  border-radius: var(--dsw-radius-sm, 6px);
+  object-fit: cover;
+  flex: none;
+  border: 0.5px solid var(--dsw-alias-border-l3);
+}
+
+.airp-studio-profile-avatar-sm {
+  width: 24px;
+  height: 24px;
+}
+
+.airp-studio-profile-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
 }
 
 .airp-studio-profile-title {
@@ -847,8 +935,91 @@ export const imageStyles: string = `
   font-size: 15px;
   line-height: 22px;
   font-weight: 500;
+  overflow-wrap: anywhere;
 }
 
+.airp-studio-profile-aliases {
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--dsw-alias-label-tertiary);
+  overflow-wrap: anywhere;
+}
+
+.airp-studio-profile-actions {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  flex: none;
+}
+
+.airp-studio-profile-body {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.airp-studio-profile-card[data-disabled="true"] .airp-studio-profile-identity,
+.airp-studio-profile-card[data-disabled="true"] .airp-studio-profile-body {
+  opacity: 0.55;
+}
+
+.airp-studio-global-row {
+  margin-bottom: 0;
+  transition: background 0.14s ease, border-color 0.14s ease;
+}
+
+.airp-studio-global-row[data-disabled="true"] {
+  background: var(--dsw-alias-bg-module-platform);
+  border-color: var(--dsw-alias-border-l2);
+}
+
+.airp-studio-global-row-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 10px;
+}
+
+.airp-studio-global-row-head:hover {
+  background: var(--dsw-alias-interactive-bg-hover);
+}
+
+.airp-studio-global-row-head .airp-entry-open {
+  gap: 8px;
+  padding: 2px 0;
+}
+
+.airp-studio-global-row-title {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  min-width: 0;
+}
+
+.airp-studio-global-row-title strong {
+  font-size: 13px;
+  line-height: 20px;
+  font-weight: 500;
+  overflow-wrap: anywhere;
+}
+
+.airp-studio-global-row[data-disabled="true"] .airp-entry-open {
+  opacity: 0.58;
+}
+
+.airp-studio-global-row-body {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px 12px;
+  border-top: 0.5px solid var(--dsw-alias-border-l2);
+}
+
+.airp-studio-global-row-body .airp-field-hint {
+  margin-top: 0;
+}
 .airp-studio-trait-grid {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(min(100%, 200px), 1fr));

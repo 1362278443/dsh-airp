@@ -11,7 +11,7 @@ import {
   Tag,
 } from '@deepseek-ai/dsh-client-ui-primitives';
 import type {
-  CharacterAppearanceEntry,
+  GlobalCharacterAppearanceEntry,
   CharacterAppearanceFields,
   ReferenceImageEntry,
 } from '../../shared/images/index.js';
@@ -43,7 +43,7 @@ export function ReferenceLibraryPanel({ controller, onExtracted }: ReferenceLibr
   const [uploadName, setUploadName] = useState('');
   const [uploadGroup, setUploadGroup] = useState('');
   const [uploadTags, setUploadTags] = useState('');
-  const [profileDraft, setProfileDraft] = useState<CharacterAppearanceEntry | null>(null);
+  const [profileDraft, setProfileDraft] = useState<GlobalCharacterAppearanceEntry | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const nameId = useId();
   const groupId = useId();
@@ -261,6 +261,7 @@ export function ReferenceLibraryPanel({ controller, onExtracted }: ReferenceLibr
                               fields: result.fields,
                               referenceImageIds: [reference.id],
                               scope: 'global',
+                              enabled: controller.snapshot().settings?.globalAppearances[reference.name]?.enabled ?? true,
                               locked: true,
                               updatedAt: Date.now(),
                             });

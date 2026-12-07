@@ -2,7 +2,7 @@ import { useSyncExternalStore } from 'react';
 import { ApiFailure } from '../core/api.js';
 import type { ApiError, ModelSelection } from '../../shared/core/model.js';
 import type {
-  CharacterAppearanceEntry, CharacterAppearanceFields, CharAppearanceFloorDelta, GalleryRenderRecord,
+  CharacterAppearanceEntry, CharacterAppearanceFields, CharAppearanceFloorDelta, GalleryRenderRecord, GlobalCharacterAppearanceEntry,
   GenerationMeta, GenerateImageArgs, IllustrationSlot, ImageBackendKind, ImageJobStatus,
   ImageSettingsData, ReferenceImageEntry, SessionCharAppearanceBaseline,
 } from '../../shared/images/index.js';
@@ -12,7 +12,7 @@ export interface ImageSlotTarget extends ImageMessageTarget { slotId: string }
 export interface AppearanceDelta { messageId: string; candidateId: string; delta: CharAppearanceFloorDelta }
 export interface ImageSlotSnapshot extends ImageMessageTarget { sessionRevision: number; slots: IllustrationSlot[] }
 export interface AppearanceLayers {
-  global: Record<string, CharacterAppearanceEntry>;
+  global: Record<string, GlobalCharacterAppearanceEntry>;
   baseline: SessionCharAppearanceBaseline;
   deltas: AppearanceDelta[];
 }
