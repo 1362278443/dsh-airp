@@ -207,6 +207,9 @@ export function ImageSlotCard({
       <figure
         data-airp
         className={`airp-img-figure airp-img-size-${size}`}
+        style={current.width && current.height
+          ? { width: `min(100%, ${(current.width / current.height) * 75}dvh)` }
+          : undefined}
         data-image-slot={slot.id}
         data-image-status="ready"
       >

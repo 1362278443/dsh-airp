@@ -4,6 +4,7 @@ import { createServer } from 'node:http';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { dirname } from 'node:path';
+import sharp from 'sharp';
 
 const bundle = await build({
   entryPoints: ['tests/fixtures/image-client-browser.tsx'],
@@ -29,11 +30,16 @@ const bundle = await build({
   ],
 });
 
-// 240x320 clean SVG-like PNG placeholder so screenshots show realistic proportions too
-const png = Buffer.from(
-  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aP1sAAAAASUVORK5CYII=',
-  'base64',
-);
+const png = await sharp({ create: { width: 1, height: 1, channels: 4, background: '#348bad' } }).png().toBuffer();
+const imageShapes = {
+  portrait: { renderId: '3a095f2e-83f7-4c2f-9828-c80ca70e7f92', width: 832, height: 1216 },
+  landscape: { renderId: '3a095f2e-83f7-4c2f-9828-c80ca70e7f93', width: 1216, height: 832 },
+  square: { renderId: '3a095f2e-83f7-4c2f-9828-c80ca70e7f94', width: 1024, height: 1024 },
+};
+const rasters = new Map(await Promise.all(Object.values(imageShapes).map(async ({ renderId, width, height }) => [
+  renderId,
+  await sharp({ create: { width, height, channels: 4, background: '#348bad' } }).png().toBuffer(),
+])));
 
 const server = createServer((request, response) => {
   if (request.url === '/app.js') {
@@ -44,7 +50,8 @@ const server = createServer((request, response) => {
     response.end(bundle.outputFiles.find(file => file.path.endsWith('.css'))?.text ?? '');
   } else if (request.url === '/ordinary.png' || request.url.startsWith('/api/airp/generated-image')) {
     response.setHeader('Content-Type', 'image/png');
-    response.end(png);
+    const renderId = new URL(request.url, 'http://localhost').searchParams.get('id');
+    response.end(rasters.get(renderId) ?? png);
   } else {
     response.setHeader('Content-Type', 'text/html; charset=utf-8');
     response.end(
@@ -138,10 +145,42 @@ try {
   assert.ok(!(await page.locator('#message').innerText()).includes('private image prompt'));
 
   await page.evaluate(() => window.imageFixture.complete());
-  await page.waitForFunction(() => document.querySelector('#message [data-image-status="ready"] img')?.naturalWidth === 1);
+  await page.waitForFunction(() => document.querySelector('#message [data-image-status="ready"] img')?.naturalWidth === 832);
   // Pure image focus: no card header text or permanent button bar text in resting state!
   assert.equal((await card.innerText()).trim(), '');
   assert.equal(await card.evaluate(el => getComputedStyle(el.querySelector('.airp-img-hover-bar')).opacity), '0');
+
+  // Real portrait, landscape and square rasters fit both chat width and viewport height.
+  for (const viewport of [{ width: 1180, height: 920 }, { width: 390, height: 844 }]) {
+    await page.setViewportSize(viewport);
+    for (const [shape, { width, height }] of Object.entries(imageShapes)) {
+      await page.evaluate(shape => window.imageFixture.complete(shape), shape);
+      await page.waitForFunction(width => document.querySelector('#message [data-image-status="ready"] img')?.naturalWidth === width, width);
+      const layout = await card.evaluate(figure => {
+        const image = figure.querySelector('img');
+        const box = image.getBoundingClientRect();
+        const frame = figure.querySelector('.airp-img-frame').getBoundingClientRect();
+        const chat = document.querySelector('#message').getBoundingClientRect();
+        return {
+          width: box.width, height: box.height, left: box.left, right: box.right,
+          frameWidth: frame.width, frameHeight: frame.height,
+          chatWidth: chat.width, naturalHeight: image.naturalHeight,
+        };
+      });
+      assert.equal(layout.naturalHeight, height);
+      assert.ok(Math.abs(layout.height - layout.width * height / width) < 1, `${shape}: preserve the original aspect ratio`);
+      assert.ok(layout.width <= Math.min(540, layout.chatWidth) + 1, `${shape}: fit the selected chat width`);
+      assert.ok(layout.height <= viewport.height * .75 + 1, `${shape}: fit viewport height`);
+      assert.ok(layout.left >= -1 && layout.right <= viewport.width + 1, `${shape}: no horizontal overflow`);
+      assert.ok(Math.abs(layout.frameWidth - layout.width) < 1 && Math.abs(layout.frameHeight - layout.height) < 1, `${shape}: no square frame or clipping`);
+      if (process.env.AIRP_IMAGE_ASPECT_SCREENSHOTS && viewport.width === 1180) {
+        await card.screenshot({ path: `${process.env.AIRP_IMAGE_ASPECT_SCREENSHOTS}-${shape}.png` });
+      }
+    }
+  }
+  await page.setViewportSize({ width: 1180, height: 920 });
+  await page.evaluate(() => window.imageFixture.complete());
+  await page.waitForFunction(() => document.querySelector('#message [data-image-status="ready"] img')?.naturalWidth === 832);
 
   if (process.env.AIRP_IMAGE_SCREENSHOT) {
     await page.screenshot({ path: process.env.AIRP_IMAGE_SCREENSHOT, fullPage: true });

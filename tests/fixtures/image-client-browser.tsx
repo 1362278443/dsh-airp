@@ -18,7 +18,12 @@ import type { ResourceScreen } from '../../src/client/resources/resource-control
 import { styles } from '../../src/client/styles.js';
 
 const target = { sessionId: 'session', messageId: 'message', candidateId: 'candidate' };
-const renderId = '3a095f2e-83f7-4c2f-9828-c80ca70e7f92';
+let renderId = '3a095f2e-83f7-4c2f-9828-c80ca70e7f92';
+const imageShapes = {
+  portrait: { renderId, width: 832, height: 1216 },
+  landscape: { renderId: '3a095f2e-83f7-4c2f-9828-c80ca70e7f93', width: 1216, height: 832 },
+  square: { renderId: '3a095f2e-83f7-4c2f-9828-c80ca70e7f94', width: 1024, height: 1024 },
+};
 const ordinary: ImageAttachmentRef = {
   attachmentId: 'ordinary-image' as ImageAttachmentRef['attachmentId'],
   mediaType: 'image/png',
@@ -336,7 +341,9 @@ function App() {
 
 Object.assign(window, {
   imageFixture: {
-    complete: async () => {
+    complete: async (shape: keyof typeof imageShapes = 'portrait') => {
+      const image = imageShapes[shape];
+      renderId = image.renderId;
       jobs = [];
       slot = {
         ...slot,
@@ -350,8 +357,8 @@ Object.assign(window, {
             createdAt: 1,
             mediaType: 'image/png',
             bytes: 68,
-            width: 832,
-            height: 1216,
+            width: image.width,
+            height: image.height,
           },
         ],
       };

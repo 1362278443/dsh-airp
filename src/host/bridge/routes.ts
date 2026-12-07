@@ -40,6 +40,7 @@ import { deleteAssetWithNativeArchive } from '../storage/resource-deletion.js';
 import type { VariableWrite } from '../../shared/variables/variables.js';
 import { variableWriteResponse } from '../../shared/variables/variables.js';
 import { ImageService } from '../images/service.js';
+import { makeImageThumbnail } from '../images/raster.js';
 import { stringValue } from '../../shared/core/model.js';
 import {
   RESPONSE_HEADERS as headers,
@@ -113,14 +114,13 @@ export class Routes {
       if (thumbnail !== null && !size) throw new ContractError('无效的缩略图尺寸');
       const render = this.images.gallery.getRenderMeta(id), bytes = this.images.gallery.readRenderBytes(id);
       if (!render || !bytes) throw new ContractError('图片不存在', 'not-found');
-      const pngThumbnail = size && render.mediaType === 'image/png';
-      const etag = `"${pngThumbnail ? `thumb-square-${size}-` : ''}${contentHash(bytes)}"`;
-      const imageHeaders = { ...headers, 'Cache-Control': 'private, no-cache', 'Content-Type': render.mediaType, ETag: etag };
+      const etag = `"${size ? `thumb-fit-${size}-` : ''}${contentHash(bytes)}"`;
+      const imageHeaders = { ...headers, 'Cache-Control': 'private, no-cache', 'Content-Type': size ? 'image/png' : render.mediaType, ETag: etag };
       if (request.headers.get('If-None-Match')?.split(',').some(value => ['*', etag].includes(value.trim().replace(/^W\//, '')))) return new Response(null, { status: 304, headers: imageHeaders });
-      if (!pngThumbnail) return new Response(bytes, { headers: imageHeaders });
+      if (!size) return new Response(bytes, { headers: imageHeaders });
       let body = this.thumbnails.get(etag);
       if (body) this.thumbnails.delete(etag);
-      else { body = makeCoverThumbnail(bytes, size); this.thumbnailBytes += body.byteLength; }
+      else { body = await makeImageThumbnail(bytes, size); this.thumbnailBytes += body.byteLength; }
       this.thumbnails.set(etag, body);
       while (this.thumbnails.size > 64 || this.thumbnailBytes > 16 * 1024 * 1024) {
         const oldest = this.thumbnails.keys().next().value!; this.thumbnailBytes -= this.thumbnails.get(oldest)!.byteLength; this.thumbnails.delete(oldest);
