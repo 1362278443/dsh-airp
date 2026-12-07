@@ -60,7 +60,7 @@ test('Latent submits native weighted prompts, reports remote progress and downlo
   } finally { await http.dispose(); }
 });
 
-test('Latent prepends configured positivePrefix and negativePrefix before weight conversion', async () => {
+test('Latent applies configured positivePrefix, positiveSuffix and negativePrefix before weight conversion', async () => {
   let submitted: Record<string, unknown> | undefined;
   const http = await httpFixture(async (req, res) => {
     if (req.url === '/api/generate/status') json(res, { workersOnline: 1, queued: 0 });
@@ -69,8 +69,8 @@ test('Latent prepends configured positivePrefix and negativePrefix before weight
     else assert.fail('Unexpected request: ' + req.method + ' ' + req.url);
   });
   try {
-    await new LatentBackend(config, secret, http.url, 1).generate({ prompt: '1.2::harbor::', negative: 'fog', positivePrefix: 'masterpiece', negativePrefix: 'lowres', signal: signal() });
-    assert.equal(submitted?.prompt, 'masterpiece, (harbor:1.2)');
+    await new LatentBackend(config, secret, http.url, 1).generate({ prompt: '1.2::harbor::', negative: 'fog', positivePrefix: 'watercolor', positiveSuffix: 'masterpiece', negativePrefix: 'lowres', signal: signal() });
+    assert.equal(submitted?.prompt, 'watercolor, (harbor:1.2), masterpiece');
     assert.equal(submitted?.negativePrompt, 'lowres, fog');
   } finally { await http.dispose(); }
 });

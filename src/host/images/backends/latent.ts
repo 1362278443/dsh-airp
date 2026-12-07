@@ -58,7 +58,7 @@ function generationBody(config: LatentConfig, input: ImageGenerateInput) {
   if (input.referenceImages?.length) throw new ImageBackendError('invalid_args', 'Latent does not support reference images');
   if (input.characters?.length) throw new ImageBackendError('invalid_args', 'Latent does not support character-specific prompts');
   if (typeof input.prompt !== 'string' || !input.prompt.trim() || (input.negative !== undefined && typeof input.negative !== 'string')) throw new ImageBackendError('invalid_args', 'Latent prompt must be non-empty text');
-  const prompt = convertWeights([input.positivePrefix, input.prompt].map(value => value?.trim()).filter(Boolean).join(', '), 'comfyui');
+  const prompt = convertWeights([input.positivePrefix, input.prompt, input.positiveSuffix].map(value => value?.trim()).filter(Boolean).join(', '), 'comfyui');
   const negativePrompt = convertWeights([input.negativePrefix, input.negative].map(value => value?.trim()).filter(Boolean).join(', '), 'comfyui');
   if (!prompt.length || prompt.length > 2000) throw new ImageBackendError('invalid_args', 'Latent prompt must contain 1–2000 characters after weight conversion');
   if (negativePrompt.length > 2000) throw new ImageBackendError('invalid_args', 'Latent negative prompt must contain at most 2000 characters after weight conversion');

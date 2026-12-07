@@ -42,7 +42,7 @@ export class GalleryStore {
   listGallery({ characterId, query }: { characterId?: string; query?: string } = {}): GalleryRenderRecord[] {
     if (characterId) assertSafeImageId(characterId);
     const search = query?.trim().toLocaleLowerCase();
-    return this.records().filter(r => (!characterId || r.characterId === characterId) && (!search || [r.characterName, r.meta.prompt, r.meta.model].join(' ').toLocaleLowerCase().includes(search))).sort((a, b) => b.createdAt - a.createdAt);
+    return this.records().filter(r => (!characterId || r.characterId === characterId) && (!search || [r.characterName, r.meta.prompt, r.meta.model, r.meta.presetName ?? ''].join(' ').toLocaleLowerCase().includes(search))).sort((a, b) => b.createdAt - a.createdAt);
   }
   async deleteRenders(renderIds: string[]): Promise<void> {
     renderIds.forEach(assertSafeImageId);

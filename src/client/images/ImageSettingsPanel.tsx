@@ -19,7 +19,6 @@ import type {
   ImageSettingsData,
   NaiPlanConfig,
   OpenAiImageChannelConfig,
-  PromptPrefixPreset,
 } from '../../shared/images/index.js';
 import { useImageState, type ImageController } from './image-controller.js';
 import { SelectMenu, type SelectOption } from '../ui/SelectMenu.js';
@@ -243,8 +242,7 @@ export function useImageSettingsDraft(controller: ImageController): ImageSetting
   }, [state.settings, dirty]);
 
   const updateDraft = (patch: Partial<ImageSettingsData>) => {
-    if (!draft) return;
-    setDraft({ ...draft, ...patch });
+    setDraft(prev => (prev ? { ...prev, ...patch } : prev));
     setDirty(true);
     setSaved(false);
   };
@@ -430,7 +428,6 @@ export function ImageSettingsPanel({
       name: '新建生图方案',
       endpointId: draft.nai.endpoints[0]?.id ?? '',
       model: 'nai-diffusion-4-5-full',
-      artistId: draft.nai.artistPresets[0]?.id ?? '',
       width: 832,
       height: 1216,
       steps: 28,
@@ -480,14 +477,13 @@ export function ImageSettingsPanel({
 
   const addOnline = () => {
     const id = crypto.randomUUID();
-    const isGemini = draft.activeBackend === 'gemini';
     const channel: OpenAiImageChannelConfig = {
       id,
-      name: isGemini ? '新建 Gemini 渠道' : '新建 OpenAI 渠道',
-      protocol: isGemini ? 'gemini' : 'openai-images',
-      baseUrl: isGemini ? 'https://generativelanguage.googleapis.com/v1beta' : 'https://api.openai.com/v1',
-      model: isGemini ? 'gemini-2.5-flash-image' : 'gpt-image-1',
-      authMode: isGemini ? 'x-goog-api-key' : 'bearer',
+      name: '新建渠道',
+      protocol: 'openai-images',
+      baseUrl: 'https://api.openai.com/v1',
+      model: 'gpt-image-1',
+      authMode: 'bearer',
       width: 1024,
       height: 1024,
       quality: 'auto',
@@ -495,30 +491,12 @@ export function ImageSettingsPanel({
     };
     updateDraft({
       onlineChannels: [...draft.onlineChannels, channel],
-      activeOnlineChannelId: draft.activeOnlineChannelId || id,
+      activeOnlineChannelId: id,
+      activeBackend: 'openai-images',
     });
     setOpenCards(prev => ({ ...prev, [`online:${id}`]: true }));
   };
 
-  const updatePrefixPreset = (id: string, patch: Partial<PromptPrefixPreset>) =>
-    updateDraft({
-      promptPrefixPresets: draft.promptPrefixPresets.map(preset => (preset.id === id ? { ...preset, ...patch } : preset)),
-    });
-
-  const addPrefixPreset = () => {
-    const id = crypto.randomUUID();
-    const preset: PromptPrefixPreset = {
-      id,
-      name: `前后缀预设 ${draft.promptPrefixPresets.length + 1}`,
-      positivePrefix: '',
-      negativePrefix: '',
-    };
-    updateDraft({
-      promptPrefixPresets: [...draft.promptPrefixPresets, preset],
-      activePromptPrefixPresetId: draft.activePromptPrefixPresetId || id,
-    });
-    setOpenCards(prev => ({ ...prev, [`prefix:${id}`]: true }));
-  };
 
   const saveStatus: SaveStatus = saving ? 'saving' : dirty ? 'dirty' : saved ? 'saved' : 'idle';
 
@@ -658,6 +636,26 @@ export function ImageSettingsPanel({
             </div>
           </div>
 
+          <div className="airp-setting">
+            <div className="airp-setting-text">
+              <span className="airp-setting-title">提示词前后缀预设</span>
+              <span className="airp-setting-desc">对全部生图服务统一生效的画风与质量前后缀，可在「配图预设」中编辑与管理。</span>
+            </div>
+            <div className="airp-global-settings-control">
+              <SelectMenu
+                ariaLabel="提示词前后缀预设"
+                disabled={formDisabled}
+                align="end"
+                value={draft.activePromptPrefixPresetId}
+                options={[
+                  { value: '', label: '不使用' },
+                  ...draft.promptPrefixPresets.map(preset => ({ value: preset.id, label: preset.name || '未命名预设' })),
+                ]}
+                onChange={activePromptPrefixPresetId => updateDraft({ activePromptPrefixPresetId })}
+              />
+            </div>
+          </div>
+
           <div className="airp-setting-toggle">
             <div className="airp-setting-text">
               <span className="airp-setting-title">结合当前故事变量</span>
@@ -724,157 +722,6 @@ export function ImageSettingsPanel({
       <section className="airp-studio-group">
         <div className="airp-studio-group-head">
           <div>
-            <h3>提示词前后缀预设</h3>
-            <p>全局共享、适用于所有生图后端；可保存多套正面 / 负面提示词前缀并随时切换。</p>
-          </div>
-          <Button
-            size="sm"
-            variant="outline"
-            disabled={formDisabled}
-            icon={<IconPlusOutlineRegular size={14} />}
-            onClick={addPrefixPreset}
-          >
-            新建预设
-          </Button>
-        </div>
-
-        <div className="airp-studio-card airp-studio-stack">
-          <div className="airp-studio-bar">
-            <div className="airp-studio-bar-select">
-              <span className="airp-studio-label">当前启用前后缀预设</span>
-              <SelectMenu
-                ariaLabel="当前启用前后缀预设"
-                disabled={formDisabled}
-                value={draft.activePromptPrefixPresetId}
-                options={[
-                  { value: '', label: '不使用' },
-                  ...draft.promptPrefixPresets.map(preset => ({ value: preset.id, label: preset.name || '未命名预设' })),
-                ]}
-                onChange={activePromptPrefixPresetId => updateDraft({ activePromptPrefixPresetId })}
-              />
-            </div>
-          </div>
-
-          {draft.promptPrefixPresets.length === 0 ? (
-            <p className="airp-setting-desc">
-              暂无已保存预设，点击右上角「新建预设」可保存多套正面 / 负面提示词前缀，切换生图后端时自动共享。
-            </p>
-          ) : (
-            <div className="airp-studio-entry-list">
-              {draft.promptPrefixPresets.map(preset => {
-                const cardKey = `prefix:${preset.id}`;
-                const isOpen = openCards[cardKey] ?? preset.id === draft.activePromptPrefixPresetId;
-                const isCurrent = preset.id === draft.activePromptPrefixPresetId;
-                const summary = [
-                  preset.positivePrefix.trim() ? `Positive: ${preset.positivePrefix.trim()}` : '',
-                  preset.negativePrefix.trim() ? `Negative: ${preset.negativePrefix.trim()}` : '',
-                ]
-                  .filter(Boolean)
-                  .join(' · ');
-                return (
-                  <div key={preset.id} className="airp-entry airp-studio-entry">
-                    <div className="airp-entry-head">
-                      <button
-                        type="button"
-                        className="airp-entry-open"
-                        aria-expanded={isOpen}
-                        onClick={() => setOpenCards(prev => ({ ...prev, [cardKey]: !isOpen }))}
-                      >
-                        <IconChevronRightOutlineRegular
-                          size={14}
-                          className={isOpen ? 'airp-studio-chevron-open' : undefined}
-                        />
-                        <div className="airp-entry-identity">
-                          <span className="airp-entry-title">{preset.name || '未命名预设'}</span>
-                          <span className="airp-entry-subtitle">{summary || '尚未填写前后缀内容'}</span>
-                        </div>
-                      </button>
-                      {isCurrent && <Tag tone="info">当前启用</Tag>}
-                      <Button
-                        size="sm"
-                        variant="ghost"
-                        title="复制预设"
-                        aria-label={`复制 ${preset.name}`}
-                        disabled={formDisabled}
-                        icon={<IconCopyOutlineRegular size={14} />}
-                        onClick={() => {
-                          const id = crypto.randomUUID();
-                          updateDraft({
-                            promptPrefixPresets: [
-                              ...draft.promptPrefixPresets,
-                              { ...preset, id, name: `${preset.name || '未命名预设'}（副本）` },
-                            ],
-                          });
-                          setOpenCards(prev => ({ ...prev, [`prefix:${id}`]: true }));
-                        }}
-                      />
-                      <Button
-                        size="sm"
-                        variant="ghost"
-                        title="删除预设"
-                        aria-label={`删除 ${preset.name}`}
-                        disabled={formDisabled}
-                        icon={<IconTrashOutlineRegular size={14} />}
-                        onClick={() => {
-                          const promptPrefixPresets = draft.promptPrefixPresets.filter(item => item.id !== preset.id);
-                          updateDraft({
-                            promptPrefixPresets,
-                            activePromptPrefixPresetId:
-                              draft.activePromptPrefixPresetId === preset.id ? '' : draft.activePromptPrefixPresetId,
-                          });
-                        }}
-                      />
-                    </div>
-
-                    {isOpen && (
-                      <div className="airp-entry-form airp-studio-stack">
-                        <LabeledInput
-                          label="预设名称"
-                          value={preset.name}
-                          disabled={formDisabled}
-                          onChange={name => updatePrefixPreset(preset.id, { name })}
-                        />
-                        <div className="airp-resource-fields">
-                          <div className="airp-studio-field">
-                            <label className="airp-studio-label" htmlFor={`prefix-pos-${preset.id}`}>
-                              正面提示词前缀（Positive Prompt，可选）
-                            </label>
-                            <textarea
-                              id={`prefix-pos-${preset.id}`}
-                              rows={2}
-                              disabled={formDisabled}
-                              placeholder="每次生图自动拼接在正面提示词最前面，例如：masterpiece, best quality"
-                              value={preset.positivePrefix}
-                              onChange={event => updatePrefixPreset(preset.id, { positivePrefix: event.target.value })}
-                            />
-                          </div>
-                          <div className="airp-studio-field">
-                            <label className="airp-studio-label" htmlFor={`prefix-neg-${preset.id}`}>
-                              负面提示词前缀（Negative Prompt，可选）
-                            </label>
-                            <textarea
-                              id={`prefix-neg-${preset.id}`}
-                              rows={2}
-                              disabled={formDisabled}
-                              placeholder="每次生图自动拼接在负面提示词最前面，例如：lowres, bad anatomy, watermark（NovelAI V5 Medium 锁定官方默认负面词）"
-                              value={preset.negativePrefix}
-                              onChange={event => updatePrefixPreset(preset.id, { negativePrefix: event.target.value })}
-                            />
-                          </div>
-                        </div>
-                      </div>
-                    )}
-                  </div>
-                );
-              })}
-            </div>
-          )}
-        </div>
-      </section>
-
-      <section className="airp-studio-group">
-        <div className="airp-studio-group-head">
-          <div>
             <h3>绘图服务与方案</h3>
             <p>选择用于生成图片的绘图服务，并配置对应的连接地址、密钥与画面尺寸。</p>
           </div>
@@ -891,22 +738,21 @@ export function ImageSettingsPanel({
                 ariaLabel="生图后端"
                 disabled={formDisabled}
                 align="end"
-                value={draft.activeBackend}
+                value={draft.activeBackend === 'openai-images' || draft.activeBackend === 'gemini' ? 'online' : draft.activeBackend}
                 options={[
                   { value: 'nai', label: 'NovelAI' },
                   { value: 'latent', label: 'Latent' },
                   { value: 'comfyui', label: 'ComfyUI' },
-                  { value: 'openai-images', label: 'OpenAI' },
-                  { value: 'gemini', label: 'Gemini' },
+                  { value: 'online', label: '在线渠道' },
                 ]}
                 onChange={value => {
-                  const activeBackend = value as ImageSettingsData['activeBackend'];
-                  const channel = draft.onlineChannels.find(item =>
-                    activeBackend === 'openai-images'
-                      ? item.protocol === 'openai-images'
-                      : activeBackend === 'gemini' && item.protocol !== 'openai-images',
-                  );
-                  updateDraft({ activeBackend, ...(channel ? { activeOnlineChannelId: channel.id } : {}) });
+                  if (value === 'online') {
+                    const channel = draft.onlineChannels.find(item => item.id === draft.activeOnlineChannelId) ?? draft.onlineChannels[0];
+                    updateDraft({
+                      activeBackend: channel && channel.protocol !== 'openai-images' ? 'gemini' : 'openai-images',
+                      activeOnlineChannelId: channel?.id ?? '',
+                    });
+                  } else updateDraft({ activeBackend: value as ImageSettingsData['activeBackend'] });
                 }}
               />
             </div>
@@ -1245,19 +1091,6 @@ export function ImageSettingsPanel({
                               })}
                             />
                           )}
-                          <div className="airp-studio-field">
-                            <span className="airp-studio-label">画风预设</span>
-                            <SelectMenu
-                              ariaLabel="画风预设"
-                              disabled={formDisabled}
-                              value={plan.artistId}
-                              options={[
-                                { value: '', label: '不使用画风预设' },
-                                ...draft.nai.artistPresets.map(artist => ({ value: artist.id, label: artist.name })),
-                              ]}
-                              onChange={artistId => updatePlan(plan.id, { artistId })}
-                            />
-                          </div>
                           <div className="airp-studio-field">
                             <span className="airp-studio-label">画面构思预设</span>
                             <SelectMenu
@@ -1881,12 +1714,14 @@ export function ImageSettingsPanel({
                       icon={<IconTrashOutlineRegular size={14} />}
                       onClick={() => {
                         const onlineChannels = draft.onlineChannels.filter(item => item.id !== channel.id);
+                        const isActive = draft.activeOnlineChannelId === channel.id;
+                        const nextChannel = isActive ? onlineChannels[0] : undefined;
                         updateDraft({
                           onlineChannels,
-                          activeOnlineChannelId:
-                            draft.activeOnlineChannelId === channel.id
-                              ? (onlineChannels[0]?.id ?? '')
-                              : draft.activeOnlineChannelId,
+                          ...(isActive ? {
+                            activeOnlineChannelId: nextChannel?.id ?? '',
+                            activeBackend: nextChannel && nextChannel.protocol !== 'openai-images' ? 'gemini' : 'openai-images',
+                          } : {}),
                         });
                       }}
                     />

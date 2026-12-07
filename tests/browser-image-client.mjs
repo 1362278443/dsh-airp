@@ -257,18 +257,22 @@ try {
     return Boolean(connection.compareDocumentPosition(plan) & Node.DOCUMENT_POSITION_FOLLOWING);
   }), 'NovelAI connections precede generation plans');
 
-  // Tab 2: 配图预设 (unified AIRP preset guidance + configurable dynamic templates + NovelAI artist presets)
+  // Tab 2: 配图预设 (unified AIRP preset guidance + configurable dynamic templates + shared prompt prefix presets)
   await studio.getByRole('tab', { name: '配图预设', exact: true }).click();
   await studio.getByRole('button', { name: '打开预设库', exact: true }).waitFor();
   assert.equal(await studio.getByText('Model default', { exact: true }).count(), 0);
   await studio.getByRole('button', { name: /生图运行约束/ }).click();
   await studio.getByLabel('运行约束模板', { exact: true }).fill('MODE={{task}}');
-  await studio.getByRole('button', { name: '新建画风预设', exact: true }).click();
-  await studio.getByLabel('画风名称', { exact: true }).first().fill('水彩画风');
-  await studio.getByLabel('画风提示词（Positive）', { exact: true }).fill('watercolor, soft lighting');
-  await studio.getByLabel('Quality Tags（留空用模型默认）', { exact: true }).fill('masterpiece');
-  await studio.getByLabel('Negative Prompt（留空用模型默认）', { exact: true }).fill('blurry');
-
+  await studio.getByRole('button', { name: '新建前后缀预设', exact: true }).click();
+  await studio.getByLabel('预设名称', { exact: true }).first().fill('水彩画风');
+  await studio.getByLabel('正面提示词前缀（Positive Prefix，可选）', { exact: true }).first().fill('watercolor, soft lighting');
+  await studio.getByLabel('正面提示词后缀 / Quality Tags（Positive Suffix，可选）', { exact: true }).first().fill('masterpiece');
+  await studio.getByLabel('负面提示词前缀（Negative Prompt，可选）', { exact: true }).first().fill('lowres, bad anatomy');
+  await studio.getByRole('button', { name: '新建前后缀预设', exact: true }).click();
+  await studio.getByLabel('预设名称', { exact: true }).nth(1).fill('电影写实');
+  await studio.getByLabel('正面提示词前缀（Positive Prefix，可选）', { exact: true }).nth(1).fill('cinematic photo');
+  await studio.getByLabel('正面提示词后缀 / Quality Tags（Positive Suffix，可选）', { exact: true }).nth(1).fill('8k');
+  await assertUnifiedFontsAndNoClipping(page, '#studio');
   // Tab 1: 生图设置 (shared draft preserved across tabs! ComfyUI catalog + Online Gemini save)
   await studio.getByRole('tab', { name: '生图设置', exact: true }).click();
   await studio.getByRole('checkbox', { name: '生图构图词典', exact: true }).check();
@@ -305,17 +309,9 @@ try {
   await selectMenuOption(page, studio, 'Sampler（采样器）', 'DPM++ 2M SDE');
   await selectMenuOption(page, studio, 'Noise Schedule', 'Polyexponential');
   await studio.getByLabel('Steps（步数）', { exact: true }).fill('30');
-  await selectMenuOption(page, studio, '画风预设', '水彩画风');
+  // Switch active shared prompt prefix preset from the aligned global settings dropdown
+  await selectMenuOption(page, studio, '提示词前后缀预设', '电影写实', ['不使用', '水彩画风', '电影写实']);
   await assertUnifiedFontsAndNoClipping(page, '#studio');
-  // Global shared prompt prefix presets (multiple presets + active switcher)
-  await studio.getByRole('button', { name: '新建预设', exact: true }).click();
-  await studio.getByLabel('预设名称', { exact: true }).first().fill('日系厚涂');
-  await studio.getByLabel('正面提示词前缀（Positive Prompt，可选）', { exact: true }).first().fill('masterpiece, best quality');
-  await studio.getByLabel('负面提示词前缀（Negative Prompt，可选）', { exact: true }).first().fill('lowres, bad anatomy');
-  await studio.getByRole('button', { name: '新建预设', exact: true }).click();
-  await studio.getByLabel('预设名称', { exact: true }).nth(1).fill('电影写实');
-  await studio.getByLabel('正面提示词前缀（Positive Prompt，可选）', { exact: true }).nth(1).fill('cinematic photo');
-  await selectMenuOption(page, studio, '当前启用前后缀预设', '电影写实', ['不使用', '日系厚涂', '电影写实']);
   await studio.screenshot({ path: '/tmp/airp-novelai-desktop.png' });
   await page.setViewportSize({ width: 390, height: 920 });
   await assertUnifiedFontsAndNoClipping(page, '#studio');
@@ -337,34 +333,77 @@ try {
   assert.ok(listId);
   assert.equal(await studio.locator(`datalist[id="${listId}"] option[value="checkpoint.safetensors"]`).count(), 1);
 
-  await selectMenuOption(page, studio, '生图后端', 'OpenAI');
+  await selectMenuOption(page, studio, '生图后端', '在线渠道');
   await studio.getByRole('button', { name: '添加在线渠道', exact: true }).click();
   await selectMenuOption(page, studio, '协议', 'Gemini 原生接口');
+  const onlineEntries = studio.locator('.airp-studio-backend-body .airp-studio-entry');
+  await onlineEntries.nth(0).getByLabel('渠道名称', { exact: true }).fill('Gemini 主站');
+  await onlineEntries.nth(0).getByLabel('服务地址（Base URL）', { exact: true }).fill('https://generativelanguage.googleapis.com/v1beta');
+  await onlineEntries.nth(0).getByLabel('模型名称', { exact: true }).fill('gemini-2.5-flash-image');
   assert.equal(await studio.getByRole('button', { name: '保存并测试连接', exact: true }).count(), 0);
   await assertUnifiedFontsAndNoClipping(page, '#studio');
   await studio.getByRole('button', { name: '保存设置', exact: true }).click();
   await studio.locator('.airp-editor-footer-status').getByText('已保存', { exact: true }).waitFor();
   assert.equal(await page.evaluate(() => window.imageFixture.settings().activeBackend), 'gemini');
-  assert.deepEqual(await page.evaluate(() => window.imageFixture.settings().nai.artistPresets.map(({ name, prompt, quality, negative }) => ({ name, prompt, quality, negative }))), [
-    { name: '水彩画风', prompt: 'watercolor, soft lighting', quality: 'masterpiece', negative: 'blurry' },
-  ]);
   assert.deepEqual(await page.evaluate(() => {
-    const { model, sampler, noiseSchedule, steps, smea, smeaDyn, artistId } = window.imageFixture.settings().nai.plans[0];
-    return { model, sampler, noiseSchedule, steps, smea, smeaDyn, artistName: window.imageFixture.settings().nai.artistPresets.find(preset => preset.id === artistId)?.name };
-  }), { model: 'nai-diffusion-4-5-curated', sampler: 'k_dpmpp_2m_sde', noiseSchedule: 'polyexponential', steps: 30, smea: false, smeaDyn: false, artistName: '水彩画风' });
+    const { model, sampler, noiseSchedule, steps, smea, smeaDyn } = window.imageFixture.settings().nai.plans[0];
+    return { model, sampler, noiseSchedule, steps, smea, smeaDyn };
+  }), { model: 'nai-diffusion-4-5-curated', sampler: 'k_dpmpp_2m_sde', noiseSchedule: 'polyexponential', steps: 30, smea: false, smeaDyn: false });
   assert.deepEqual(await page.evaluate(() => {
     const { promptPrefixPresets, activePromptPrefixPresetId } = window.imageFixture.settings();
     return {
       activeName: promptPrefixPresets.find(preset => preset.id === activePromptPrefixPresetId)?.name,
-      presets: promptPrefixPresets.map(({ name, positivePrefix, negativePrefix }) => ({ name, positivePrefix, negativePrefix })),
+      presets: promptPrefixPresets.map(({ name, positivePrefix, positiveSuffix, negativePrefix }) => ({ name, positivePrefix, positiveSuffix, negativePrefix })),
     };
   }), {
     activeName: '电影写实',
     presets: [
-      { name: '日系厚涂', positivePrefix: 'masterpiece, best quality', negativePrefix: 'lowres, bad anatomy' },
-      { name: '电影写实', positivePrefix: 'cinematic photo', negativePrefix: '' },
+      { name: '水彩画风', positivePrefix: 'watercolor, soft lighting', positiveSuffix: 'masterpiece', negativePrefix: 'lowres, bad anatomy' },
+      { name: '电影写实', positivePrefix: 'cinematic photo', positiveSuffix: '8k', negativePrefix: '' },
     ],
   });
+
+  const geminiId = await page.evaluate(() => window.imageFixture.settings().activeOnlineChannelId);
+  assert.equal((await studio.getByRole('combobox', { name: '生图后端', exact: true }).textContent()).trim(), '在线渠道');
+  await studio.getByRole('button', { name: '添加在线渠道', exact: true }).click();
+  await onlineEntries.nth(1).getByLabel('渠道名称', { exact: true }).fill('OpenAI 主站');
+  await selectMenuOption(page, onlineEntries.nth(1), '协议', 'OpenAI 生图接口');
+  await studio.getByRole('button', { name: '保存设置', exact: true }).click();
+  await studio.locator('.airp-editor-footer-status').getByText('已保存', { exact: true }).waitFor();
+  const openaiId = await page.evaluate(() => window.imageFixture.settings().activeOnlineChannelId);
+  assert.notEqual(openaiId, geminiId);
+  assert.deepEqual(await page.evaluate(() => window.imageFixture.settings().onlineChannels.map(({ id, name, protocol }) => ({ id, name, protocol }))), [
+    { id: geminiId, name: 'Gemini 主站', protocol: 'gemini' },
+    { id: openaiId, name: 'OpenAI 主站', protocol: 'openai-images' },
+  ]);
+  assert.equal(await page.evaluate(() => window.imageFixture.settings().activeBackend), 'openai-images');
+  await selectMenuOption(page, studio, '生图后端', 'ComfyUI');
+  await selectMenuOption(page, studio, '生图后端', '在线渠道');
+  assert.equal((await studio.getByRole('combobox', { name: '当前渠道', exact: true }).textContent()).trim(), 'OpenAI 主站');
+  assert.equal(await onlineEntries.count(), 2);
+  await selectMenuOption(page, studio, '当前渠道', 'Gemini 主站');
+  await selectMenuOption(page, onlineEntries.nth(0), '协议', 'Gemini 对话兼容接口');
+  await studio.getByRole('button', { name: '保存设置', exact: true }).click();
+  await studio.locator('.airp-editor-footer-status').getByText('已保存', { exact: true }).waitFor();
+  assert.equal(await page.evaluate(() => window.imageFixture.settings().activeOnlineChannelId), geminiId);
+  assert.equal(await page.evaluate(() => window.imageFixture.settings().activeBackend), 'gemini');
+  assert.equal(await page.evaluate(() => window.imageFixture.settings().onlineChannels[0].protocol), 'gemini-chat');
+  assert.equal((await studio.getByRole('combobox', { name: '生图后端', exact: true }).textContent()).trim(), '在线渠道');
+  await studio.getByRole('button', { name: '删除 Gemini 主站', exact: true }).click();
+  await studio.getByRole('button', { name: '保存设置', exact: true }).click();
+  await studio.locator('.airp-editor-footer-status').getByText('已保存', { exact: true }).waitFor();
+  assert.equal(await page.evaluate(() => window.imageFixture.settings().activeOnlineChannelId), openaiId);
+  assert.equal(await page.evaluate(() => window.imageFixture.settings().activeBackend), 'openai-images');
+  await studio.getByRole('button', { name: '删除 OpenAI 主站', exact: true }).click();
+  await studio.getByRole('button', { name: '保存设置', exact: true }).click();
+  await studio.locator('.airp-editor-footer-status').getByText('已保存', { exact: true }).waitFor();
+  assert.equal(await page.evaluate(() => window.imageFixture.settings().activeOnlineChannelId), '');
+  assert.equal(await onlineEntries.count(), 0);
+  assert.equal(await studio.getByRole('combobox', { name: '当前渠道', exact: true }).isDisabled(), true);
+  await studio.getByRole('button', { name: '添加在线渠道', exact: true }).click();
+  await studio.getByRole('button', { name: '保存设置', exact: true }).click();
+  await studio.locator('.airp-editor-footer-status').getByText('已保存', { exact: true }).waitFor();
+  const finalOnlineId = await page.evaluate(() => window.imageFixture.settings().activeOnlineChannelId);
   const savedFooter = studio.locator('.airp-studio-footer');
   assert.equal(await savedFooter.getByRole('button').count(), 0, 'saved state has no disabled actions');
   assert.equal(await savedFooter.locator('svg').count(), 1, 'saved state shows one checkmark');
@@ -578,6 +617,8 @@ try {
   await planCard.waitFor({ state: 'hidden' });
 
   await page.reload();
+  assert.equal(await page.evaluate(() => window.imageFixture.settings().activeOnlineChannelId), finalOnlineId);
+  assert.equal((await studio.getByRole('combobox', { name: '生图后端', exact: true }).textContent()).trim(), '在线渠道');
   await studio.getByRole('checkbox', { name: '生图构图词典', exact: true }).waitFor();
   assert.equal(await studio.getByRole('checkbox', { name: '生图构图词典', exact: true }).isChecked(), true, 'image worldbook selection persists across reload');
   assert.equal(await studio.getByRole('checkbox', { name: '主对话全局设定', exact: true }).isChecked(), false);

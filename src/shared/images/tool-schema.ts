@@ -164,12 +164,11 @@ export const DEFAULT_IMAGE_SETTINGS: ImageSettingsData = {
   nai: {
     endpoints: [{ id: 'nai-official', name: 'NovelAI official', url: 'https://image.novelai.net', builtin: true, concurrency: 1, hasKey: false }],
     plans: [{
-      id: 'nai-default', name: 'NovelAI 4.5', endpointId: 'nai-official', model: 'nai-diffusion-4-5-full', artistId: '',
+      id: 'nai-default', name: 'NovelAI 4.5', endpointId: 'nai-official', model: 'nai-diffusion-4-5-full',
       width: 832, height: 1216, steps: 28, scale: 5, cfgRescale: 0, sampler: 'k_euler_ancestral', noiseSchedule: 'karras',
       vibeIds: [], promptPresetId: '',
     }],
     activePlanId: 'nai-default',
-    artistPresets: [],
   },
   comfyui: { url: 'http://127.0.0.1:8188', authMode: 'none', workflows: [], activeWorkflowId: '' },
   latent: { resolution: 'portrait', steps: 8, sampler: 'euler', scheduler: 'sgm_uniform', promptPresetId: '' },

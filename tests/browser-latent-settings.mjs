@@ -55,6 +55,10 @@ async function selectMenuOption(page, scope, ariaLabel, optionLabel, optionLabel
   for (const label of optionLabels) {
     await expect(menu.getByText(label, { exact: true }).first()).toBeVisible();
   }
+  if (ariaLabel === '生图后端') {
+    await expect(menu.getByText('OpenAI', { exact: true })).toHaveCount(0);
+    await expect(menu.getByText('Gemini', { exact: true })).toHaveCount(0);
+  }
   await menu.getByText(optionLabel, { exact: true }).first().click();
 }
 
@@ -107,7 +111,7 @@ try {
   page.on('pageerror', error => errors.push(error.message));
   await page.goto(`http://127.0.0.1:${server.address().port}/?latent-settings=1`);
   const studio = page.locator('#studio');
-  await selectMenuOption(page, studio, '生图后端', 'Latent', ['NovelAI', 'Latent', 'ComfyUI', 'OpenAI', 'Gemini']);
+  await selectMenuOption(page, studio, '生图后端', 'Latent', ['NovelAI', 'Latent', 'ComfyUI', '在线渠道']);
   const backendCard = studio.locator('.airp-studio-backend-card');
   const latentCard = backendCard.locator('.airp-studio-backend-body > .airp-studio-stack');
   await expect(latentCard.getByRole('heading', { name: 'Latent 连接', exact: true })).toBeVisible();

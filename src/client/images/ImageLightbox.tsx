@@ -196,10 +196,10 @@ export function ImageLightbox({
                     <dt>画面尺寸</dt>
                     <dd>{meta.width} × {meta.height}</dd>
                   </div>
-                  {meta.artistName && (
+                  {meta.presetName && (
                     <div>
-                      <dt>画风预设</dt>
-                      <dd>{meta.artistName}</dd>
+                      <dt>提示词预设</dt>
+                      <dd>{meta.presetName}</dd>
                     </div>
                   )}
                   {meta.seed !== undefined && (

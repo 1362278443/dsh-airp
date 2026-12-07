@@ -210,9 +210,9 @@ export interface CharacterAppearanceFields {
 所有渠道实现统一接口 `ImageBackendAdapter`，提交前自动执行跨后端权重语法转换（`{tag}` / `1.2::tag::` ↔ `(tag:1.2)`）与 `dedupeTags` 语义去重：
 
 1. **NovelAI 4.5 / V5**
-   - 方案库（`plans[]`）：接入点引用 + 模型 + 画师串引用 + 采样参数 + 勾选 Vibe + 固定尺寸 + 绑定提示词预设。
+   - 方案库（`plans[]`）：接入点引用 + 模型 + 采样参数 + 勾选 Vibe + 固定尺寸 + 绑定提示词预设。
    - 多接入点库（`endpoints[]`）：内置只读官方入口 + 第三方兼容站，每接入点独立并发上限（1–4）与独立闸门冷却。
-   - 画风预设库（`artistPresets[]`）：仅保留用户自定义预设，可编辑或复制；正向拼装顺序 `画风描述词 → 画面 prompt → 画质补充词`，画质与排除词留空时使用模型默认词。不选择画风时也使用模型默认词；V5 Full Medium 遵循官方锁参；4.5/V5 支持原生 `v4_prompt.char_captions`；V5 跳过 Vibe 但保留勾选。
+   - 全局提示词前后缀预设（`promptPrefixPresets[]` + `activePromptPrefixPresetId`）：与全部后端共享，正向拼装顺序 `正面前缀 → 画面 prompt → 正面后缀（NAI 留空用模型默认 Quality Tags）`，负面拼装顺序 `负面提示词前缀 → 模型默认负面词 → input.negative`；V5 Full Medium 遵循官方锁参；4.5/V5 支持原生 `v4_prompt.char_captions`；V5 跳过 Vibe 但保留勾选。
    - 模型、采样方式与噪声调度采用官方选项下拉框，尺寸、步数与描述贴合程度保留数值输入。
 2. **ComfyUI**
    - 工作流库（`workflows[]`）：每套独立 `mode: 'simple' | 'custom'`、固定尺寸与绑定提示词预设。
@@ -254,8 +254,6 @@ export interface CharacterAppearanceFields {
     <refId>.<ext>                       # 参考图文件
   image-vibes/
     <vibeId>.json / <vibeId>.thumb.jpg  # NAI Vibe 编码与缩略图
-  image-artist-previews/
-    <artistId>.jpg                      # 画师串预览图
 ```
 
 ### 7.2 HTTP 与 RPC 接口
@@ -263,7 +261,7 @@ export interface CharacterAppearanceFields {
 - **RPC（复用 `POST api/airp/rpc`）**：`image.getSettings`、`image.saveSettings`、`image.listAvailableModels`、`image.planMessage`、`image.generateSlot`、`image.rewriteSlotPrompt`、`image.cancelJob`、`image.runtimeStatus`（轻量轮询，页面隐藏自动暂停）、`image.getRenderMeta`、`image.listGallery`、`image.deleteGalleryRenders`、`image.listAppearances`、`image.saveAppearance`、`image.rollbackAppearance`、`image.listReferences`、`image.deleteReference`、`image.extractAppearanceFromReference`。
 - **二进制端点（`src/host/bridge/routes.ts`）**：
   - `GET api/airp/generated-image?id=<renderId>[&thumbnail=256|384|512|768]`：PNG/JPEG/WebP/GIF 均支持缩略图，保持原始比例，不像角色封面一样裁成正方形；使用 `ETag` / 304 和缩略图 LRU。
-  - `GET api/airp/image-asset?kind=reference|artist-preview|vibe-thumb&id=<id>`
+  - `GET api/airp/image-asset?kind=reference|vibe-thumb&id=<id>`
   - `POST api/airp/image-upload`：流式上传参考图和预览图，32 MiB 限制，接受 PNG/JPEG/WebP/GIF。`.naiv4vibe` 文件互通属于第 4 阶段的可选扩展，不由此图片上传接口冒充支持。
 
 ### 7.3 模块划分（严格遵守 `scripts/check-boundaries.mjs`）

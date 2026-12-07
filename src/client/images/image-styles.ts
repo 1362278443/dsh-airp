@@ -922,14 +922,6 @@ export const imageStyles: string = `
   gap: 8px;
 }
 
-.airp-img-artist-preview {
-  display: block;
-  width: min(100%, 220px);
-  max-height: 280px;
-  object-fit: contain;
-  border-radius: var(--dsw-radius-md, 8px);
-}
-
 /* ============================================================================
  * 4. Character Profiles, Reference Library & Artwork Gallery
  * ============================================================================ */

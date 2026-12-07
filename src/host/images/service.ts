@@ -357,7 +357,7 @@ export class ImageService {
     if (settings.activeBackend === 'nai') {
       const plan = settings.nai.plans.find(value => value.id === settings.nai.activePlanId)!;
       const endpoint = settings.nai.endpoints.find(value => value.id === plan.endpointId)!;
-      return new NaiBackend(endpoint, plan, settings.nai.artistPresets.find(value => value.id === plan.artistId), await this.credentials.getSecret(imageCredentialRef('nai', endpoint.id)) ?? '');
+      return new NaiBackend(endpoint, plan, await this.credentials.getSecret(imageCredentialRef('nai', endpoint.id)) ?? '');
     }
     if (settings.activeBackend === 'comfyui') return new ComfyUiBackend(settings.comfyui, settings.comfyui.workflows.find(value => value.id === settings.comfyui.activeWorkflowId)!, await this.credentials.getSecret(imageCredentialRef('comfyui')) ?? '');
     if (settings.activeBackend === 'latent') return new LatentBackend(settings.latent, await this.credentials.getSecret(imageCredentialRef('latent')) ?? '');
@@ -387,7 +387,7 @@ export class ImageService {
         const adapter = await this.backend(settings);
         if (!ownsPrompt()) return;
         const prefixPreset = settings.promptPrefixPresets.find(value => value.id === settings.activePromptPrefixPresetId);
-        const input: ImageGenerateInput = { prompt: slot.prompt, negative: slot.negative, ...(prefixPreset?.positivePrefix.trim() ? { positivePrefix: prefixPreset.positivePrefix } : {}), ...(prefixPreset?.negativePrefix.trim() ? { negativePrefix: prefixPreset.negativePrefix } : {}), characters: slot.characters, referenceImages, signal, onProgress: progress => {
+        const input: ImageGenerateInput = { prompt: slot.prompt, negative: slot.negative, ...(prefixPreset?.positivePrefix.trim() ? { positivePrefix: prefixPreset.positivePrefix } : {}), ...(prefixPreset?.positiveSuffix.trim() ? { positiveSuffix: prefixPreset.positiveSuffix } : {}), ...(prefixPreset?.negativePrefix.trim() ? { negativePrefix: prefixPreset.negativePrefix } : {}), characters: slot.characters, referenceImages, signal, onProgress: progress => {
           this.updateJob(key, token, progress);
           if (progress.remoteTaskId && ownsPrompt() && this.tasks.get(key)?.remoteTaskId !== progress.remoteTaskId) {
             this.tasks.get(key)!.remoteTaskId = progress.remoteTaskId;
@@ -399,7 +399,7 @@ export class ImageService {
         if (!ownsPrompt()) return;
         this.updateJob(key, token, { phase: 'saving' });
         const session = this.storage.getSession(target.sessionId), character = session.characterId ? this.storage.getAsset(session.characterId, 'character') : null;
-        const record = await this.gallery.saveRender({ ...target, bytes: output.bytes, mediaType: output.mediaType, characterId: session.characterId ?? 'unbound', characterName: character?.name ?? 'Story', meta: output.meta });
+        const record = await this.gallery.saveRender({ ...target, bytes: output.bytes, mediaType: output.mediaType, characterId: session.characterId ?? 'unbound', characterName: character?.name ?? 'Story', meta: { ...output.meta, ...(prefixPreset?.name.trim() ? { presetName: prefixPreset.name.trim() } : {}) } });
         if (!ownsPrompt()) return;
         this.updateSlot(target, value => ({ ...value, status: 'ready', currentRenderId: record.renderId, renders: [...value.renders, { renderId: record.renderId, promptHash: hash, backend: output.meta.backend, mediaType: record.mediaType, bytes: record.bytes, width: record.width, height: record.height, ...(output.seed === undefined ? {} : { seed: output.seed }), createdAt: record.createdAt }].slice(-8) }));
       } catch (error) {
@@ -763,19 +763,19 @@ export class ImageService {
       }
     }
   }
-  imageAsset(kind: 'reference' | 'artist-preview' | 'vibe-thumb', id: string): { bytes: Uint8Array; mediaType: string } {
+  imageAsset(kind: 'reference' | 'vibe-thumb', id: string): { bytes: Uint8Array; mediaType: string } {
     assertSafeImageId(id);
-    const bytes = kind === 'reference' ? this.references.readReferenceBytes(id) : readBytesMissing(join(this.storage.root, kind === 'artist-preview' ? 'image-artist-previews' : 'image-vibes', id + (kind === 'artist-preview' ? '.jpg' : '.thumb.jpg')));
+    const bytes = kind === 'reference' ? this.references.readReferenceBytes(id) : readBytesMissing(join(this.storage.root, 'image-vibes', id + '.thumb.jpg'));
     if (!bytes) throw new ContractError('图片不存在', 'not-found');
     const mediaType = detectImageMediaType(bytes); if (!mediaType) throw new ContractError('图片格式无效');
     return { bytes, mediaType };
   }
-  async upload(input: { kind: 'reference' | 'artist-preview' | 'vibe-thumb'; id?: string; name: string; group: string; tags: string[]; bytes: Uint8Array }): Promise<unknown> {
+  async upload(input: { kind: 'reference' | 'vibe-thumb'; id?: string; name: string; group: string; tags: string[]; bytes: Uint8Array }): Promise<unknown> {
     const mediaType = detectImageMediaType(input.bytes); if (!mediaType) throw new ContractError('图片格式无效');
     if (input.kind === 'reference') return this.references.saveReference({ ...input, mediaType });
     if (!input.id) throw new ContractError('图片上传需要标识'); assertSafeImageId(input.id);
-    const directory = join(this.storage.root, input.kind === 'artist-preview' ? 'image-artist-previews' : 'image-vibes');
-    await ensureImageDirectory(directory); await writeFileAtomic(join(directory, input.id + (input.kind === 'artist-preview' ? '.jpg' : '.thumb.jpg')), input.bytes, { mode: 0o600 });
+    const directory = join(this.storage.root, 'image-vibes');
+    await ensureImageDirectory(directory); await writeFileAtomic(join(directory, input.id + '.thumb.jpg'), input.bytes, { mode: 0o600 });
     return { id: input.id };
   }
   async initialize(): Promise<void> {

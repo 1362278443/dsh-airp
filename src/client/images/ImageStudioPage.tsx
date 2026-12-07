@@ -105,11 +105,12 @@ export function ImageStudioPage({
             <ArtistPresetEditor
               dynamicTemplates={bindings.draft.dynamicTemplates}
               onDynamicTemplatesChange={dynamicTemplates => bindings.updateDraft({ dynamicTemplates })}
-              artistPresets={bindings.draft.nai.artistPresets}
-              onArtistPresetsChange={artistPresets =>
-                bindings.updateDraft({ nai: { ...bindings.draft.nai, artistPresets } })
+              promptPrefixPresets={bindings.draft.promptPrefixPresets}
+              activePromptPrefixPresetId={bindings.draft.activePromptPrefixPresetId}
+              onPromptPrefixPresetsChange={promptPrefixPresets => bindings.updateDraft({ promptPrefixPresets })}
+              onActivePromptPrefixPresetIdChange={activePromptPrefixPresetId =>
+                bindings.updateDraft({ activePromptPrefixPresetId })
               }
-              usedArtistIds={new Set(bindings.draft.nai.plans.map(plan => plan.artistId).filter(Boolean))}
               onOpenPresets={onOpenPresets}
             />
           )}

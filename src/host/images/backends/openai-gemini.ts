@@ -62,7 +62,7 @@ export class OpenAiGeminiBackend implements ImageBackendAdapter {
     if (!base || !channel.model) throw new ImageBackendError('not_configured', 'Image channel URL and model are required');
     if (!input.prompt.trim()) throw new ImageBackendError('invalid_args', 'An image prompt is required');
     const backend = channel.protocol === 'openai-images' ? 'openai-images' : 'gemini';
-    const prompt = convertWeights([input.positivePrefix, input.prompt].map(value => value?.trim()).filter(Boolean).join('\n'), backend);
+    const prompt = convertWeights([input.positivePrefix, input.prompt, input.positiveSuffix].map(value => value?.trim()).filter(Boolean).join('\n'), backend);
     const combinedNegative = [input.negativePrefix, input.negative].map(value => value?.trim()).filter(Boolean).join(', ');
     const referenceNames = input.referenceImages?.map((reference, index) => `Reference image ${index + 1}: ${reference.name}`).join('\n');
     const description = [prompt, referenceNames, combinedNegative ? 'Avoid: ' + convertWeights(combinedNegative, backend) : ''].filter(Boolean).join('\n\n');

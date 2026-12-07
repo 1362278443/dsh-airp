@@ -6,7 +6,7 @@ import type { Validator } from '../core/model.js';
 import type {
   CharacterAppearanceEntry, CharacterAppearanceFields, CharAppearanceFloorDelta, CharAppearanceOp, GlobalCharacterAppearanceEntry,
   ComfyWorkflowPreset, GenerateImageArgs, IllustrationRenderRef, IllustrationSlot, ImageBackendKind,
-  ImageDynamicMarkerTemplates, ImageSettingsData, NaiArtistPreset, NaiEndpointConfig,
+  ImageDynamicMarkerTemplates, ImageSettingsData, NaiEndpointConfig,
   NaiPlanConfig, OpenAiImageChannelConfig, PromptPrefixPreset, SessionCharAppearanceBaseline, UpdateCharacterAppearanceArgs,
 } from './types.js';
 
@@ -82,12 +82,8 @@ const validateNaiEndpoint = objectOf<NaiEndpointConfig>({
   id: nonemptyString, name: stringValue, url: nonemptyString, builtin: optional(booleanValue),
   concurrency: concurrencyValue, hasKey: optional(booleanValue), keyMask: optional(stringValue),
 });
-const validateNaiArtist = objectOf<NaiArtistPreset>({
-  id: nonemptyString, name: stringValue, prompt: stringValue, quality: optional(stringValue), negative: optional(stringValue),
-  hasPreview: optional(booleanValue),
-});
 const validateNaiPlan = objectOf<NaiPlanConfig>({
-  id: nonemptyString, name: stringValue, endpointId: nonemptyString, model: nonemptyString, artistId: stringValue,
+  id: nonemptyString, name: stringValue, endpointId: nonemptyString, model: nonemptyString,
   width: positiveInteger, height: positiveInteger, steps: positiveInteger, scale: nonnegativeNumber, cfgRescale: nonnegativeNumber,
   sampler: nonemptyString, noiseSchedule: nonemptyString, smea: optional(booleanValue), smeaDyn: optional(booleanValue),
   varietyBoost: optional(booleanValue), vibeIds: arrayOf(nonemptyString), promptPresetId: stringValue,
@@ -124,7 +120,7 @@ const validateLatentConfig = objectOf<ImageSettingsData['latent']>({
   promptPresetId: stringValue, hasKey: optional(booleanValue), keyMask: optional(stringValue),
 });
 const validatePromptPrefixPreset = objectOf<PromptPrefixPreset>({
-  id: nonemptyString, name: stringValue, positivePrefix: stringValue, negativePrefix: stringValue,
+  id: nonemptyString, name: stringValue, positivePrefix: stringValue, positiveSuffix: stringValue, negativePrefix: stringValue,
 });
 export const validateImageDynamicMarkerTemplates = objectOf<ImageDynamicMarkerTemplates>({
   appearancesWrapper: stringValue,
@@ -147,7 +143,7 @@ export const validateImageSettingsData = objectOf<ImageSettingsData>({
   promptPrefixPresets: arrayOf(validatePromptPrefixPreset),
   activePromptPrefixPresetId: stringValue,
   nai: objectOf<ImageSettingsData['nai']>({
-    endpoints: arrayOf(validateNaiEndpoint), plans: arrayOf(validateNaiPlan), activePlanId: stringValue, artistPresets: arrayOf(validateNaiArtist),
+    endpoints: arrayOf(validateNaiEndpoint), plans: arrayOf(validateNaiPlan), activePlanId: stringValue,
   }),
   comfyui: objectOf<ImageSettingsData['comfyui']>({
     url: stringValue, authMode: enumValue(['none', 'bearer', 'basic']), username: optional(stringValue),

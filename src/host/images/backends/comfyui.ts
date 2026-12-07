@@ -71,7 +71,7 @@ export function buildSimpleComfyPrompt(workflow: ComfyWorkflowPreset, input: Ima
     if (simple.clip) clip = [node('CLIPLoader', { clip_name: simple.clip, type: 'stable_diffusion', device: 'default' }), 0];
   }
   for (const lora of simple.loras) { const id = node('LoraLoader', { model, clip, lora_name: lora.name, strength_model: lora.strength, strength_clip: lora.strength }); model = [id, 0]; clip = [id, 1]; }
-  let positive: [string, number] = [node('CLIPTextEncode', { text: dedupeTags(convertWeights([input.positivePrefix, input.prompt].map(value => value?.trim()).filter(Boolean).join(', '), 'comfyui')), clip }), 0];
+  let positive: [string, number] = [node('CLIPTextEncode', { text: dedupeTags(convertWeights([input.positivePrefix, input.prompt, input.positiveSuffix].map(value => value?.trim()).filter(Boolean).join(', '), 'comfyui')), clip }), 0];
   const negative: [string, number] = [node('CLIPTextEncode', { text: dedupeTags(convertWeights([input.negativePrefix, input.negative].map(value => value?.trim()).filter(Boolean).join(', '), 'comfyui')), clip }), 0];
   if (flux) positive = [node('FluxGuidance', { conditioning: positive, guidance: simple.cfg }), 0];
   const latent = node(flux ? 'EmptySD3LatentImage' : 'EmptyLatentImage', { width: workflow.width, height: workflow.height, batch_size: 1 });
@@ -100,7 +100,7 @@ export class ComfyUiBackend implements ImageBackendAdapter {
         await assertBackendResponse(response, [this.secret]);
         const simple = this.workflow.mode === 'simple' ? this.workflow.simple : undefined;
         return imageOutput(await readBackendBytes(response, input.signal), { backend: 'comfyui', model: simple?.checkpoint || this.workflow.name, width: this.workflow.width, height: this.workflow.height, seed: input.seed,
-          prompt: [input.positivePrefix, input.prompt].map(value => value?.trim()).filter(Boolean).join(', '), negative: [input.negativePrefix, input.negative].map(value => value?.trim()).filter(Boolean).join(', '), sampler: simple?.sampler, steps: simple?.steps, cfg: simple?.cfg, createdAt: Date.now() });
+          prompt: [input.positivePrefix, input.prompt, input.positiveSuffix].map(value => value?.trim()).filter(Boolean).join(', '), negative: [input.negativePrefix, input.negative].map(value => value?.trim()).filter(Boolean).join(', '), sampler: simple?.sampler, steps: simple?.steps, cfg: simple?.cfg, createdAt: Date.now() });
       }
       if (result?.status?.completed) throw new ImageBackendError('backend_error', 'ComfyUI workflow produced no image');
       const queue = await comfyJson<{ queue_running?: unknown[][]; queue_pending?: unknown[][] }>(this.config.url, '/queue', input.signal, headers);
@@ -118,7 +118,7 @@ export class ComfyUiBackend implements ImageBackendAdapter {
   async generate(input: ImageGenerateInput): Promise<ImageGenerateOutput> {
     if (!this.config.url) throw new ImageBackendError('not_configured', 'ComfyUI URL is not configured');
     const headers = authHeaders(this.config, this.secret), seed = input.seed ?? randomInt(0, 0x1_0000_0000), prepared = { ...input, seed };
-    const customPositive = [input.positivePrefix, input.prompt].map(value => value?.trim()).filter(Boolean).join(', ');
+    const customPositive = [input.positivePrefix, input.prompt, input.positiveSuffix].map(value => value?.trim()).filter(Boolean).join(', ');
     const customNegative = [input.negativePrefix, input.negative].map(value => value?.trim()).filter(Boolean).join(', ');
     const prompt = this.workflow.mode === 'custom' ? buildCustomComfyPrompt(this.workflow.workflowJson, { prompt: convertWeights(customPositive, 'comfyui'), negative: convertWeights(customNegative, 'comfyui'), seed, width: this.workflow.width, height: this.workflow.height }) : buildSimpleComfyPrompt(this.workflow, prepared, await getComfyObjectInfo(this.config, this.secret, input.signal));
     const loadImages = Object.values(prompt).filter(node => node.class_type === 'LoadImage');

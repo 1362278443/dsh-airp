@@ -8,15 +8,15 @@ import {
   Input,
   Tag,
 } from '@deepseek-ai/dsh-client-ui-primitives';
-import { DEFAULT_IMAGE_DYNAMIC_TEMPLATES, type ImageDynamicMarkerTemplates, type NaiArtistPreset } from '../../shared/images/index.js';
-import { imageAssetUrl } from './image-controller.js';
+import { DEFAULT_IMAGE_DYNAMIC_TEMPLATES, type ImageDynamicMarkerTemplates, type PromptPrefixPreset } from '../../shared/images/index.js';
 
 export interface ArtistPresetEditorProps {
   dynamicTemplates: ImageDynamicMarkerTemplates;
   onDynamicTemplatesChange: (templates: ImageDynamicMarkerTemplates) => void;
-  artistPresets: NaiArtistPreset[];
-  onArtistPresetsChange: (presets: NaiArtistPreset[]) => void;
-  usedArtistIds?: ReadonlySet<string>;
+  promptPrefixPresets: PromptPrefixPreset[];
+  activePromptPrefixPresetId: string;
+  onPromptPrefixPresetsChange: (presets: PromptPrefixPreset[]) => void;
+  onActivePromptPrefixPresetIdChange: (id: string) => void;
   onOpenPresets?: () => void;
 }
 
@@ -80,12 +80,13 @@ const DYNAMIC_TEMPLATE_GROUPS: readonly {
 export function ArtistPresetEditor({
   dynamicTemplates,
   onDynamicTemplatesChange,
-  artistPresets,
-  onArtistPresetsChange,
-  usedArtistIds,
+  promptPrefixPresets,
+  activePromptPrefixPresetId,
+  onPromptPrefixPresetsChange,
+  onActivePromptPrefixPresetIdChange,
   onOpenPresets,
 }: ArtistPresetEditorProps) {
-  const [openArtists, setOpenArtists] = useState<Record<string, boolean>>({});
+  const [openPresets, setOpenPresets] = useState<Record<string, boolean>>({});
   const [openTemplates, setOpenTemplates] = useState<Record<string, boolean>>({});
   const updateTemplate = (key: keyof ImageDynamicMarkerTemplates, value: string) =>
     onDynamicTemplatesChange({ ...dynamicTemplates, [key]: value });
@@ -185,8 +186,8 @@ export function ArtistPresetEditor({
       <section className="airp-studio-group">
         <div className="airp-studio-group-head">
           <div>
-            <h3>画风预设库（NovelAI）</h3>
-            <p>保存常用的画风标签、Quality Tags 与 Negative Prompt，可在 NovelAI 方案中直接选用。</p>
+            <h3>提示词前后缀预设</h3>
+            <p>全局共享、适用于全部生图服务；保存画风正面前缀、正面后缀（Quality Tags）与负面提示词并随时切换启用。</p>
           </div>
           <Button
             size="sm"
@@ -194,133 +195,168 @@ export function ArtistPresetEditor({
             icon={<IconPlusOutlineRegular size={14} />}
             onClick={() => {
               const id = crypto.randomUUID();
-              onArtistPresetsChange([...artistPresets, { id, name: '新建画风预设', prompt: '' }]);
-              setOpenArtists(prev => ({ ...prev, [id]: true }));
+              const preset: PromptPrefixPreset = {
+                id,
+                name: `前后缀预设 ${promptPrefixPresets.length + 1}`,
+                positivePrefix: '',
+                positiveSuffix: '',
+                negativePrefix: '',
+              };
+              onPromptPrefixPresetsChange([...promptPrefixPresets, preset]);
+              if (!activePromptPrefixPresetId) onActivePromptPrefixPresetIdChange(id);
+              setOpenPresets(prev => ({ ...prev, [id]: true }));
             }}
           >
-            新建画风预设
+            新建前后缀预设
           </Button>
         </div>
 
-        <div>
-          {artistPresets.map(artist => {
-            const isOpen = openArtists[artist.id] ?? false;
-            const inUse = usedArtistIds?.has(artist.id) ?? false;
-            const updateArtist = (patch: Partial<NaiArtistPreset>) =>
-              onArtistPresetsChange(artistPresets.map(item => (item.id === artist.id ? { ...item, ...patch } : item)));
-            return (
-              <div key={artist.id} className="airp-entry airp-studio-entry">
-                <div className="airp-entry-head">
-                  <button
-                    type="button"
-                    className="airp-entry-open"
-                    aria-expanded={isOpen}
-                    onClick={() => setOpenArtists(prev => ({ ...prev, [artist.id]: !isOpen }))}
-                  >
-                    <IconChevronRightOutlineRegular
-                      size={14}
-                      className={isOpen ? 'airp-studio-chevron-open' : undefined}
-                    />
-                    <div className="airp-entry-identity">
-                      <span className="airp-entry-title">{artist.name || '未命名画风'}</span>
-                      {artist.prompt && <span className="airp-entry-subtitle">{artist.prompt}</span>}
-                    </div>
-                  </button>
-                  {inUse && <Tag tone="info">方案使用中</Tag>}
-                  <Button
-                    size="sm"
-                    variant="ghost"
-                    title="复制画风预设"
-                    aria-label={`复制 ${artist.name}`}
-                    icon={<IconCopyOutlineRegular size={14} />}
-                    onClick={() => {
-                      const id = crypto.randomUUID();
-                      onArtistPresetsChange([
-                        ...artistPresets,
-                        {
-                          ...artist,
-                          id,
-                          name: `${artist.name}（副本）`,
-                          hasPreview: false,
-                        },
-                      ]);
-                      setOpenArtists(prev => ({ ...prev, [id]: true }));
-                    }}
-                  />
-                  <Button
-                    size="sm"
-                    variant="ghost"
-                    title={inUse ? '当前有方案正在使用此画风' : '删除画风预设'}
-                    aria-label={`删除 ${artist.name}`}
-                    disabled={inUse}
-                    icon={<IconTrashOutlineRegular size={14} />}
-                    onClick={() => onArtistPresetsChange(artistPresets.filter(item => item.id !== artist.id))}
-                  />
-                </div>
-
-                {isOpen && (
-                  <div className="airp-entry-form airp-studio-stack">
-                    {artist.hasPreview && (
-                      <img
-                        className="airp-img-artist-preview"
-                        alt={artist.name}
-                        src={imageAssetUrl('artist-preview', artist.id)}
-                        loading="lazy"
+        {promptPrefixPresets.length === 0 ? (
+          <p className="airp-setting-desc">
+            暂无已保存预设，点击右上角「新建前后缀预设」可保存多套画风前后缀，切换生图服务时自动共享。
+          </p>
+        ) : (
+          <div className="airp-studio-entry-list">
+            {promptPrefixPresets.map(preset => {
+              const isOpen = openPresets[preset.id] ?? false;
+              const isActive = preset.id === activePromptPrefixPresetId;
+              const updatePreset = (patch: Partial<PromptPrefixPreset>) =>
+                onPromptPrefixPresetsChange(promptPrefixPresets.map(item => (item.id === preset.id ? { ...item, ...patch } : item)));
+              const summary = [
+                preset.positivePrefix.trim() ? `Prefix: ${preset.positivePrefix.trim()}` : '',
+                preset.positiveSuffix.trim() ? `Suffix: ${preset.positiveSuffix.trim()}` : '',
+                preset.negativePrefix.trim() ? `Negative: ${preset.negativePrefix.trim()}` : '',
+              ]
+                .filter(Boolean)
+                .join(' · ');
+              return (
+                <div key={preset.id} className="airp-entry airp-studio-entry">
+                  <div className="airp-entry-head">
+                    <button
+                      type="button"
+                      className="airp-entry-open"
+                      aria-expanded={isOpen}
+                      onClick={() => setOpenPresets(prev => ({ ...prev, [preset.id]: !isOpen }))}
+                    >
+                      <IconChevronRightOutlineRegular
+                        size={14}
+                        className={isOpen ? 'airp-studio-chevron-open' : undefined}
                       />
+                      <div className="airp-entry-identity">
+                        <span className="airp-entry-title">{preset.name || '未命名预设'}</span>
+                        <span className="airp-entry-subtitle">{summary || '尚未填写前后缀内容'}</span>
+                      </div>
+                    </button>
+                    {isActive ? (
+                      <>
+                        <Tag tone="info">当前启用</Tag>
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          onClick={() => onActivePromptPrefixPresetIdChange('')}
+                        >
+                          停用
+                        </Button>
+                      </>
+                    ) : (
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        onClick={() => onActivePromptPrefixPresetIdChange(preset.id)}
+                      >
+                        启用
+                      </Button>
                     )}
-                    <div className="airp-studio-field">
-                      <label className="airp-studio-label" htmlFor={`artist-name-${artist.id}`}>
-                        画风名称
-                      </label>
-                      <Input
-                        id={`artist-name-${artist.id}`}
-                        className="airp-studio-input"
-                        value={artist.name}
-                        onChange={event => updateArtist({ name: event.target.value })}
-                      />
-                    </div>
-                    <div className="airp-studio-field">
-                      <label className="airp-studio-label" htmlFor={`artist-prompt-${artist.id}`}>
-                        画风提示词（Positive）
-                      </label>
-                      <textarea
-                        id={`artist-prompt-${artist.id}`}
-                        rows={3}
-                        placeholder="例如：artist:..., watercolor, soft lighting"
-                        value={artist.prompt}
-                        onChange={event => updateArtist({ prompt: event.target.value })}
-                      />
-                    </div>
-                    <div className="airp-resource-fields">
-                      <div className="airp-studio-field">
-                        <label className="airp-studio-label" htmlFor={`artist-quality-${artist.id}`}>
-                          Quality Tags（留空用模型默认）
-                        </label>
-                        <textarea
-                          id={`artist-quality-${artist.id}`}
-                          rows={2}
-                          value={artist.quality ?? ''}
-                          onChange={event => updateArtist({ quality: event.target.value })}
-                        />
-                      </div>
-                      <div className="airp-studio-field">
-                        <label className="airp-studio-label" htmlFor={`artist-neg-${artist.id}`}>
-                          Negative Prompt（留空用模型默认）
-                        </label>
-                        <textarea
-                          id={`artist-neg-${artist.id}`}
-                          rows={2}
-                          value={artist.negative ?? ''}
-                          onChange={event => updateArtist({ negative: event.target.value })}
-                        />
-                      </div>
-                    </div>
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      title="复制预设"
+                      aria-label={`复制 ${preset.name}`}
+                      icon={<IconCopyOutlineRegular size={14} />}
+                      onClick={() => {
+                        const id = crypto.randomUUID();
+                        onPromptPrefixPresetsChange([
+                          ...promptPrefixPresets,
+                          {
+                            ...preset,
+                            id,
+                            name: `${preset.name || '未命名预设'}（副本）`,
+                          },
+                        ]);
+                        setOpenPresets(prev => ({ ...prev, [id]: true }));
+                      }}
+                    />
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      title="删除预设"
+                      aria-label={`删除 ${preset.name}`}
+                      icon={<IconTrashOutlineRegular size={14} />}
+                      onClick={() => {
+                        onPromptPrefixPresetsChange(promptPrefixPresets.filter(item => item.id !== preset.id));
+                        if (isActive) onActivePromptPrefixPresetIdChange('');
+                      }}
+                    />
                   </div>
-                )}
-              </div>
-            );
-          })}
-        </div>
+
+                  {isOpen && (
+                    <div className="airp-entry-form airp-studio-stack">
+                      <div className="airp-studio-field">
+                        <label className="airp-studio-label" htmlFor={`prefix-name-${preset.id}`}>
+                          预设名称
+                        </label>
+                        <Input
+                          id={`prefix-name-${preset.id}`}
+                          className="airp-studio-input"
+                          value={preset.name}
+                          onChange={event => updatePreset({ name: event.target.value })}
+                        />
+                      </div>
+                      <div className="airp-studio-field">
+                        <label className="airp-studio-label" htmlFor={`prefix-pos-${preset.id}`}>
+                          正面提示词前缀（Positive Prefix，可选）
+                        </label>
+                        <textarea
+                          id={`prefix-pos-${preset.id}`}
+                          rows={2}
+                          placeholder="拼在正面提示词最前面，例如：artist:..., watercolor, soft lighting"
+                          value={preset.positivePrefix}
+                          onChange={event => updatePreset({ positivePrefix: event.target.value })}
+                        />
+                      </div>
+                      <div className="airp-resource-fields">
+                        <div className="airp-studio-field">
+                          <label className="airp-studio-label" htmlFor={`prefix-suf-${preset.id}`}>
+                            正面提示词后缀 / Quality Tags（Positive Suffix，可选）
+                          </label>
+                          <textarea
+                            id={`prefix-suf-${preset.id}`}
+                            rows={2}
+                            placeholder="拼在正面提示词最后；NovelAI 留空时使用模型默认 Quality Tags"
+                            value={preset.positiveSuffix}
+                            onChange={event => updatePreset({ positiveSuffix: event.target.value })}
+                          />
+                        </div>
+                        <div className="airp-studio-field">
+                          <label className="airp-studio-label" htmlFor={`prefix-neg-${preset.id}`}>
+                            负面提示词前缀（Negative Prompt，可选）
+                          </label>
+                          <textarea
+                            id={`prefix-neg-${preset.id}`}
+                            rows={2}
+                            placeholder="拼在负面提示词最前面；NovelAI 会追加在模型默认负面词前（V5 Medium 锁定官方默认）"
+                            value={preset.negativePrefix}
+                            onChange={event => updatePreset({ negativePrefix: event.target.value })}
+                          />
+                        </div>
+                      </div>
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        )}
       </section>
     </div>
   );

@@ -84,7 +84,7 @@ export function ImageGalleryPage({
         !missingRenders.has(render.renderId) &&
         (!filterChar || render.characterId === filterChar) &&
         (!query ||
-          [render.characterName, render.meta.prompt, render.meta.model, render.meta.artistName ?? ''].some(value =>
+          [render.characterName, render.meta.prompt, render.meta.model, render.meta.presetName ?? ''].some(value =>
             value.toLowerCase().includes(query),
           )),
     );

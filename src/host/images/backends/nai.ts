@@ -1,7 +1,7 @@
 import { randomInt, randomUUID } from 'node:crypto';
 import { inflateRawSync } from 'node:zlib';
 import { convertWeights, dedupeTags } from '../../../shared/images/index.js';
-import type { NaiArtistPreset, NaiEndpointConfig, NaiPlanConfig } from '../../../shared/images/index.js';
+import type { NaiEndpointConfig, NaiPlanConfig } from '../../../shared/images/index.js';
 import { naiRateLimiter } from './nai-rate-limit.js';
 import type { NaiRateLimiter } from './nai-rate-limit.js';
 import { assertBackendResponse, detectImageMediaType, imageOutput, ImageBackendError, readBackendBytes, requestBackend } from './types.js';
@@ -9,14 +9,14 @@ import type { ImageBackendAdapter, ImageGenerateInput, ImageGenerateOutput } fro
 
 const heavyNegative = 'lowres, artistic error, film grain, scan artifacts, worst quality, bad quality, jpeg artifacts, very displeasing, chromatic aberration, dithering, halftone, screentone, multiple views, logo, too many watermarks, negative space, blank page';
 const curatedNegative = 'blurry, lowres, upscaled, artistic error, film grain, scan artifacts, worst quality, bad quality, jpeg artifacts, very displeasing, chromatic aberration, halftone, multiple views, logo, too many watermarks, negative space, blank page';
-export function buildNaiPayload(plan: NaiPlanConfig, artist: NaiArtistPreset | undefined, input: ImageGenerateInput): { input: string; model: string; action: string; parameters: Record<string, unknown> } {
+export function buildNaiPayload(plan: NaiPlanConfig, input: ImageGenerateInput): { input: string; model: string; action: string; parameters: Record<string, unknown> } {
   const v5 = plan.model.startsWith('nai-diffusion-5-'), medium = plan.model === 'nai-diffusion-5-full-medium';
   const v3 = plan.model === 'nai-diffusion-3' || plan.model === 'nai-diffusion-furry-3';
   const supportsSmea = v3 && plan.sampler !== 'ddim_v3';
-  const quality = artist?.quality?.trim() || (v5 ? 'very aesthetic, masterpiece, no text' : plan.model.includes('curated') ? 'location, masterpiece, no text, -0.8::feet::, rating:general' : 'location, very aesthetic, masterpiece, no text');
-  const defaultNegative = artist?.negative?.trim() || (plan.model.includes('curated') && !v5 ? curatedNegative : heavyNegative);
+  const quality = input.positiveSuffix?.trim() || (v5 ? 'very aesthetic, masterpiece, no text' : plan.model.includes('curated') ? 'location, masterpiece, no text, -0.8::feet::, rating:general' : 'location, very aesthetic, masterpiece, no text');
+  const defaultNegative = plan.model.includes('curated') && !v5 ? curatedNegative : heavyNegative;
   const negative = medium ? heavyNegative : dedupeTags(convertWeights([input.negativePrefix, defaultNegative, input.negative].map(value => value?.trim()).filter(Boolean).join(', '), 'nai'));
-  const prompt = dedupeTags(convertWeights([input.positivePrefix, artist?.prompt, input.prompt, quality].map(value => value?.trim()).filter(Boolean).join(', '), 'nai'));
+  const prompt = dedupeTags(convertWeights([input.positivePrefix, input.prompt, quality].map(value => value?.trim()).filter(Boolean).join(', '), 'nai'));
   const captions = (input.characters ?? []).map(c => ({ char_caption: dedupeTags(convertWeights(c.prompt, 'nai')), centers: [{ x: 0.5, y: 0.5 }] }));
   const parameters: Record<string, unknown> = {
     params_version: v5 ? 4 : 3, width: plan.width, height: plan.height, scale: plan.scale,
@@ -60,11 +60,11 @@ export function extractNaiZip(bytes: Uint8Array): Uint8Array {
   throw new ImageBackendError('backend_error', 'NovelAI ZIP contains no supported image');
 }
 export class NaiBackend implements ImageBackendAdapter {
-  constructor(private readonly endpoint: NaiEndpointConfig, private readonly plan: NaiPlanConfig, private readonly artist: NaiArtistPreset | undefined, private readonly secret: string, private readonly limiter: NaiRateLimiter = naiRateLimiter) {}
+  constructor(private readonly endpoint: NaiEndpointConfig, private readonly plan: NaiPlanConfig, private readonly secret: string, private readonly limiter: NaiRateLimiter = naiRateLimiter) {}
   async generate(input: ImageGenerateInput): Promise<ImageGenerateOutput> {
     if (!this.secret) throw new ImageBackendError('not_configured', 'NovelAI key is not configured');
     if (!input.prompt.trim()) throw new ImageBackendError('invalid_args', 'An image prompt is required');
-    const payload = buildNaiPayload(this.plan, this.artist, input), headers = { authorization: 'Bearer ' + this.secret, 'content-type': 'application/json' };
+    const payload = buildNaiPayload(this.plan, input), headers = { authorization: 'Bearer ' + this.secret, 'content-type': 'application/json' };
     if (!this.plan.model.startsWith('nai-diffusion-5-') && input.referenceImages?.length) {
       const encoded: string[] = [];
       for (const reference of input.referenceImages) {
@@ -79,6 +79,6 @@ export class NaiBackend implements ImageBackendAdapter {
     const response = await this.limiter.execute(this.endpoint.id, this.endpoint.concurrency, input.signal, () => requestBackend(this.endpoint.url.replace(/\/$/, '') + '/ai/generate-image', { method: 'POST', headers, body: JSON.stringify(payload) }, input.signal, [this.secret]), input.onProgress);
     await assertBackendResponse(response, [this.secret]);
     const bytes = extractNaiZip(await readBackendBytes(response, input.signal));
-    return imageOutput(bytes, { backend: 'nai', model: this.plan.model, width: this.plan.width, height: this.plan.height, seed: payload.parameters.seed as number, prompt: payload.input, negative: payload.parameters.negative_prompt as string, artistName: this.artist?.name, sampler: payload.parameters.sampler as string, steps: payload.parameters.steps as number, cfg: this.plan.scale, createdAt: Date.now() });
+    return imageOutput(bytes, { backend: 'nai', model: this.plan.model, width: this.plan.width, height: this.plan.height, seed: payload.parameters.seed as number, prompt: payload.input, negative: payload.parameters.negative_prompt as string, sampler: payload.parameters.sampler as string, steps: payload.parameters.steps as number, cfg: this.plan.scale, createdAt: Date.now() });
   }
 }

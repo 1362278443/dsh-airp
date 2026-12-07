@@ -998,8 +998,8 @@ test('active global promptPrefixPreset applies to generated prompts regardless o
   try {
     await configure(f.images, http.url, {
       promptPrefixPresets: [
-        { id: 'p1', name: 'Inactive', positivePrefix: 'wrong prefix', negativePrefix: 'wrong neg' },
-        { id: 'p2', name: 'Active', positivePrefix: 'masterpiece, best quality', negativePrefix: 'lowres, watermark' },
+        { id: 'p1', name: 'Inactive', positivePrefix: 'wrong prefix', positiveSuffix: 'wrong suffix', negativePrefix: 'wrong neg' },
+        { id: 'p2', name: 'Active', positivePrefix: 'watercolor', positiveSuffix: 'masterpiece, best quality', negativePrefix: 'lowres, watermark' },
       ],
       activePromptPrefixPresetId: 'p2',
     });
@@ -1007,8 +1007,9 @@ test('active global promptPrefixPreset applies to generated prompts regardless o
     await f.images.idle();
     assert.equal(http.requests.length, 1);
     const sentPrompt = String(http.requests[0].prompt ?? '');
-    assert.ok(sentPrompt.includes('masterpiece, best quality\nharbor at dusk'));
+    assert.ok(sentPrompt.includes('watercolor\nharbor at dusk\nmasterpiece, best quality'));
     assert.ok(sentPrompt.includes('Avoid: lowres, watermark, fog'));
     assert.ok(!sentPrompt.includes('wrong prefix'));
+    assert.equal(f.images.gallery.listGallery()[0]?.meta.presetName, 'Active');
   } finally { await f.close(); await http.close(); }
 });

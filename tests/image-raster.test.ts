@@ -106,7 +106,7 @@ test('large NovelAI ZIP images decode, persist and produce thumbnails without a 
   const root = await mkdtemp(join(tmpdir(), 'airp-large-render-'));
   try {
     const plan = normalizeImageSettings().nai.plans[0];
-    const output = await new NaiBackend({ id: 'large', name: 'NAI', url: http.url, concurrency: 1 }, plan, undefined, 'test-key', new NaiRateLimiter()).generate({ prompt: 'Mira', signal: signal() });
+    const output = await new NaiBackend({ id: 'large', name: 'NAI', url: http.url, concurrency: 1 }, plan, 'test-key', new NaiRateLimiter()).generate({ prompt: 'Mira', signal: signal() });
     assert.deepEqual(output.bytes, bytes);
     const store = new GalleryStore(root);
     const record = await store.saveRender({ ...output, characterId: 'character', characterName: 'Mira' });
@@ -184,7 +184,7 @@ test('NAI reference encodings use cached conditioning field, without resubmittin
     const plan = { ...DEFAULT_IMAGE_SETTINGS.nai.plans[0], model: 'nai-diffusion-4-5-full' };
     let now = 0;
     const limiter = new NaiRateLimiter({ now: () => now, sleep: async ms => { now += ms; }, random: () => 0 });
-    await new NaiBackend({ id: 'nai-reference', name: 'NAI', url: http.url, concurrency: 1 }, plan, undefined, 'test-key', limiter).generate({ prompt: 'Mira', referenceImages: [{ bytes, mediaType: 'image/png', name: 'Mira' }], signal: signal() });
+    await new NaiBackend({ id: 'nai-reference', name: 'NAI', url: http.url, concurrency: 1 }, plan, 'test-key', limiter).generate({ prompt: 'Mira', referenceImages: [{ bytes, mediaType: 'image/png', name: 'Mira' }], signal: signal() });
     assert.deepEqual(requests.map(item => item.path), ['/ai/encode-vibe', '/ai/generate-image']);
     const parameters = jsonObject(requests[1].data.parameters);
     assert.equal(parameters.reference_image_multiple, undefined);

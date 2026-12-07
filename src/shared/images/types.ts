@@ -89,20 +89,11 @@ export interface NaiEndpointConfig {
   hasKey?: boolean;
   keyMask?: string;
 }
-export interface NaiArtistPreset {
-  id: string;
-  name: string;
-  prompt: string;
-  quality?: string;
-  negative?: string;
-  hasPreview?: boolean;
-}
 export interface NaiPlanConfig {
   id: string;
   name: string;
   endpointId: string;
   model: string;
-  artistId: string;
   width: number;
   height: number;
   steps: number;
@@ -162,6 +153,7 @@ export interface PromptPrefixPreset {
   id: string;
   name: string;
   positivePrefix: string;
+  positiveSuffix: string;
   negativePrefix: string;
 }
 export interface ImageDynamicMarkerTemplates {
@@ -188,7 +180,6 @@ export interface ImageSettingsData {
     endpoints: NaiEndpointConfig[];
     plans: NaiPlanConfig[];
     activePlanId: string;
-    artistPresets: NaiArtistPreset[];
   };
   comfyui: {
     url: string;
@@ -213,7 +204,7 @@ export interface GenerationMeta {
   seed?: number;
   prompt: string;
   negative?: string;
-  artistName?: string;
+  presetName?: string;
   sampler?: string;
   scheduler?: string;
   steps?: number;

@@ -178,14 +178,14 @@ export class Routes {
     register('/api/airp/image-asset', ['GET'], 'buffered', async request => {
       if (!this.images) throw new ContractError('剧情生图服务不可用');
       const query = new URL(request.url).searchParams;
-      const kind = enumValue(['reference', 'artist-preview', 'vibe-thumb'] as const)(query.get('kind'));
+      const kind = enumValue(['reference', 'vibe-thumb'] as const)(query.get('kind'));
       const image = this.images.imageAsset(kind, stringValue(query.get('id')));
       return new Response(image.bytes, { headers: { ...headers, 'Content-Type': image.mediaType } });
     });
     register('/api/airp/image-upload', ['POST'], 'streaming', async request => {
       if (!this.images) throw new ContractError('剧情生图服务不可用');
       const query = new URL(request.url).searchParams;
-      const kind = enumValue(['reference', 'artist-preview', 'vibe-thumb'] as const)(query.get('kind'));
+      const kind = enumValue(['reference', 'vibe-thumb'] as const)(query.get('kind'));
       const bytes = await readUpload(request, '图片超过 32 MiB');
       if (!bytes?.byteLength) throw new ContractError('上传图片为空');
       const tags = arrayOf(stringValue)(JSON.parse(query.get('tags') ?? '[]'));

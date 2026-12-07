@@ -373,7 +373,7 @@ export function useImageState(controller: ImageController): ImageState {
 export function generatedImageUrl(renderId: string, thumbnail?: 256 | 384 | 512 | 768): string {
   return `/api/airp/generated-image?id=${encodeURIComponent(renderId)}${thumbnail ? `&thumbnail=${thumbnail}` : ''}`;
 }
-export function imageAssetUrl(kind: 'reference' | 'artist-preview' | 'vibe-thumb', id: string): string {
+export function imageAssetUrl(kind: 'reference' | 'vibe-thumb', id: string): string {
   return `/api/airp/image-asset?kind=${kind}&id=${encodeURIComponent(id)}`;
 }
 export function imageTargetKey(target: ImageMessageTarget): string {
