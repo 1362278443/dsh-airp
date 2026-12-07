@@ -209,7 +209,7 @@ export class Routes {
       const signal = AbortSignal.any([request.signal, this.shutdown.signal]);
       let value: unknown;
       switch (rpc.op) {
-        case 'image.getSettings': case 'image.saveSettings': case 'image.testChannel': case 'image.listAvailableModels':
+        case 'image.getSettings': case 'image.saveSettings': case 'image.listAvailableModels':
         case 'image.planMessage': case 'image.generateSlot': case 'image.updateSlotPrompt': case 'image.rewriteSlotPrompt':
         case 'image.selectSlotRender': case 'image.deleteSlot': case 'image.cancelJob': case 'image.runtimeStatus':
         case 'image.getRenderMeta': case 'image.listGallery': case 'image.deleteGalleryRenders': case 'image.listAppearances':

@@ -6,7 +6,7 @@ import { formattedJson } from '../storage/file-json.js';
 import { readJsonMissing } from './image-files.js';
 
 export type CredentialVault = Pick<CredentialProvider, 'resolve' | 'set' | 'unset'>;
-export function imageCredentialRef(kind: 'nai' | 'comfyui' | 'online', id = ''): string {
+export function imageCredentialRef(kind: 'nai' | 'comfyui' | 'online' | 'latent', id = ''): string {
   return 'DSH_AIRP_IMAGE_' + kind.toUpperCase() + (id ? '_' + Buffer.from(id).toString('hex').toUpperCase() : '');
 }
 export class CredentialStore {

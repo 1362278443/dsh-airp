@@ -204,18 +204,19 @@ export function ImageLightbox({
                   )}
                   {meta.seed !== undefined && (
                     <div>
-                      <dt>随机种子</dt>
+                      <dt>Seed</dt>
                       <dd>{meta.seed}</dd>
                     </div>
                   )}
-                  {(meta.sampler || meta.steps !== undefined || meta.cfg !== undefined) && (
+                  {(meta.sampler || meta.scheduler || meta.steps !== undefined || meta.cfg !== undefined) && (
                     <div>
                       <dt>采样设置</dt>
                       <dd>
                         {[
                           meta.sampler,
-                          meta.steps !== undefined ? `${meta.steps} 步` : '',
-                          meta.cfg !== undefined ? `贴合度 ${meta.cfg}` : '',
+                          meta.scheduler,
+                          meta.steps !== undefined ? `Steps ${meta.steps}` : '',
+                          meta.cfg !== undefined ? `CFG ${meta.cfg}` : '',
                         ]
                           .filter(Boolean)
                           .join(' · ')}
@@ -230,7 +231,7 @@ export function ImageLightbox({
 
                 <div className="airp-img-meta-section">
                   <div className="airp-img-meta-section-head">
-                    <span>画面描述</span>
+                    <span>正面提示词（Positive）</span>
                     <Button
                       size="sm"
                       variant="ghost"
@@ -246,7 +247,7 @@ export function ImageLightbox({
                 {meta.negative && (
                   <div className="airp-img-meta-section">
                     <div className="airp-img-meta-section-head">
-                      <span>排除内容</span>
+                      <span>负面提示词（Negative）</span>
                     </div>
                     <pre className="airp-img-meta-code">{meta.negative}</pre>
                   </div>

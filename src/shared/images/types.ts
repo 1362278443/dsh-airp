@@ -1,6 +1,6 @@
 import type { ModelSelection } from '../core/model.js';
 
-export type ImageBackendKind = 'nai' | 'comfyui' | 'openai-images' | 'gemini';
+export type ImageBackendKind = 'nai' | 'comfyui' | 'openai-images' | 'gemini' | 'latent';
 export type ImageMediaType = 'image/png' | 'image/jpeg' | 'image/webp' | 'image/gif';
 export type AutoImageMode = 'off' | 'background' | 'foreground';
 export type ReferenceMode = 'auto' | 'text' | 'reference';
@@ -130,8 +130,6 @@ export interface ComfyWorkflowPreset {
     cfg: number;
     sampler: string;
     scheduler: string;
-    positivePrefix: string;
-    negativePrefix: string;
   };
   width: number;
   height: number;
@@ -147,10 +145,24 @@ export interface OpenAiImageChannelConfig {
   width: number;
   height: number;
   quality?: 'auto' | 'low' | 'medium' | 'high';
-  stylePrefix?: string;
   promptPresetId: string;
   hasKey?: boolean;
   keyMask?: string;
+}
+export interface LatentConfig {
+  resolution: 'square' | 'portrait' | 'landscape';
+  steps: number;
+  sampler: 'euler' | 'res_multistep' | 'er_sde';
+  scheduler: 'sgm_uniform' | 'beta' | 'beta57' | 'linear_quadratic';
+  promptPresetId: string;
+  hasKey?: boolean;
+  keyMask?: string;
+}
+export interface PromptPrefixPreset {
+  id: string;
+  name: string;
+  positivePrefix: string;
+  negativePrefix: string;
 }
 export interface ImageDynamicMarkerTemplates {
   appearancesWrapper: string;
@@ -170,6 +182,8 @@ export interface ImageSettingsData {
   maxImagesPerFloor: number;
   referenceMode: ReferenceMode;
   activeBackend: ImageBackendKind;
+  promptPrefixPresets: PromptPrefixPreset[];
+  activePromptPrefixPresetId: string;
   nai: {
     endpoints: NaiEndpointConfig[];
     plans: NaiPlanConfig[];
@@ -184,6 +198,7 @@ export interface ImageSettingsData {
     workflows: ComfyWorkflowPreset[];
     activeWorkflowId: string;
   };
+  latent: LatentConfig;
   onlineChannels: OpenAiImageChannelConfig[];
   activeOnlineChannelId: string;
   dynamicTemplates: ImageDynamicMarkerTemplates;
@@ -200,6 +215,7 @@ export interface GenerationMeta {
   negative?: string;
   artistName?: string;
   sampler?: string;
+  scheduler?: string;
   steps?: number;
   cfg?: number;
   createdAt: number;

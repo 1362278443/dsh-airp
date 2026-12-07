@@ -186,7 +186,7 @@ export function ArtistPresetEditor({
         <div className="airp-studio-group-head">
           <div>
             <h3>画风预设库（NovelAI）</h3>
-            <p>保存常用的画风标签、画质增强词与排除词，可在生图方案中直接选用。</p>
+            <p>保存常用的画风标签、Quality Tags 与 Negative Prompt，可在 NovelAI 方案中直接选用。</p>
           </div>
           <Button
             size="sm"
@@ -281,7 +281,7 @@ export function ArtistPresetEditor({
                     </div>
                     <div className="airp-studio-field">
                       <label className="airp-studio-label" htmlFor={`artist-prompt-${artist.id}`}>
-                        画风描述词
+                        画风提示词（Positive）
                       </label>
                       <textarea
                         id={`artist-prompt-${artist.id}`}
@@ -294,7 +294,7 @@ export function ArtistPresetEditor({
                     <div className="airp-resource-fields">
                       <div className="airp-studio-field">
                         <label className="airp-studio-label" htmlFor={`artist-quality-${artist.id}`}>
-                          画质补充词（留空使用模型默认）
+                          Quality Tags（留空用模型默认）
                         </label>
                         <textarea
                           id={`artist-quality-${artist.id}`}
@@ -305,7 +305,7 @@ export function ArtistPresetEditor({
                       </div>
                       <div className="airp-studio-field">
                         <label className="airp-studio-label" htmlFor={`artist-neg-${artist.id}`}>
-                          画面排除词（留空使用模型默认）
+                          Negative Prompt（留空用模型默认）
                         </label>
                         <textarea
                           id={`artist-neg-${artist.id}`}

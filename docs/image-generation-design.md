@@ -29,7 +29,7 @@ flowchart TB
     CharLib["三层 Appearance Library<br/>+ 全局 Reference Image 库"]
     ToolSchema["动态 Tool Schema 构造器<br/>按渠道裁剪参数"]
     JobMgr["ImageJobManager<br/>Token 守卫 / NAI 每站闸门冷却<br/>ComfyUI WS 步数与精准取消"]
-    Adapters["统一协议适配器层<br/>NAI 4.5/V5 · ComfyUI<br/>OpenAI Images · Gemini"]
+    Adapters["统一协议适配器层<br/>NAI 4.5/V5 · ComfyUI<br/>OpenAI Images · Gemini · Latent"]
     Creds["CredentialStore<br/>优先 ctx.credentials / 回退 0600 文件"]
     Gallery["GalleryStore<br/>generated-images/ + index.json<br/>缩略图 & ETag"]
   end
@@ -153,6 +153,7 @@ export interface IllustrationSlot {
 | **NovelAI 4.5 / V5** | `prompt`, `characters?: [{ name, prompt }]` | 单条 `prompt` 字符串（由提示词预设决定写 tag 还是混合自然语言）；多角色进原生 `char_captions`；不暴露 `negative` |
 | **ComfyUI** | `prompt`, `negative?` | 不判断底层底模，统一暴露 `prompt`（含 tag/自然语言）与 `negative`；不暴露 `characters` |
 | **OpenAI Images / Gemini** | `prompt`, `negative?` | 自然语言画面描述 + 可选负面词；不暴露 `characters` |
+| **Latent 原生生图** | `prompt`, `negative?` | 仅文字生图；每项最多 2000 字符；不暴露 `characters` |
 
 - **后台 / 手动模式**额外包含 `paragraph`（`"P1"`、`"P2"`…）；**前台模式**省略 `paragraph`。
 - 角色外貌自动维护拆分为独立可选工具 **`update_character_appearance`**（`{ op: 'new' | 'set', name, fields }`），本轮无画面时也可单独建档或记录换装。
@@ -219,6 +220,10 @@ export interface CharacterAppearanceFields {
    - 进度与取消：通过 `/ws?clientId=` 订阅实时采样步数百分比（代理不支持时自动降级 `/queue` + `/history` 轮询）；取消按状态分流——排队中发 `POST /queue { delete: [id] }`，运行中才发 `POST /interrupt { prompt_id }`。
 3. **OpenAI Images / Gemini（含兼容中转与自定义 API 渠道）**
    - 支持 OpenAI Images（含 `quality` 档位）、Google Gemini 原生 `generateContent`、Gemini Chat 兼容中转；自定义渠道可自选上述任一协议 + Base URL / 模型 / 鉴权方式。
+4. **Latent 原生生图**
+   - 使用固定官方地址与手动创建的 designer API Key，独立配置画幅、8–12 步、采样器、调度器及提示词预设；`auto` 使用文字外貌，强制参考图模式明确报错。
+   - 提交前检查在线工作节点，异步排队、每两秒续查进度，取消只操作对应任务；宿主关闭保留任务号，重启只读续查，不重复提交。
+   - 生成作品保持私有；宿主使用相同密钥下载文档约定的 preview 图片，保存实际尺寸和采样配方，不把远端私有地址或密钥交给浏览器。
 
 ### 6.2 凭据与付费安全纪律
 
@@ -255,7 +260,7 @@ export interface CharacterAppearanceFields {
 
 ### 7.2 HTTP 与 RPC 接口
 
-- **RPC（复用 `POST api/airp/rpc`）**：`image.getSettings`、`image.saveSettings`、`image.testChannel`、`image.listAvailableModels`、`image.planMessage`、`image.generateSlot`、`image.rewriteSlotPrompt`、`image.cancelJob`、`image.runtimeStatus`（轻量轮询，页面隐藏自动暂停）、`image.getRenderMeta`、`image.listGallery`、`image.deleteGalleryRenders`、`image.listAppearances`、`image.saveAppearance`、`image.rollbackAppearance`、`image.listReferences`、`image.deleteReference`、`image.extractAppearanceFromReference`。
+- **RPC（复用 `POST api/airp/rpc`）**：`image.getSettings`、`image.saveSettings`、`image.listAvailableModels`、`image.planMessage`、`image.generateSlot`、`image.rewriteSlotPrompt`、`image.cancelJob`、`image.runtimeStatus`（轻量轮询，页面隐藏自动暂停）、`image.getRenderMeta`、`image.listGallery`、`image.deleteGalleryRenders`、`image.listAppearances`、`image.saveAppearance`、`image.rollbackAppearance`、`image.listReferences`、`image.deleteReference`、`image.extractAppearanceFromReference`。
 - **二进制端点（`src/host/bridge/routes.ts`）**：
   - `GET api/airp/generated-image?id=<renderId>[&thumbnail=256|384|512|768]`：PNG/JPEG/WebP/GIF 均支持缩略图，保持原始比例，不像角色封面一样裁成正方形；使用 `ETag` / 304 和缩略图 LRU。
   - `GET api/airp/image-asset?kind=reference|artist-preview|vibe-thumb&id=<id>`

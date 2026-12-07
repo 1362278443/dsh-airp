@@ -214,15 +214,15 @@ try {
   await imageDialog.waitFor({ state: 'hidden' });
   await page.setViewportSize({ width: 1180, height: 920 });
 
-  // Hover pure image on desktop -> click 修改画面描述
+  // Hover pure image on desktop -> click 编辑提示词
   await card.hover();
-  await card.getByRole('button', { name: '修改画面描述', exact: true }).click();
-  const promptDialog = page.getByRole('dialog', { name: '修改画面描述' });
+  await card.getByRole('button', { name: '编辑提示词', exact: true }).click();
+  const promptDialog = page.getByRole('dialog', { name: '编辑提示词' });
   await promptDialog.waitFor({ state: 'visible' });
-  assert.equal(await promptDialog.getByLabel('画面描述', { exact: true }).count(), 1);
+  assert.equal(await promptDialog.getByLabel('正面提示词（Positive Prompt）', { exact: true }).count(), 1);
   assert.equal(await promptDialog.getByLabel(/自然语言|\bnl\b/).count(), 0);
-  await promptDialog.getByLabel('画面描述', { exact: true }).fill('edited single prompt');
-  await promptDialog.getByRole('button', { name: '仅保存描述', exact: true }).click();
+  await promptDialog.getByLabel('正面提示词（Positive Prompt）', { exact: true }).fill('edited single prompt');
+  await promptDialog.getByRole('button', { name: '仅保存提示词', exact: true }).click();
   await promptDialog.waitFor({ state: 'hidden' });
 
   // 3. Unified ImageStudioPage — check font consistency & zero clipping
@@ -265,9 +265,9 @@ try {
   await studio.getByLabel('运行约束模板', { exact: true }).fill('MODE={{task}}');
   await studio.getByRole('button', { name: '新建画风预设', exact: true }).click();
   await studio.getByLabel('画风名称', { exact: true }).first().fill('水彩画风');
-  await studio.getByLabel('画风描述词', { exact: true }).fill('watercolor, soft lighting');
-  await studio.getByLabel('画质补充词（留空使用模型默认）', { exact: true }).fill('masterpiece');
-  await studio.getByLabel('画面排除词（留空使用模型默认）', { exact: true }).fill('blurry');
+  await studio.getByLabel('画风提示词（Positive）', { exact: true }).fill('watercolor, soft lighting');
+  await studio.getByLabel('Quality Tags（留空用模型默认）', { exact: true }).fill('masterpiece');
+  await studio.getByLabel('Negative Prompt（留空用模型默认）', { exact: true }).fill('blurry');
 
   // Tab 1: 生图设置 (shared draft preserved across tabs! ComfyUI catalog + Online Gemini save)
   await studio.getByRole('tab', { name: '生图设置', exact: true }).click();
@@ -276,42 +276,53 @@ try {
   assert.equal(await studio.getByRole('checkbox', { name: '主对话全局设定', exact: true }).isChecked(), false);
   await studio.getByRole('button', { name: /NovelAI official/ }).click();
   assert.equal(await studio.getByLabel('NovelAI 接口密钥', { exact: true }).getAttribute('type'), 'password');
+  assert.equal(await studio.getByRole('button', { name: '保存并测试连接', exact: true }).count(), 0);
   assert.equal(await studio.getByRole('checkbox', { name: '清除已保存的密钥', exact: true }).count(), 0);
   assert.equal(await studio.getByLabel('NovelAI 接口密钥', { exact: true }).inputValue(), '');
 
   await studio.getByRole('button', { name: '更多生成参数', exact: true }).click();
   await selectMenuOption(page, studio, '绘图模型', 'NAI Diffusion Anime V3');
-  await selectMenuOption(page, studio, '大尺寸细节优化', 'SMEA DYN');
-  await selectMenuOption(page, studio, '采样方式', 'DDIM');
-  assert.equal(await studio.getByRole('combobox', { name: '噪声调度', exact: true }).count(), 0);
-  assert.equal(await studio.getByRole('combobox', { name: '大尺寸细节优化', exact: true }).isDisabled(), true);
-  await selectMenuOption(page, studio, '采样方式', 'Euler Ancestral');
-  await selectMenuOption(page, studio, '噪声调度', 'Native');
+  await selectMenuOption(page, studio, 'SMEA', 'SMEA DYN');
+  await selectMenuOption(page, studio, 'Sampler（采样器）', 'DDIM');
+  assert.equal(await studio.getByRole('combobox', { name: 'Noise Schedule', exact: true }).count(), 0);
+  assert.equal(await studio.getByRole('combobox', { name: 'SMEA', exact: true }).isDisabled(), true);
+  await selectMenuOption(page, studio, 'Sampler（采样器）', 'Euler Ancestral');
+  await selectMenuOption(page, studio, 'Noise Schedule', 'Native');
   await selectMenuOption(page, studio, '绘图模型', 'NAI Diffusion V4 Curated');
-  assert.equal(await studio.getByRole('combobox', { name: '噪声调度', exact: true }).textContent(), 'Karras');
+  assert.equal(await studio.getByRole('combobox', { name: 'Noise Schedule', exact: true }).textContent(), 'Karras');
   await selectMenuOption(page, studio, '绘图模型', 'NAI Diffusion V5 Full');
-  assert.equal(await studio.getByRole('combobox', { name: '噪声调度', exact: true }).count(), 0);
-  await selectMenuOption(page, studio, '生成精力（Effort）', 'Medium');
-  assert.equal(await studio.getByLabel('精细度（步数）', { exact: true }).inputValue(), '14');
-  assert.equal(await studio.getByLabel('精细度（步数）', { exact: true }).isDisabled(), true);
-  assert.equal(await studio.getByRole('combobox', { name: '采样方式', exact: true }).isDisabled(), true);
-  assert.equal(await studio.getByRole('combobox', { name: '采样方式', exact: true }).textContent(), 'Euler Ancestral');
-  assert.equal(await studio.getByLabel('色彩抑制（0–1）', { exact: true }).inputValue(), '0');
-  await selectMenuOption(page, studio, '生成精力（Effort）', 'High');
-  assert.equal(await studio.getByLabel('精细度（步数）', { exact: true }).isDisabled(), false);
-  assert.equal(await studio.getByRole('combobox', { name: '采样方式', exact: true }).isDisabled(), false);
+  assert.equal(await studio.getByRole('combobox', { name: 'Noise Schedule', exact: true }).count(), 0);
+  await selectMenuOption(page, studio, 'Effort', 'Medium');
+  assert.equal(await studio.getByLabel('Steps（步数）', { exact: true }).inputValue(), '14');
+  assert.equal(await studio.getByLabel('Steps（步数）', { exact: true }).isDisabled(), true);
+  assert.equal(await studio.getByRole('combobox', { name: 'Sampler（采样器）', exact: true }).isDisabled(), true);
+  assert.equal(await studio.getByRole('combobox', { name: 'Sampler（采样器）', exact: true }).textContent(), 'Euler Ancestral');
+  assert.equal(await studio.getByLabel('CFG Rescale（0–1）', { exact: true }).inputValue(), '0');
+  await selectMenuOption(page, studio, 'Effort', 'High');
+  assert.equal(await studio.getByLabel('Steps（步数）', { exact: true }).isDisabled(), false);
+  assert.equal(await studio.getByRole('combobox', { name: 'Sampler（采样器）', exact: true }).isDisabled(), false);
   await selectMenuOption(page, studio, '绘图模型', 'NAI Diffusion V4.5 Curated');
-  await selectMenuOption(page, studio, '采样方式', 'DPM++ 2M SDE');
-  await selectMenuOption(page, studio, '噪声调度', 'Polyexponential');
-  await studio.getByLabel('精细度（步数）', { exact: true }).fill('30');
+  await selectMenuOption(page, studio, 'Sampler（采样器）', 'DPM++ 2M SDE');
+  await selectMenuOption(page, studio, 'Noise Schedule', 'Polyexponential');
+  await studio.getByLabel('Steps（步数）', { exact: true }).fill('30');
   await selectMenuOption(page, studio, '画风预设', '水彩画风');
   await assertUnifiedFontsAndNoClipping(page, '#studio');
+  // Global shared prompt prefix presets (multiple presets + active switcher)
+  await studio.getByRole('button', { name: '新建预设', exact: true }).click();
+  await studio.getByLabel('预设名称', { exact: true }).first().fill('日系厚涂');
+  await studio.getByLabel('正面提示词前缀（Positive Prompt，可选）', { exact: true }).first().fill('masterpiece, best quality');
+  await studio.getByLabel('负面提示词前缀（Negative Prompt，可选）', { exact: true }).first().fill('lowres, bad anatomy');
+  await studio.getByRole('button', { name: '新建预设', exact: true }).click();
+  await studio.getByLabel('预设名称', { exact: true }).nth(1).fill('电影写实');
+  await studio.getByLabel('正面提示词前缀（Positive Prompt，可选）', { exact: true }).nth(1).fill('cinematic photo');
+  await selectMenuOption(page, studio, '当前启用前后缀预设', '电影写实', ['不使用', '日系厚涂', '电影写实']);
   await studio.screenshot({ path: '/tmp/airp-novelai-desktop.png' });
   await page.setViewportSize({ width: 390, height: 920 });
   await assertUnifiedFontsAndNoClipping(page, '#studio');
   await studio.screenshot({ path: '/tmp/airp-novelai-mobile.png' });
   await page.setViewportSize({ width: 1180, height: 920 });
-  await selectMenuOption(page, studio, '生图后端', 'ComfyUI（本地 / 自建）');
+  await selectMenuOption(page, studio, '生图后端', 'ComfyUI');
+  assert.equal(await studio.getByRole('button', { name: '保存并测试连接', exact: true }).count(), 0);
   assert.ok(await studio.evaluate(element => {
     const connection = element.querySelector('.airp-studio-section-box');
     const plan = [...element.querySelectorAll('[role="combobox"]')].find(control => control.getAttribute('aria-label') === '当前工作流');
@@ -320,15 +331,16 @@ try {
   await studio.getByRole('button', { name: '保存并刷新模型列表', exact: true }).click();
   await studio.getByText('已读取 ComfyUI 模型与采样列表，可在下方输入框中直接联想选择。', { exact: true }).waitFor();
   await studio.getByRole('button', { name: '添加工作流', exact: true }).click();
-  const checkpoint = studio.getByLabel('主模型', { exact: true });
+  const checkpoint = studio.getByLabel('Checkpoint（主模型）', { exact: true });
   await checkpoint.fill('checkpoint.safetensors');
   const listId = await checkpoint.getAttribute('list');
   assert.ok(listId);
   assert.equal(await studio.locator(`datalist[id="${listId}"] option[value="checkpoint.safetensors"]`).count(), 1);
 
-  await selectMenuOption(page, studio, '生图后端', 'OpenAI 兼容生图');
+  await selectMenuOption(page, studio, '生图后端', 'OpenAI');
   await studio.getByRole('button', { name: '添加在线渠道', exact: true }).click();
   await selectMenuOption(page, studio, '协议', 'Gemini 原生接口');
+  assert.equal(await studio.getByRole('button', { name: '保存并测试连接', exact: true }).count(), 0);
   await assertUnifiedFontsAndNoClipping(page, '#studio');
   await studio.getByRole('button', { name: '保存设置', exact: true }).click();
   await studio.locator('.airp-editor-footer-status').getByText('已保存', { exact: true }).waitFor();
@@ -340,6 +352,19 @@ try {
     const { model, sampler, noiseSchedule, steps, smea, smeaDyn, artistId } = window.imageFixture.settings().nai.plans[0];
     return { model, sampler, noiseSchedule, steps, smea, smeaDyn, artistName: window.imageFixture.settings().nai.artistPresets.find(preset => preset.id === artistId)?.name };
   }), { model: 'nai-diffusion-4-5-curated', sampler: 'k_dpmpp_2m_sde', noiseSchedule: 'polyexponential', steps: 30, smea: false, smeaDyn: false, artistName: '水彩画风' });
+  assert.deepEqual(await page.evaluate(() => {
+    const { promptPrefixPresets, activePromptPrefixPresetId } = window.imageFixture.settings();
+    return {
+      activeName: promptPrefixPresets.find(preset => preset.id === activePromptPrefixPresetId)?.name,
+      presets: promptPrefixPresets.map(({ name, positivePrefix, negativePrefix }) => ({ name, positivePrefix, negativePrefix })),
+    };
+  }), {
+    activeName: '电影写实',
+    presets: [
+      { name: '日系厚涂', positivePrefix: 'masterpiece, best quality', negativePrefix: 'lowres, bad anatomy' },
+      { name: '电影写实', positivePrefix: 'cinematic photo', negativePrefix: '' },
+    ],
+  });
   const savedFooter = studio.locator('.airp-studio-footer');
   assert.equal(await savedFooter.getByRole('button').count(), 0, 'saved state has no disabled actions');
   assert.equal(await savedFooter.locator('svg').count(), 1, 'saved state shows one checkmark');

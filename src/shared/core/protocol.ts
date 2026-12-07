@@ -26,11 +26,11 @@ import {
 import { recordOf, validateModelSelection } from './model.js';
 import type { ModelSelection } from './model.js';
 import {
-  imageBackendKindValue, validateImageSettingsData, validateCharacterAppearanceEntry,
+  validateImageSettingsData, validateCharacterAppearanceEntry,
 } from '../images/index.js';
 import type {
   CharacterAppearanceEntry, CharacterAppearanceFields, CharAppearanceFloorDelta, GalleryRenderRecord,
-  GenerationMeta, GenerateImageArgs, IllustrationSlot, ImageBackendKind, ImageJobStatus, ImagePlanEvent,
+  GenerationMeta, GenerateImageArgs, IllustrationSlot, ImageJobStatus, ImagePlanEvent,
   GlobalCharacterAppearanceEntry, ImageSettingsData, ReferenceImageEntry, SessionCharAppearanceBaseline,
 } from '../images/index.js';
 import { validateMvuRuntimeMetadata } from './model.js';
@@ -294,7 +294,6 @@ export interface AppearanceLayers {
 export interface ImageRpcOperations {
   'image.getSettings': { request: Record<string, never>; result: { settings: ImageSettingsData; revision: string } };
   'image.saveSettings': { request: { settings: ImageSettingsData; expectedRevision: string; secrets?: Record<string, string> }; result: { settings: ImageSettingsData; revision: string } };
-  'image.testChannel': { request: { backend: ImageBackendKind; channelId?: string }; result: { ok: boolean; message: string } };
   'image.listAvailableModels': { request: Record<string, never>; result: { models: Array<ModelSelection & { label?: string }> } };
   'image.comfyCatalog': { request: Record<string, never>; result: { options: { checkpoints: string[]; vaes: string[]; clips: string[]; loras: string[]; samplers: string[]; schedulers: string[] } } };
   'image.planMessage': { request: ImageMessageTarget & { instruction?: string }; result: { jobs: ImageJobStatus[] } };
@@ -571,7 +570,6 @@ const imageSlotTarget = { ...imageMessageTarget, slotId: uuidValue };
 const rpcValidators: { [K in RpcOperation]: Validator<RpcInput<K>> } = {
   'image.getSettings': objectOf({ op: literalValue('image.getSettings') }),
   'image.saveSettings': objectOf({ op: literalValue('image.saveSettings'), settings: validateImageSettingsData, expectedRevision: stringValue, secrets: optional(recordOf(stringValue)) }),
-  'image.testChannel': objectOf({ op: literalValue('image.testChannel'), backend: imageBackendKindValue, channelId: optional(stringValue) }),
   'image.listAvailableModels': objectOf({ op: literalValue('image.listAvailableModels') }),
   'image.comfyCatalog': objectOf({ op: literalValue('image.comfyCatalog') }),
   'image.planMessage': objectOf({ op: literalValue('image.planMessage'), ...imageMessageTarget, instruction: optional(stringValue) }),

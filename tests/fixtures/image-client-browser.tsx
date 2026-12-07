@@ -71,6 +71,8 @@ let appearanceBaseline: SessionCharAppearanceBaseline = {
 const fixtureReference: ReferenceImageEntry = {
   id: 'fixture-reference', name: '参考图角色', group: '', tags: [], mediaType: 'image/png', bytes: 68, createdAt: 1,
 };
+const latentSettingsOnly = new URLSearchParams(window.location.search).has('latent-settings');
+let latentKey = localStorage.getItem('image-client-latent-key') ?? '';
 const savedSettings = localStorage.getItem('image-client-settings');
 let settings: ImageSettingsData = savedSettings ? JSON.parse(savedSettings) : {
   ...structuredClone(DEFAULT_IMAGE_SETTINGS),
@@ -80,6 +82,7 @@ let settings: ImageSettingsData = savedSettings ? JSON.parse(savedSettings) : {
     本局覆盖角色: globalAppearance('本局覆盖角色'),
     本局移除角色: globalAppearance('本局移除角色'),
   },
+  latent: structuredClone(DEFAULT_IMAGE_SETTINGS.latent),
   nai: {
     ...structuredClone(DEFAULT_IMAGE_SETTINGS.nai),
     endpoints: structuredClone(DEFAULT_IMAGE_SETTINGS.nai.endpoints).map(endpoint => ({ ...endpoint, hasKey: true })),
@@ -117,6 +120,11 @@ const rpc: ImageRpc = async (op, input) => {
       return { settings: structuredClone(settings), revision: '1' } as never;
     case 'image.saveSettings':
       if ('settings' in input) settings = structuredClone(input.settings);
+      if ('secrets' in input && input.secrets?.latent?.trim()) {
+        latentKey = input.secrets.latent.trim();
+        localStorage.setItem('image-client-latent-key', latentKey);
+        settings.latent = { ...settings.latent, hasKey: true, keyMask: `…${latentKey.slice(-4)}` };
+      }
       persistSettings();
       return { settings: structuredClone(settings), revision: '2' } as never;
     case 'image.listAvailableModels':
@@ -354,6 +362,7 @@ function App() {
       } as React.CSSProperties}
     >
       <style>{styles}</style>
+      {!latentSettingsOnly && <>
       <section id="plugin-settings">
         <GlobalSettings
           state={controller.snapshot()}
@@ -387,7 +396,8 @@ function App() {
           compact
         />
       </section>
-      <section id="studio" style={{ height: 720, display: 'flex' }}>
+      </>}
+      <section id="studio" style={{ height: latentSettingsOnly ? 1400 : 720, display: 'flex' }}>
         <ImageStudioPage
           controller={imageController}
           presets={fixturePresets}
@@ -398,6 +408,7 @@ function App() {
           }}
         />
       </section>
+      {!latentSettingsOnly && <>
       <section id="appearance-sidebar" style={{ maxWidth: 420, margin: '24px auto' }}>
         <AppearancePanel controller={imageController} sessionController={controller} sessionId={target.sessionId} />
       </section>
@@ -418,6 +429,7 @@ function App() {
           extraMarkerGroups={state.settings?.enabled ? [IMAGE_MARKER_GROUP] : undefined}
         />
       </section>
+      </>}
     </div>
   );
 }
@@ -451,6 +463,7 @@ Object.assign(window, {
     planRetryCount: () => planRetries,
     studioOpenedCount: () => studioOpenedCount,
     settings: () => settings,
+    latentKey: () => latentKey,
     watchSession: () => imageController.observeSessionActivity(target.sessionId),
     failAppearanceSave: (message: string) => { appearanceSaveError = message; },
     dispose: () => {
@@ -461,5 +474,5 @@ Object.assign(window, {
 });
 
 void imageController.loadSettings();
-void imageController.refreshRuntime();
+if (!latentSettingsOnly) void imageController.refreshRuntime();
 createRoot(document.getElementById('root')!).render(<App />);

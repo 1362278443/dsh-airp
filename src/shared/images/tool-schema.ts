@@ -103,7 +103,7 @@ export interface ImageToolSchema {
 
 export function buildGenerateImageToolSchema(backend: ImageBackendKind, mode: 'foreground' | 'background'): ImageToolSchema {
   const properties: Record<string, JsonObject> = {
-    prompt: { type: 'string', minLength: 1, description: 'Visual prompt for the illustration.' },
+    prompt: { type: 'string', minLength: 1, ...(backend === 'latent' ? { maxLength: 2000 } : {}), description: 'Visual prompt for the illustration.' },
   };
   const required = ['prompt'];
   if (backend === 'nai') {
@@ -118,7 +118,7 @@ export function buildGenerateImageToolSchema(backend: ImageBackendKind, mode: 'f
       },
     };
   } else {
-    properties.negative = { type: 'string', description: 'Optional details to exclude from the image.' };
+    properties.negative = { type: 'string', ...(backend === 'latent' ? { maxLength: 2000 } : {}), description: 'Optional details to exclude from the image.' };
   }
   if (mode === 'background') {
     properties.paragraph = { type: 'string', pattern: '^P[1-9][0-9]*$', description: 'The paragraph marker for this scene, such as P1 or P2.' };
@@ -172,8 +172,11 @@ export const DEFAULT_IMAGE_SETTINGS: ImageSettingsData = {
     artistPresets: [],
   },
   comfyui: { url: 'http://127.0.0.1:8188', authMode: 'none', workflows: [], activeWorkflowId: '' },
+  latent: { resolution: 'portrait', steps: 8, sampler: 'euler', scheduler: 'sgm_uniform', promptPresetId: '' },
   onlineChannels: [],
   activeOnlineChannelId: '',
+  promptPrefixPresets: [],
+  activePromptPrefixPresetId: '',
   dynamicTemplates: DEFAULT_IMAGE_DYNAMIC_TEMPLATES,
   globalAppearances: {},
   ui: { displaySize: 'medium', autoCollapse: false, immersive: false },

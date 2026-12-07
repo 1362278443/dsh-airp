@@ -19,15 +19,16 @@ import { defaultView, evaluationStamp, projectMessages } from '../runtime/sessio
 import { contentHash, RevisionConflict } from '../storage/file-json.js';
 import { CredentialStore, imageCredentialRef, redactSecrets } from './credential-store.js';
 import type { CredentialVault } from './credential-store.js';
-import { ImageSettingsStore } from './settings-store.js';
+import { ImageSettingsStore, normalizeImageSettings } from './settings-store.js';
 import { GalleryStore } from './gallery-store.js';
 import { ReferenceStore } from './reference-store.js';
 import { ImageJobManager } from './job-manager.js';
 import { StreamingPlanner } from './planner.js';
 import type { AuxiliaryStreamProgress, CompleteAuxiliary, ImageAnchor, PlannerContext } from './planner.js';
-import { NaiBackend, testNaiConnection } from './backends/nai.js';
+import { NaiBackend } from './backends/nai.js';
 import { ComfyUiBackend, getComfyObjectInfo } from './backends/comfyui.js';
-import { OpenAiGeminiBackend, testOnlineConnection } from './backends/openai-gemini.js';
+import { OpenAiGeminiBackend } from './backends/openai-gemini.js';
+import { LatentBackend, cancelLatentGeneration } from './backends/latent.js';
 import { detectImageMediaType, ImageBackendError } from './backends/types.js';
 import type { ImageBackendAdapter, ImageGenerateInput } from './backends/types.js';
 import { assertSafeImageId, ensureImageDirectory, readBytesMissing } from './image-files.js';
@@ -70,7 +71,7 @@ export class ImageService {
       if (journal.v !== 1) throw new ContractError('生图任务记录版本无效', 'storage-error');
       for (const [key, raw] of Object.entries(jsonObject(journal.tasks))) {
         const task = jsonObject(raw), target = jsonObject(task.target);
-        this.tasks.set(key, { target: { sessionId: sessionIdValue(target.sessionId), messageId: uuidValue(target.messageId), candidateId: uuidValue(target.candidateId), slotId: uuidValue(target.slotId) }, settings: validateImageSettingsData(task.settings), promptHash: stringValue(task.promptHash), ...(task.remoteTaskId === undefined ? {} : { remoteTaskId: stringValue(task.remoteTaskId) }) });
+        this.tasks.set(key, { target: { sessionId: sessionIdValue(target.sessionId), messageId: uuidValue(target.messageId), candidateId: uuidValue(target.candidateId), slotId: uuidValue(target.slotId) }, settings: normalizeImageSettings(jsonObject(task.settings) as Partial<ImageSettingsData>), promptHash: stringValue(task.promptHash), ...(task.remoteTaskId === undefined ? {} : { remoteTaskId: stringValue(task.remoteTaskId) }) });
       }
     }
   }
@@ -195,6 +196,7 @@ export class ImageService {
   private activePreset(settings: ImageSettingsData): Asset {
     const selected = settings.activeBackend === 'nai' ? settings.nai.plans.find(value => value.id === settings.nai.activePlanId)
       : settings.activeBackend === 'comfyui' ? settings.comfyui.workflows.find(value => value.id === settings.comfyui.activeWorkflowId)
+      : settings.activeBackend === 'latent' ? settings.latent
       : settings.onlineChannels.find(value => value.id === settings.activeOnlineChannelId && (settings.activeBackend === 'openai-images' ? value.protocol === 'openai-images' : value.protocol !== 'openai-images'));
     if (!selected) throw new ContractError('请选择生图渠道方案');
     if (!selected.promptPresetId) throw new ContractError('请选择生图提示词预设');
@@ -317,6 +319,10 @@ export class ImageService {
   }
   private referencesFor(target: ImageMessageTarget, slot: IllustrationSlot, settings: ImageSettingsData, sceneText?: string): ImageGenerateInput['referenceImages'] {
     if (settings.referenceMode === 'text') return [];
+    if (settings.activeBackend === 'latent') {
+      if (settings.referenceMode === 'reference') throw new ContractError('Latent 原生接口不支持参考图，请使用自动或文字模式');
+      return [];
+    }
     const layers = this.appearanceLayers(target.sessionId, target);
     const entries = Object.values(deriveAppearances(settings.globalAppearances, layers.baseline, layers.deltas.map(value => value.delta)));
     const identities = this.extra(target).airpImageCharacters;
@@ -354,6 +360,7 @@ export class ImageService {
       return new NaiBackend(endpoint, plan, settings.nai.artistPresets.find(value => value.id === plan.artistId), await this.credentials.getSecret(imageCredentialRef('nai', endpoint.id)) ?? '');
     }
     if (settings.activeBackend === 'comfyui') return new ComfyUiBackend(settings.comfyui, settings.comfyui.workflows.find(value => value.id === settings.comfyui.activeWorkflowId)!, await this.credentials.getSecret(imageCredentialRef('comfyui')) ?? '');
+    if (settings.activeBackend === 'latent') return new LatentBackend(settings.latent, await this.credentials.getSecret(imageCredentialRef('latent')) ?? '');
     const channel = settings.onlineChannels.find(value => value.id === settings.activeOnlineChannelId);
     if (!channel) throw new ContractError('请选择在线生图渠道');
     return new OpenAiGeminiBackend(channel, await this.credentials.getSecret(imageCredentialRef('online', channel.id)) ?? '');
@@ -379,7 +386,8 @@ export class ImageService {
         await this.persistTasks();
         const adapter = await this.backend(settings);
         if (!ownsPrompt()) return;
-        const input: ImageGenerateInput = { prompt: slot.prompt, negative: slot.negative, characters: slot.characters, referenceImages, signal, onProgress: progress => {
+        const prefixPreset = settings.promptPrefixPresets.find(value => value.id === settings.activePromptPrefixPresetId);
+        const input: ImageGenerateInput = { prompt: slot.prompt, negative: slot.negative, ...(prefixPreset?.positivePrefix.trim() ? { positivePrefix: prefixPreset.positivePrefix } : {}), ...(prefixPreset?.negativePrefix.trim() ? { negativePrefix: prefixPreset.negativePrefix } : {}), characters: slot.characters, referenceImages, signal, onProgress: progress => {
           this.updateJob(key, token, progress);
           if (progress.remoteTaskId && ownsPrompt() && this.tasks.get(key)?.remoteTaskId !== progress.remoteTaskId) {
             this.tasks.get(key)!.remoteTaskId = progress.remoteTaskId;
@@ -395,6 +403,14 @@ export class ImageService {
         if (!ownsPrompt()) return;
         this.updateSlot(target, value => ({ ...value, status: 'ready', currentRenderId: record.renderId, renders: [...value.renders, { renderId: record.renderId, promptHash: hash, backend: output.meta.backend, mediaType: record.mediaType, bytes: record.bytes, width: record.width, height: record.height, ...(output.seed === undefined ? {} : { seed: output.seed }), createdAt: record.createdAt }].slice(-8) }));
       } catch (error) {
+        if (jobSignal.aborted && !this.shutdown.signal.aborted && settings.activeBackend === 'latent' && task.remoteTaskId) {
+          try {
+            await cancelLatentGeneration(task.remoteTaskId, await this.credentials.getSecret(imageCredentialRef('latent')) ?? '');
+            if (this.tasks.get(key) === task) { this.tasks.delete(key); await this.persistTasks(); }
+          } catch (cancelError) {
+            error = new ImageBackendError('uncertain', `Latent 取消未确认：${cancelError instanceof Error ? cancelError.message : String(cancelError)}`);
+          }
+        }
         if (ownsPrompt()) this.updateSlot(target, value => ({ ...value, status: error instanceof ImageBackendError && error.code === 'uncertain' ? 'uncertain' : 'error', error: redactSecrets(error instanceof Error ? error.message : String(error), []) }));
         else if (error instanceof ImageBackendError && error.code === 'uncertain' && this.tasks.get(key) === task && matchesPrompt() && !this.jobs.listJobs().some(job => job.key === key)) {
           try { this.updateSlot(target, value => value.error === '已取消' ? { ...value, status: 'uncertain', error: redactSecrets(error.message, []) } : value); }
@@ -635,7 +651,7 @@ export class ImageService {
             if (this.jobs.listJobs(session.id).some(job => job.key === key)) continue;
             const task = this.tasks.get(key);
             const hash = contentHash(JSON.stringify({ prompt: slot.prompt, negative: slot.negative, characters: slot.characters }));
-            if (task?.settings.activeBackend === 'comfyui' && task.remoteTaskId && task.promptHash === hash) {
+            if (task && (task.settings.activeBackend === 'comfyui' || task.settings.activeBackend === 'latent') && task.remoteTaskId && task.promptHash === hash) {
               this.generate({ ...target, slotId: slot.id }, task.settings, [], task.remoteTaskId);
             } else if (slot.status === 'pending') this.updateSlot({ ...target, slotId: slot.id }, value => ({ ...value, status: 'uncertain', error: '上次生图已中断，无法确认远程结果；不会自动重复提交，请确认后手动重试' }));
           }
@@ -658,6 +674,7 @@ export class ImageService {
         if (`${current.revision}:${current.contentHash}` !== rpc.expectedRevision) throw new RevisionConflict(current.revision);
         const secretRefs = new Map<string, string>([
           ['comfyui', imageCredentialRef('comfyui')],
+          ['latent', imageCredentialRef('latent')],
           ...rpc.settings.nai.endpoints.map(endpoint => [`nai:${endpoint.id}`, imageCredentialRef('nai', endpoint.id)] as [string, string]),
           ...rpc.settings.onlineChannels.map(channel => [`online:${channel.id}`, imageCredentialRef('online', channel.id)] as [string, string]),
         ]);
@@ -666,13 +683,6 @@ export class ImageService {
         });
         const value = await this.settings.saveSettings({ ...current, data: rpc.settings }, patches);
         return { settings: value.data, revision: `${value.revision}:${value.contentHash}` };
-      }
-      case 'image.testChannel': {
-        const { data } = await this.settings.getRedactedSettings();
-        if (rpc.backend === 'nai') { const endpoint = data.nai.endpoints.find(value => value.id === (rpc.channelId ?? data.nai.plans.find(plan => plan.id === data.nai.activePlanId)?.endpointId)); if (!endpoint) throw new ContractError('生图接入点不存在'); await testNaiConnection(endpoint, await this.credentials.getSecret(imageCredentialRef('nai', endpoint.id)) ?? '', signal); }
-        else if (rpc.backend === 'comfyui') await getComfyObjectInfo(data.comfyui, await this.credentials.getSecret(imageCredentialRef('comfyui')) ?? '', signal);
-        else { const channel = data.onlineChannels.find(value => value.id === (rpc.channelId ?? data.activeOnlineChannelId)); if (!channel) throw new ContractError('生图渠道不存在'); await testOnlineConnection(channel, await this.credentials.getSecret(imageCredentialRef('online', channel.id)) ?? '', signal); }
-        return { ok: true, message: '连接成功' };
       }
       case 'image.listAvailableModels': return { models: await this.options.listAvailableModels() };
       case 'image.comfyCatalog': {

@@ -7,10 +7,10 @@ import type {
   CharacterAppearanceEntry, CharacterAppearanceFields, CharAppearanceFloorDelta, CharAppearanceOp, GlobalCharacterAppearanceEntry,
   ComfyWorkflowPreset, GenerateImageArgs, IllustrationRenderRef, IllustrationSlot, ImageBackendKind,
   ImageDynamicMarkerTemplates, ImageSettingsData, NaiArtistPreset, NaiEndpointConfig,
-  NaiPlanConfig, OpenAiImageChannelConfig, SessionCharAppearanceBaseline, UpdateCharacterAppearanceArgs,
+  NaiPlanConfig, OpenAiImageChannelConfig, PromptPrefixPreset, SessionCharAppearanceBaseline, UpdateCharacterAppearanceArgs,
 } from './types.js';
 
-export const imageBackendKindValue = enumValue<ImageBackendKind>(['nai', 'comfyui', 'openai-images', 'gemini']);
+export const imageBackendKindValue = enumValue<ImageBackendKind>(['nai', 'comfyui', 'openai-images', 'gemini', 'latent']);
 const nonemptyString: Validator<string> = (value, path = 'value') => {
   const result = stringValue(value, path);
   if (!result.trim()) throw new ContractError(`${path}: expected nonempty string`);
@@ -98,7 +98,6 @@ const validateComfyWorkflow = objectOf<ComfyWorkflowPreset>({
     checkpoint: stringValue, vae: stringValue, clip: stringValue,
     loras: arrayOf(objectOf<{ name: string; strength: number }>({ name: nonemptyString, strength: numberValue })),
     steps: positiveInteger, cfg: nonnegativeNumber, sampler: nonemptyString, scheduler: nonemptyString,
-    positivePrefix: stringValue, negativePrefix: stringValue,
   }),
   width: positiveInteger, height: positiveInteger, promptPresetId: stringValue,
 });
@@ -106,7 +105,26 @@ const validateOnlineChannel = objectOf<OpenAiImageChannelConfig>({
   id: nonemptyString, name: stringValue, protocol: enumValue(['openai-images', 'gemini', 'gemini-chat']),
   baseUrl: nonemptyString, model: nonemptyString, authMode: enumValue(['bearer', 'x-goog-api-key', 'none']),
   width: positiveInteger, height: positiveInteger, quality: optional(enumValue(['auto', 'low', 'medium', 'high'])),
-  stylePrefix: optional(stringValue), promptPresetId: stringValue, hasKey: optional(booleanValue), keyMask: optional(stringValue),
+  promptPresetId: stringValue, hasKey: optional(booleanValue), keyMask: optional(stringValue),
+});
+const latentTextValue: Validator<string> = (value, path = 'value') => {
+  const result = stringValue(value, path);
+  if (result.length > 2000) throw new ContractError(`${path}: Latent allows at most 2000 characters`);
+  return result;
+};
+const validateLatentConfig = objectOf<ImageSettingsData['latent']>({
+  resolution: enumValue(['square', 'portrait', 'landscape']),
+  steps: (value, path) => {
+    const result = positiveInteger(value, path);
+    if (result < 8 || result > 12) throw new ContractError(`${path}: Latent steps must be between 8 and 12`);
+    return result;
+  },
+  sampler: enumValue(['euler', 'res_multistep', 'er_sde']),
+  scheduler: enumValue(['sgm_uniform', 'beta', 'beta57', 'linear_quadratic']),
+  promptPresetId: stringValue, hasKey: optional(booleanValue), keyMask: optional(stringValue),
+});
+const validatePromptPrefixPreset = objectOf<PromptPrefixPreset>({
+  id: nonemptyString, name: stringValue, positivePrefix: stringValue, negativePrefix: stringValue,
 });
 export const validateImageDynamicMarkerTemplates = objectOf<ImageDynamicMarkerTemplates>({
   appearancesWrapper: stringValue,
@@ -126,6 +144,8 @@ export const validateImageSettingsData = objectOf<ImageSettingsData>({
   maxImagesPerFloor: positiveInteger,
   referenceMode: enumValue(['auto', 'text', 'reference']),
   activeBackend: imageBackendKindValue,
+  promptPrefixPresets: arrayOf(validatePromptPrefixPreset),
+  activePromptPrefixPresetId: stringValue,
   nai: objectOf<ImageSettingsData['nai']>({
     endpoints: arrayOf(validateNaiEndpoint), plans: arrayOf(validateNaiPlan), activePlanId: stringValue, artistPresets: arrayOf(validateNaiArtist),
   }),
@@ -133,6 +153,7 @@ export const validateImageSettingsData = objectOf<ImageSettingsData>({
     url: stringValue, authMode: enumValue(['none', 'bearer', 'basic']), username: optional(stringValue),
     hasAuth: optional(booleanValue), workflows: arrayOf(validateComfyWorkflow), activeWorkflowId: stringValue,
   }),
+  latent: validateLatentConfig,
   onlineChannels: arrayOf(validateOnlineChannel),
   activeOnlineChannelId: stringValue,
   dynamicTemplates: validateImageDynamicMarkerTemplates,
@@ -155,8 +176,8 @@ export function validateGenerateImageArgs(
   value: unknown, backend: ImageBackendKind, mode: 'foreground' | 'background', path = 'generate_image',
 ): GenerateImageArgs {
   return objectOf<GenerateImageArgs>({
-    prompt: nonemptyString,
-    negative: backend === 'nai' ? forbidden : optional(stringValue),
+    prompt: backend === 'latent' ? (value, field) => nonemptyString(latentTextValue(value, field), field) : nonemptyString,
+    negative: backend === 'nai' ? forbidden : optional(backend === 'latent' ? latentTextValue : stringValue),
     characters: backend === 'nai' ? optional(arrayOf(validateCharacterPrompt)) : forbidden,
     paragraph: mode === 'background' ? paragraphValue : forbidden,
   })(value, path);

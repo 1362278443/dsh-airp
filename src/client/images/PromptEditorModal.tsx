@@ -91,8 +91,8 @@ export function PromptEditorModal({
   return (
     <Modal
       open
-      title="修改画面描述"
-      description="可直接修改画面内容，也可输入想法让 AI 帮你改写。"
+      title="编辑提示词"
+      description="可直接修改提示词，也可输入要求让 AI 帮你改写。"
       closeLabel="关闭"
       onClose={() => {
         if (!busy) onClose();
@@ -114,7 +114,7 @@ export function PromptEditorModal({
               取消
             </Button>
             <Button variant="outline" disabled={busy || !prompt.trim()} onClick={() => void apply(false)}>
-              仅保存描述
+              仅保存提示词
             </Button>
             <Button variant="primary" disabled={busy || !prompt.trim()} onClick={applyAndRedraw}>
               保存并重画
@@ -128,7 +128,7 @@ export function PromptEditorModal({
 
         <div className="airp-studio-field">
           <label htmlFor={promptId} className="airp-studio-label">
-            画面描述
+            正面提示词（Positive Prompt）
           </label>
           <textarea
             id={promptId}
@@ -143,7 +143,7 @@ export function PromptEditorModal({
         {backend !== 'nai' && (
           <div className="airp-studio-field">
             <label htmlFor={negativeId} className="airp-studio-label">
-              不想出现的内容（可选）
+              负面提示词（Negative Prompt，可选）
             </label>
             <textarea
               id={negativeId}

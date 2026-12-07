@@ -62,9 +62,10 @@ export class OpenAiGeminiBackend implements ImageBackendAdapter {
     if (!base || !channel.model) throw new ImageBackendError('not_configured', 'Image channel URL and model are required');
     if (!input.prompt.trim()) throw new ImageBackendError('invalid_args', 'An image prompt is required');
     const backend = channel.protocol === 'openai-images' ? 'openai-images' : 'gemini';
-    const prompt = convertWeights([channel.stylePrefix, input.prompt].filter(Boolean).join('\n'), backend);
+    const prompt = convertWeights([input.positivePrefix, input.prompt].map(value => value?.trim()).filter(Boolean).join('\n'), backend);
+    const combinedNegative = [input.negativePrefix, input.negative].map(value => value?.trim()).filter(Boolean).join(', ');
     const referenceNames = input.referenceImages?.map((reference, index) => `Reference image ${index + 1}: ${reference.name}`).join('\n');
-    const description = [prompt, referenceNames, input.negative?.trim() ? 'Avoid: ' + convertWeights(input.negative, backend) : ''].filter(Boolean).join('\n\n');
+    const description = [prompt, referenceNames, combinedNegative ? 'Avoid: ' + convertWeights(combinedNegative, backend) : ''].filter(Boolean).join('\n\n');
     const references = input.referenceImages ?? [];
     let endpoint: string, body: string | FormData;
     if (channel.protocol === 'openai-images') {
@@ -94,12 +95,6 @@ export class OpenAiGeminiBackend implements ImageBackendAdapter {
     const raw = await readBackendBytes(response, input.signal);
     try { result = JSON.parse(Buffer.from(raw.buffer, raw.byteOffset, raw.byteLength).toString('utf8')) as OnlineResponse; }
     catch { throw new ImageBackendError('backend_error', 'Invalid image channel response'); }
-    return imageOutput(await decodeOnlineImage(result, channel.protocol, input.signal), { backend, model: channel.model, width: channel.width, height: channel.height, prompt, negative: input.negative, createdAt: Date.now() });
+    return imageOutput(await decodeOnlineImage(result, channel.protocol, input.signal), { backend, model: channel.model, width: channel.width, height: channel.height, prompt, negative: combinedNegative || undefined, createdAt: Date.now() });
   }
-}
-export async function testOnlineConnection(channel: OpenAiImageChannelConfig, secret = '', signal: AbortSignal = new AbortController().signal): Promise<unknown> {
-  const headers = channelHeaders(channel, secret), base = channel.baseUrl.replace(/\/$/, '');
-  const response = await requestBackend(base + (channel.protocol === 'gemini' ? '/models/' + encodeURIComponent(channel.model.replace(/^models\//, '')) : '/models'), { headers }, signal, [secret]);
-  await assertBackendResponse(response, [secret]);
-  return response.json();
 }

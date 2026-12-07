@@ -14,8 +14,9 @@ export function buildNaiPayload(plan: NaiPlanConfig, artist: NaiArtistPreset | u
   const v3 = plan.model === 'nai-diffusion-3' || plan.model === 'nai-diffusion-furry-3';
   const supportsSmea = v3 && plan.sampler !== 'ddim_v3';
   const quality = artist?.quality?.trim() || (v5 ? 'very aesthetic, masterpiece, no text' : plan.model.includes('curated') ? 'location, masterpiece, no text, -0.8::feet::, rating:general' : 'location, very aesthetic, masterpiece, no text');
-  const negative = medium ? heavyNegative : artist?.negative?.trim() || (plan.model.includes('curated') && !v5 ? curatedNegative : heavyNegative);
-  const prompt = dedupeTags(convertWeights([artist?.prompt, input.prompt, quality].filter(Boolean).join(', '), 'nai'));
+  const defaultNegative = artist?.negative?.trim() || (plan.model.includes('curated') && !v5 ? curatedNegative : heavyNegative);
+  const negative = medium ? heavyNegative : dedupeTags(convertWeights([input.negativePrefix, defaultNegative, input.negative].map(value => value?.trim()).filter(Boolean).join(', '), 'nai'));
+  const prompt = dedupeTags(convertWeights([input.positivePrefix, artist?.prompt, input.prompt, quality].map(value => value?.trim()).filter(Boolean).join(', '), 'nai'));
   const captions = (input.characters ?? []).map(c => ({ char_caption: dedupeTags(convertWeights(c.prompt, 'nai')), centers: [{ x: 0.5, y: 0.5 }] }));
   const parameters: Record<string, unknown> = {
     params_version: v5 ? 4 : 3, width: plan.width, height: plan.height, scale: plan.scale,
@@ -80,10 +81,4 @@ export class NaiBackend implements ImageBackendAdapter {
     const bytes = extractNaiZip(await readBackendBytes(response, input.signal));
     return imageOutput(bytes, { backend: 'nai', model: this.plan.model, width: this.plan.width, height: this.plan.height, seed: payload.parameters.seed as number, prompt: payload.input, negative: payload.parameters.negative_prompt as string, artistName: this.artist?.name, sampler: payload.parameters.sampler as string, steps: payload.parameters.steps as number, cfg: this.plan.scale, createdAt: Date.now() });
   }
-}
-export async function testNaiConnection(endpoint: NaiEndpointConfig, secret: string, signal: AbortSignal = new AbortController().signal): Promise<unknown> {
-  if (!secret) throw new ImageBackendError('not_configured', 'NovelAI key is not configured');
-  const response = await requestBackend(endpoint.url.replace(/\/$/, '') + '/user/subscription', { headers: { authorization: 'Bearer ' + secret } }, signal, [secret]);
-  await assertBackendResponse(response, [secret]);
-  return response.json();
 }

@@ -4,7 +4,7 @@ import type { ApiError, ModelSelection } from '../../shared/core/model.js';
 import type { ImagePlanResult, ImageRuntimeStatus, ImageStreamEvent } from '../../shared/core/protocol.js';
 import type {
   CharacterAppearanceEntry, CharacterAppearanceFields, CharAppearanceFloorDelta, GalleryRenderRecord, GlobalCharacterAppearanceEntry,
-  GenerationMeta, GenerateImageArgs, IllustrationSlot, ImageBackendKind, ImageJobStatus,
+  GenerationMeta, GenerateImageArgs, IllustrationSlot, ImageJobStatus,
   ImageSettingsData, ReferenceImageEntry, SessionCharAppearanceBaseline,
 } from '../../shared/images/index.js';
 
@@ -21,7 +21,6 @@ export type ImageStudioTab = 'settings' | 'presets' | 'appearances' | 'reference
 export interface ImageRpcOperations {
   'image.getSettings': { request: Record<string, never>; result: { settings: ImageSettingsData; revision: string } };
   'image.saveSettings': { request: { settings: ImageSettingsData; expectedRevision: string; secrets?: Record<string, string> }; result: { settings: ImageSettingsData; revision: string } };
-  'image.testChannel': { request: { backend: ImageBackendKind; channelId?: string }; result: { ok: boolean; message: string } };
   'image.listAvailableModels': { request: Record<string, never>; result: { models: Array<ModelSelection & { label?: string }> } };
   'image.comfyCatalog': { request: Record<string, never>; result: { options: { checkpoints: string[]; vaes: string[]; clips: string[]; loras: string[]; samplers: string[]; schedulers: string[] } } };
   'image.planMessage': { request: ImageMessageTarget & { instruction?: string }; result: { jobs: ImageJobStatus[] } };

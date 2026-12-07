@@ -163,8 +163,11 @@ test('ComfyUI cancel deletes queued prompt but interrupts only the matching runn
 test('ComfyUI custom placeholders preserve escaped text and numeric types; simple templates load each family', () => {
   const custom = buildCustomComfyPrompt(JSON.stringify({ '1': { class_type: 'Example', inputs: { text: '%prompt%', negative: 'Avoid %negative_prompt%', seed: '%seed%', width: '%width%', height: '%height%' } } }), { prompt: '"quoted"\nscene', negative: 'blur', seed: 17, width: 832, height: 1216 });
   assert.equal(custom['1'].inputs.text, '"quoted"\nscene'); assert.equal(custom['1'].inputs.seed, 17); assert.equal(custom['1'].inputs.negative, 'Avoid blur');
-  const workflow = { id: 'w', name: 'w', mode: 'simple' as const, workflowJson: '', width: 832, height: 1216, promptPresetId: '', simple: { checkpoint: 'sdxl.safetensors', clip: '', vae: '', loras: [], steps: 28, cfg: 5, sampler: 'euler', scheduler: 'normal', positivePrefix: '', negativePrefix: '' } };
-  assert.ok(Object.values(buildSimpleComfyPrompt(workflow, { prompt: 'harbor', signal: signal() })).some(n => n.class_type === 'CheckpointLoaderSimple'));
+  const workflow = { id: 'w', name: 'w', mode: 'simple' as const, workflowJson: '', width: 832, height: 1216, promptPresetId: '', simple: { checkpoint: 'sdxl.safetensors', clip: '', vae: '', loras: [], steps: 28, cfg: 5, sampler: 'euler', scheduler: 'normal' } };
+  const sdxl = Object.values(buildSimpleComfyPrompt(workflow, { prompt: 'harbor', negative: 'blur', positivePrefix: 'masterpiece', negativePrefix: 'lowres', signal: signal() }));
+  assert.ok(sdxl.some(n => n.class_type === 'CheckpointLoaderSimple'));
+  assert.ok(sdxl.some(n => n.class_type === 'CLIPTextEncode' && n.inputs.text === 'masterpiece, harbor'));
+  assert.ok(sdxl.some(n => n.class_type === 'CLIPTextEncode' && n.inputs.text === 'lowres, blur'));
   workflow.simple.checkpoint = 'flux.safetensors'; workflow.simple.clip = 'clip_l.safetensors,t5.safetensors'; workflow.simple.vae = 'ae.safetensors';
   assert.ok(Object.values(buildSimpleComfyPrompt(workflow, { prompt: 'harbor', signal: signal() })).some(n => n.class_type === 'FluxGuidance'));
   workflow.simple.checkpoint = 'anima.safetensors'; workflow.simple.clip = 'qwen.safetensors';
@@ -172,11 +175,17 @@ test('ComfyUI custom placeholders preserve escaped text and numeric types; simpl
 });
 test('NAI Medium enforces official locked parameters and character captions', () => {
   const plan = { ...DEFAULT_IMAGE_SETTINGS.nai.plans[0], model: 'nai-diffusion-5-full-medium', steps: 99, sampler: 'other', cfgRescale: 0.8, noiseSchedule: 'polyexponential', smea: true, smeaDyn: true };
-  const payload = buildNaiPayload(plan, { id: 'artist', name: 'artist', prompt: 'style', negative: 'custom-negative' }, { prompt: 'harbor', characters: [{ name: 'Mira', prompt: 'blue hair' }], signal: signal(), seed: 123 });
-  assert.equal(payload.parameters.steps, 14); assert.equal(payload.parameters.sampler, 'k_euler_ancestral'); assert.equal(payload.parameters.cfg_rescale, 0); assert.ok(!(payload.parameters.negative_prompt as string).includes('custom-negative'));
+  const payload = buildNaiPayload(plan, { id: 'artist', name: 'artist', prompt: 'style', negative: 'custom-negative' }, { prompt: 'harbor', positivePrefix: 'cinematic', negativePrefix: 'global-negative', characters: [{ name: 'Mira', prompt: 'blue hair' }], signal: signal(), seed: 123 });
+  assert.equal(payload.parameters.steps, 14); assert.equal(payload.parameters.sampler, 'k_euler_ancestral'); assert.equal(payload.parameters.cfg_rescale, 0); assert.ok(!(payload.parameters.negative_prompt as string).includes('custom-negative')); assert.ok(!(payload.parameters.negative_prompt as string).includes('global-negative')); assert.ok(payload.input.startsWith('cinematic, style, harbor'));
   assert.equal(payload.parameters.noise_schedule, 'karras');
   assert.equal(payload.parameters.sm, false); assert.equal(payload.parameters.sm_dyn, false);
   assert.ok(JSON.stringify(payload.parameters.v4_prompt).includes('blue hair')); assert.equal(payload.parameters.seed, 123);
+});
+test('NAI applies global positivePrefix and negativePrefix on non-medium models', () => {
+  const plan = { ...DEFAULT_IMAGE_SETTINGS.nai.plans[0], model: 'nai-diffusion-4-5-full' };
+  const payload = buildNaiPayload(plan, { id: 'artist', name: 'artist', prompt: 'watercolor', negative: 'blurry' }, { prompt: 'harbor', negative: 'fog', positivePrefix: 'cinematic lighting', negativePrefix: 'watermark, text', signal: signal() });
+  assert.ok(payload.input.startsWith('cinematic lighting, watercolor, harbor'));
+  assert.equal(payload.parameters.negative_prompt, 'watermark, text, blurry, fog');
 });
 test('NAI model families honor selected samplers, schedules and supported SMEA modes', () => {
   for (const model of ['nai-diffusion-5-curated', 'nai-diffusion-5-full', 'nai-diffusion-4-5-full', 'nai-diffusion-4-full', 'nai-diffusion-3', 'nai-diffusion-furry-3']) {
@@ -225,10 +234,10 @@ test('OpenAI Images and Gemini native/chat accept reference images and decode re
   });
   try {
     const channel: OpenAiImageChannelConfig = { id: 'test', name: 'test', protocol: 'openai-images', baseUrl: http.url, model: 'image-model', authMode: 'bearer', quality: 'high', width: 1024, height: 1024, promptPresetId: '' };
-    const input = { prompt: 'harbor', negative: 'blur', referenceImages: [{ bytes: png, mediaType: 'image/png', name: 'ref.png' }], signal: signal() };
+    const input = { prompt: 'harbor', negative: 'blur', positivePrefix: 'oil painting', negativePrefix: 'watermark', referenceImages: [{ bytes: png, mediaType: 'image/png', name: 'ref.png' }], signal: signal() };
     const output = await new OpenAiGeminiBackend(channel, 'private-key').generate(input); assert.deepEqual(output.bytes, png); assert.equal(output.width, 1);
-    assert.equal(requests[0].path, '/images/edits'); assert.ok(requests[0].type.startsWith('multipart/form-data')); assert.ok(requests[0].body.includes('name="quality"\r\n\r\nhigh'));
-    await new OpenAiGeminiBackend({ ...channel, protocol: 'gemini', authMode: 'x-goog-api-key' }, 'private-key').generate(input); const gemini = JSON.parse(requests[1].body); assert.equal(gemini.contents[0].parts[1].inlineData.data, png.toString('base64'));
+    assert.equal(requests[0].path, '/images/edits'); assert.ok(requests[0].type.startsWith('multipart/form-data')); assert.ok(requests[0].body.includes('name="quality"\r\n\r\nhigh')); assert.match(requests[0].body, /oil painting\r?\nharbor/); assert.ok(requests[0].body.includes('Avoid: watermark, blur'));
+    await new OpenAiGeminiBackend({ ...channel, protocol: 'gemini', authMode: 'x-goog-api-key' }, 'private-key').generate(input); const gemini = JSON.parse(requests[1].body); assert.equal(gemini.contents[0].parts[1].inlineData.data, png.toString('base64')); assert.ok(String(gemini.contents[0].parts[0].text).includes('oil painting\nharbor'));
     await new OpenAiGeminiBackend({ ...channel, protocol: 'gemini-chat' }, 'private-key').generate(input); assert.equal(requests[2].path, '/chat/completions'); assert.ok(JSON.parse(requests[2].body).messages[0].content[1].image_url.url.startsWith('data:image/png;base64,'));
   } finally { await http.dispose(); }
 });

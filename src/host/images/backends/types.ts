@@ -7,7 +7,7 @@ export class ImageBackendError extends Error {
 }
 export interface ImageProgress { phase: ImageJobPhase; percent?: number; ahead?: number; retry?: { attempt: number; max: number }; remoteTaskId?: string }
 export interface ImageGenerateInput {
-  prompt: string; negative?: string; characters?: Array<{ name: string; prompt: string }>;
+  prompt: string; negative?: string; positivePrefix?: string; negativePrefix?: string; characters?: Array<{ name: string; prompt: string }>;
   referenceImages?: Array<{ bytes: Uint8Array; mediaType: string; name: string }>;
   seed?: number; signal: AbortSignal; onProgress?: (progress: ImageProgress) => void;
 }

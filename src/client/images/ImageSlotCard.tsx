@@ -290,8 +290,8 @@ export function ImageSlotCard({
           <button
             type="button"
             className="airp-img-hover-icon"
-            aria-label="修改画面描述"
-            title="修改画面描述"
+            aria-label="编辑提示词"
+            title="编辑提示词"
             disabled={busy || !!job}
             onClick={() => setEditor(true)}
           >

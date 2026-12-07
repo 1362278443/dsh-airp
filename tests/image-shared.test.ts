@@ -111,7 +111,7 @@ test('floor creation, missing floors, alias updates, and manual deletions replay
 });
 
 test('generate_image schema has the exact backend matrix and mode-specific paragraph contract', () => {
-  for (const backend of ['nai', 'comfyui', 'openai-images', 'gemini'] satisfies ImageBackendKind[]) {
+  for (const backend of ['nai', 'comfyui', 'openai-images', 'gemini', 'latent'] satisfies ImageBackendKind[]) {
     for (const mode of ['foreground', 'background'] as const) {
       const schema = buildGenerateImageToolSchema(backend, mode);
       const keys = ['prompt', backend === 'nai' ? 'characters' : 'negative', ...(mode === 'background' ? ['paragraph'] : [])];
@@ -139,7 +139,7 @@ test('prompt hash is stable and changes with the complete prompt', () => {
 });
 
 test('runtime tool validators enforce the same backend and mode matrix', () => {
-  for (const backend of ['nai', 'comfyui', 'openai-images', 'gemini'] as const) {
+  for (const backend of ['nai', 'comfyui', 'openai-images', 'gemini', 'latent'] as const) {
     const extra = backend === 'nai' ? { characters: [{ name: 'Alice', prompt: 'red hair' }] } : { negative: 'blur' };
     assert.deepEqual(validateGenerateImageArgs({ prompt: 'scene', ...extra }, backend, 'foreground'), { prompt: 'scene', ...extra });
     assert.deepEqual(validateGenerateImageArgs({ prompt: 'scene', paragraph: 'P2', ...extra }, backend, 'background'), { prompt: 'scene', paragraph: 'P2', ...extra });

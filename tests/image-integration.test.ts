@@ -12,7 +12,7 @@ import { contentHash } from '../src/host/storage/file-json.js';
 import { inspectRaster } from '../src/host/images/raster.js';
 import type { AppearanceLayers, ImageRuntimeStatus, ImageStreamEvent, RpcOperations } from '../src/shared/core/protocol.js';
 import { validateRpcRequest } from '../src/shared/core/protocol.js';
-import { ImageService } from '../src/host/images/service.js';
+import { ImageService, type ImageRpcRequest } from '../src/host/images/service.js';
 import { Routes } from '../src/host/bridge/routes.js';
 import { HostNativeBridge } from '../src/host/bridge/native-bridge.js';
 import { ModelBridge } from '../src/host/generation/model-bridge.js';
@@ -29,6 +29,8 @@ import { fixture as spresetFixture, toolCode } from './helpers/spreset-fixture.j
 import type { AuxiliaryCompletionInput } from '../src/host/images/planner.js';
 import { nativeGeneration } from './helpers/native-generation.js';
 import { settlementFixture } from './helpers/generation-settlement.js';
+import { ImageController } from '../src/client/images/image-controller.js';
+import { imageCredentialRef } from '../src/host/images/credential-store.js';
 
 const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aN2QAAAAASUVORK5CYII=', 'base64');
 const signal = () => new AbortController().signal;
@@ -474,7 +476,7 @@ test('restart queries a persisted remote task without POST and marks an unresuma
   try {
     const current = await f.images.settings.getRedactedSettings();
     const imagePreset = await createImagePreset(f.storage, 'Recovery Preset');
-    const workflow = { id: 'resume', name: 'Recovered workflow', mode: 'custom' as const, workflowJson: JSON.stringify({ '1': { class_type: 'SaveImage', inputs: {} } }), width: 512, height: 768, promptPresetId: imagePreset.id, simple: { checkpoint: '', vae: '', clip: '', loras: [], steps: 20, cfg: 7, sampler: 'euler', scheduler: 'normal', positivePrefix: '', negativePrefix: '' } };
+    const workflow = { id: 'resume', name: 'Recovered workflow', mode: 'custom' as const, workflowJson: JSON.stringify({ '1': { class_type: 'SaveImage', inputs: {} } }), width: 512, height: 768, promptPresetId: imagePreset.id, simple: { checkpoint: '', vae: '', clip: '', loras: [], steps: 20, cfg: 7, sampler: 'euler', scheduler: 'normal' } };
     const settings = { ...current.data, activeBackend: 'comfyui' as const, comfyui: { ...current.data.comfyui, url: `http://127.0.0.1:${address.port}`, authMode: 'none' as const, workflows: [workflow], activeWorkflowId: workflow.id } };
     await f.images.settings.saveSettings({ ...current, data: settings });
     const slot: IllustrationSlot = { id: randomUUID(), prompt: 'remote scene', anchorText: 'door', paragraphIndex: 0, status: 'pending', currentRenderId: null, renders: [] };
@@ -857,5 +859,156 @@ test('background planner emits real-time stage telemetry, bounded tails, cancell
       await f.images.idle();
       await routes.close();
     } finally { unsubscribe(); }
+  } finally { await f.close(); await http.close(); }
+});
+
+test('Latent generation stores private image bytes, preserves credentials, and rejects forced references', async t => {
+  const requests: Array<{ path: string; method: string }> = [];
+  const secret = 'lat_sk_integration_key', remoteId = randomUUID(), artworkId = randomUUID();
+  t.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit) => {
+    const path = new URL(url).pathname;
+    assert.equal(new Headers(init.headers).get('authorization'), 'Bearer ' + secret);
+    requests.push({ path, method: init.method ?? 'GET' });
+    if (path === '/api/generate/status') return Response.json({ workersOnline: 1, queued: 0 });
+    if (path === '/api/generate') {
+      const input = JSON.parse(init.body as string);
+      assert.equal(input.prompt, 'Mira in the garden');
+      assert.equal(input.negativePrompt, 'blur');
+      assert.equal(input.resolution, 'landscape');
+      return Response.json({ id: remoteId, status: 'succeeded', prompt: input.prompt, negativePrompt: input.negativePrompt, seed: 42, width: 1536, height: 920, steps: 12, sampler: 'er_sde', scheduler: 'beta57', artworkId });
+    }
+    assert.equal(path, '/api/media/' + artworkId);
+    assert.equal(new URL(url).searchParams.get('size'), 'preview');
+    return new Response(png, { headers: { 'content-type': 'image/png' } });
+  });
+  const f = await fixture();
+  try {
+    const current = await f.images.settings.getRedactedSettings(), preset = await createImagePreset(f.storage);
+    const configured = await f.images.settings.saveSettings({ ...current, data: { ...current.data, enabled: true, activeBackend: 'latent', latent: { ...current.data.latent, resolution: 'landscape', steps: 12, sampler: 'er_sde', scheduler: 'beta57', promptPresetId: preset.id } } }, [{ ref: 'DSH_AIRP_IMAGE_LATENT', value: secret }]);
+    assert.equal(configured.data.latent.hasKey, true);
+    await f.images.settings.saveSettings(configured, [{ ref: 'DSH_AIRP_IMAGE_LATENT', value: '' }]);
+    assert.equal(await f.images.credentials.getSecret('DSH_AIRP_IMAGE_LATENT'), secret);
+    const disk = await readFile(join(f.storage.root, 'image-settings.json'), 'utf8');
+    assert.ok(!disk.includes(secret));
+    assert.ok(!disk.includes('keyMask'));
+    const slot: IllustrationSlot = { id: randomUUID(), prompt: 'Mira in the garden', negative: 'blur', anchorText: 'garden', paragraphIndex: 1, status: 'pending', currentRenderId: null, renders: [] };
+    f.storage.updateCandidateImageExtra(f.target.sessionId, f.target.messageId, f.target.candidateId, extra => ({ ...extra, airpImages: [slot] }));
+    await f.images.handle({ op: 'image.generateSlot', ...f.target, slotId: slot.id }, signal());
+    await f.images.idle();
+    const result = slots(f.storage, f.target)[0];
+    assert.equal(result.status, 'ready');
+    assert.equal(result.renders[0].backend, 'latent');
+    assert.deepEqual(f.images.gallery.readRenderBytes(result.currentRenderId!), png);
+    const meta = f.images.gallery.getRenderMeta(result.currentRenderId!)!.meta;
+    assert.equal(meta.seed, 42); assert.equal(meta.scheduler, 'beta57');
+    assert.equal(meta.width, 1); assert.equal(meta.height, 1);
+    const next = await f.images.settings.getRedactedSettings();
+    await f.images.settings.saveSettings({ ...next, data: { ...next.data, referenceMode: 'reference' } });
+    await assert.rejects(f.images.handle({ op: 'image.generateSlot', ...f.target, slotId: slot.id }, signal()), /不支持参考图/);
+    assert.deepEqual(requests.map(request => request.method), ['GET', 'POST', 'GET']);
+  } finally { await f.close(); }
+});
+
+for (const action of ['cancel', 'restart'] as const) {
+  test(`Latent ${action} targets the accepted task without resubmitting`, async t => {
+    const remoteId = randomUUID(), artworkId = randomUUID(), accepted = Promise.withResolvers<void>();
+    const requests: string[] = [];
+    let ready = false;
+    t.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit) => {
+      const path = new URL(url).pathname;
+      requests.push((init.method ?? 'GET') + ' ' + path);
+      if (path === '/api/generate/status') return Response.json({ workersOnline: 1, queued: 0 });
+      const job = { id: remoteId, prompt: 'remote scene', seed: 17, width: 920, height: 1536, steps: 8, sampler: 'euler', scheduler: 'sgm_uniform' };
+      if (path === '/api/generate') return Response.json({ ...job, status: 'queued' });
+      if (path === '/api/generate/' + remoteId + '/cancel') return Response.json({ ok: true });
+      if (path === '/api/generate/' + remoteId) {
+        assert.equal(ready, true, 'only restart should query the paused job');
+        return Response.json({ ...job, status: 'succeeded', artworkId });
+      }
+      assert.equal(path, '/api/media/' + artworkId);
+      return new Response(png);
+    });
+    const f = await fixture(); let resumed: ImageService | undefined;
+    try {
+      const current = await f.images.settings.getRedactedSettings(), preset = await createImagePreset(f.storage);
+      await f.images.settings.saveSettings({ ...current, data: { ...current.data, enabled: true, activeBackend: 'latent', latent: { ...current.data.latent, promptPresetId: preset.id } } }, [{ ref: 'DSH_AIRP_IMAGE_LATENT', value: 'lat_sk_restart_key' }]);
+      const slot: IllustrationSlot = { id: randomUUID(), prompt: 'remote scene', anchorText: 'door', paragraphIndex: 0, status: 'pending', currentRenderId: null, renders: [] };
+      f.storage.updateCandidateImageExtra(f.target.sessionId, f.target.messageId, f.target.candidateId, extra => ({ ...extra, airpImages: [slot] }));
+      const unsubscribe = f.images.subscribe(f.target.sessionId, event => { if (event.type === 'job' && event.job.remoteTaskId === remoteId) accepted.resolve(); });
+      await f.images.handle({ op: 'image.generateSlot', ...f.target, slotId: slot.id }, signal());
+      await Promise.race([accepted.promise, f.images.idle().then(() => assert.fail('Latent generation ended before accepting a remote task'))]); unsubscribe();
+      if (action === 'cancel') {
+        const key = JSON.stringify([f.target.sessionId, f.target.messageId, f.target.candidateId, slot.id]);
+        await f.images.handle({ op: 'image.cancelJob', key }, signal());
+        await f.images.idle();
+        assert.equal(slots(f.storage, f.target)[0].error, '已取消');
+        assert.ok(requests.includes('POST /api/generate/' + remoteId + '/cancel'));
+      } else {
+        await f.images.close();
+        const journal = JSON.parse(await readFile(join(f.storage.root, 'image-tasks.json'), 'utf8'));
+        assert.equal(Object.values(journal.tasks).length, 1);
+        ready = true;
+        resumed = createImageService(f.storage, f.runner, { completeAuxiliary: async () => { throw Error('recovery cannot plan'); }, listAvailableModels: async () => [], defaultSelection: () => f.view.session.model, onSessionMutated: () => {} });
+        await resumed.initialize(); await resumed.idle();
+        assert.equal(slots(f.storage, f.target)[0].status, 'ready');
+        assert.ok(!requests.some(request => request.endsWith('/cancel')));
+      }
+      assert.equal(requests.filter(request => request === 'POST /api/generate').length, 1);
+      const journal = JSON.parse(await readFile(join(f.storage.root, 'image-tasks.json'), 'utf8'));
+      assert.deepEqual(journal.tasks, {});
+    } finally { await resumed?.close(); await f.close(); }
+  });
+}
+
+test('Latent key saves through client RPC, persists on reload, replaces and preserves empty input like other keys', async () => {
+  const f = await fixture();
+  const createController = () => new ImageController(async (op, input, abort) =>
+    await f.images.handle(validateRpcRequest({ op, ...input }) as ImageRpcRequest, abort ?? signal()) as never);
+  try {
+    const controller = createController();
+    await controller.loadSettings();
+    const settings = controller.snapshot().settings!;
+    const endpoint = settings.nai.endpoints[0];
+    const firstKey = 'lat_sk_rpc_first_key', nextKey = 'lat_sk_rpc_replacement_key', naiKey = 'nai_rpc_key';
+    await controller.saveSettings({ ...settings, activeBackend: 'latent' }, { latent: firstKey, [`nai:${endpoint.id}`]: naiKey });
+    assert.equal(controller.snapshot().settings!.latent.hasKey, true);
+    assert.equal(controller.snapshot().settings!.nai.endpoints[0].hasKey, true);
+    assert.equal(await f.images.credentials.getSecret(imageCredentialRef('latent')), firstKey);
+    const reloaded = createController();
+    await reloaded.loadSettings();
+    assert.equal(reloaded.snapshot().settings!.latent.hasKey, true);
+    assert.equal(reloaded.snapshot().settings!.activeBackend, 'latent');
+    await reloaded.saveSettings(reloaded.snapshot().settings!, { latent: nextKey });
+    await reloaded.saveSettings(reloaded.snapshot().settings!, { latent: '', [`nai:${endpoint.id}`]: '' });
+    await reloaded.loadSettings();
+    assert.equal(reloaded.snapshot().settings!.latent.hasKey, true);
+    assert.equal(await f.images.credentials.getSecret(imageCredentialRef('latent')), nextKey);
+    assert.equal(await f.images.credentials.getSecret(imageCredentialRef('nai', endpoint.id)), naiKey);
+    const publicSettings = await readFile(join(f.storage.root, 'image-settings.json'), 'utf8');
+    for (const key of [firstKey, nextKey, naiKey]) assert.ok(!publicSettings.includes(key));
+  } finally { await f.close(); }
+});
+
+test('active global promptPrefixPreset applies to generated prompts regardless of backend', async () => {
+  const http = await endpoint();
+  const f = await fixture(async input => {
+    await input.onToolCall?.('generate_image', { prompt: 'harbor at dusk', negative: 'fog', paragraph: 'P1' });
+    return '';
+  });
+  try {
+    await configure(f.images, http.url, {
+      promptPrefixPresets: [
+        { id: 'p1', name: 'Inactive', positivePrefix: 'wrong prefix', negativePrefix: 'wrong neg' },
+        { id: 'p2', name: 'Active', positivePrefix: 'masterpiece, best quality', negativePrefix: 'lowres, watermark' },
+      ],
+      activePromptPrefixPresetId: 'p2',
+    });
+    await f.images.planMessage(f.target);
+    await f.images.idle();
+    assert.equal(http.requests.length, 1);
+    const sentPrompt = String(http.requests[0].prompt ?? '');
+    assert.ok(sentPrompt.includes('masterpiece, best quality\nharbor at dusk'));
+    assert.ok(sentPrompt.includes('Avoid: lowres, watermark, fog'));
+    assert.ok(!sentPrompt.includes('wrong prefix'));
   } finally { await f.close(); await http.close(); }
 });

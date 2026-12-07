@@ -19,6 +19,7 @@ import type {
   ImageSettingsData,
   NaiPlanConfig,
   OpenAiImageChannelConfig,
+  PromptPrefixPreset,
 } from '../../shared/images/index.js';
 import { useImageState, type ImageController } from './image-controller.js';
 import { SelectMenu, type SelectOption } from '../ui/SelectMenu.js';
@@ -81,6 +82,23 @@ const NAI_SMEA_OPTIONS: readonly SelectOption[] = [
   { value: 'off', label: '关闭' },
   { value: 'smea', label: 'SMEA' },
   { value: 'smea-dyn', label: 'SMEA DYN' },
+];
+
+const LATENT_RESOLUTION_OPTIONS: readonly SelectOption[] = [
+  { value: 'square', label: '方形（1024×1024）' },
+  { value: 'portrait', label: '竖图（920×1536）' },
+  { value: 'landscape', label: '横图（1536×920）' },
+];
+const LATENT_SAMPLER_OPTIONS: readonly SelectOption[] = [
+  { value: 'euler', label: 'Euler' },
+  { value: 'res_multistep', label: 'Res Multistep' },
+  { value: 'er_sde', label: 'ER SDE' },
+];
+const LATENT_SCHEDULER_OPTIONS: readonly SelectOption[] = [
+  { value: 'sgm_uniform', label: 'SGM Uniform' },
+  { value: 'beta', label: 'Beta' },
+  { value: 'beta57', label: 'Beta57' },
+  { value: 'linear_quadratic', label: 'Linear Quadratic' },
 ];
 
 function LabeledInput({
@@ -348,13 +366,6 @@ export function ImageSettingsPanel({
     }
   };
 
-  const testConnection = (backend: ImageSettingsData['activeBackend'], channelId?: string) =>
-    void runAction(async () => {
-      if (dirty) await saveDraft();
-      const result = await controller.callRpc('image.testChannel', { backend, channelId });
-      setNotice(result.message || '连接正常。');
-    });
-
   const presetOptions: SelectOption[] = presets.map(preset => ({
     value: preset.id,
     label: preset.name,
@@ -388,7 +399,7 @@ export function ImageSettingsPanel({
         type="password"
         value={secrets[key] ?? ''}
         disabled={formDisabled}
-        placeholder={configured ? '已保存密钥；留空则保持原密钥不变' : '粘贴密钥后点击底部保存'}
+        placeholder={configured ? '已保存，留空保留' : undefined}
         onChange={value => setSecrets({ ...secrets, [key]: value })}
       />
     </div>
@@ -452,8 +463,6 @@ export function ImageSettingsPanel({
         cfg: 7,
         sampler: 'euler',
         scheduler: 'normal',
-        positivePrefix: '',
-        negativePrefix: '',
       },
       width: 832,
       height: 1216,
@@ -489,6 +498,26 @@ export function ImageSettingsPanel({
       activeOnlineChannelId: draft.activeOnlineChannelId || id,
     });
     setOpenCards(prev => ({ ...prev, [`online:${id}`]: true }));
+  };
+
+  const updatePrefixPreset = (id: string, patch: Partial<PromptPrefixPreset>) =>
+    updateDraft({
+      promptPrefixPresets: draft.promptPrefixPresets.map(preset => (preset.id === id ? { ...preset, ...patch } : preset)),
+    });
+
+  const addPrefixPreset = () => {
+    const id = crypto.randomUUID();
+    const preset: PromptPrefixPreset = {
+      id,
+      name: `前后缀预设 ${draft.promptPrefixPresets.length + 1}`,
+      positivePrefix: '',
+      negativePrefix: '',
+    };
+    updateDraft({
+      promptPrefixPresets: [...draft.promptPrefixPresets, preset],
+      activePromptPrefixPresetId: draft.activePromptPrefixPresetId || id,
+    });
+    setOpenCards(prev => ({ ...prev, [`prefix:${id}`]: true }));
   };
 
   const saveStatus: SaveStatus = saving ? 'saving' : dirty ? 'dirty' : saved ? 'saved' : 'idle';
@@ -695,6 +724,157 @@ export function ImageSettingsPanel({
       <section className="airp-studio-group">
         <div className="airp-studio-group-head">
           <div>
+            <h3>提示词前后缀预设</h3>
+            <p>全局共享、适用于所有生图后端；可保存多套正面 / 负面提示词前缀并随时切换。</p>
+          </div>
+          <Button
+            size="sm"
+            variant="outline"
+            disabled={formDisabled}
+            icon={<IconPlusOutlineRegular size={14} />}
+            onClick={addPrefixPreset}
+          >
+            新建预设
+          </Button>
+        </div>
+
+        <div className="airp-studio-card airp-studio-stack">
+          <div className="airp-studio-bar">
+            <div className="airp-studio-bar-select">
+              <span className="airp-studio-label">当前启用前后缀预设</span>
+              <SelectMenu
+                ariaLabel="当前启用前后缀预设"
+                disabled={formDisabled}
+                value={draft.activePromptPrefixPresetId}
+                options={[
+                  { value: '', label: '不使用' },
+                  ...draft.promptPrefixPresets.map(preset => ({ value: preset.id, label: preset.name || '未命名预设' })),
+                ]}
+                onChange={activePromptPrefixPresetId => updateDraft({ activePromptPrefixPresetId })}
+              />
+            </div>
+          </div>
+
+          {draft.promptPrefixPresets.length === 0 ? (
+            <p className="airp-setting-desc">
+              暂无已保存预设，点击右上角「新建预设」可保存多套正面 / 负面提示词前缀，切换生图后端时自动共享。
+            </p>
+          ) : (
+            <div className="airp-studio-entry-list">
+              {draft.promptPrefixPresets.map(preset => {
+                const cardKey = `prefix:${preset.id}`;
+                const isOpen = openCards[cardKey] ?? preset.id === draft.activePromptPrefixPresetId;
+                const isCurrent = preset.id === draft.activePromptPrefixPresetId;
+                const summary = [
+                  preset.positivePrefix.trim() ? `Positive: ${preset.positivePrefix.trim()}` : '',
+                  preset.negativePrefix.trim() ? `Negative: ${preset.negativePrefix.trim()}` : '',
+                ]
+                  .filter(Boolean)
+                  .join(' · ');
+                return (
+                  <div key={preset.id} className="airp-entry airp-studio-entry">
+                    <div className="airp-entry-head">
+                      <button
+                        type="button"
+                        className="airp-entry-open"
+                        aria-expanded={isOpen}
+                        onClick={() => setOpenCards(prev => ({ ...prev, [cardKey]: !isOpen }))}
+                      >
+                        <IconChevronRightOutlineRegular
+                          size={14}
+                          className={isOpen ? 'airp-studio-chevron-open' : undefined}
+                        />
+                        <div className="airp-entry-identity">
+                          <span className="airp-entry-title">{preset.name || '未命名预设'}</span>
+                          <span className="airp-entry-subtitle">{summary || '尚未填写前后缀内容'}</span>
+                        </div>
+                      </button>
+                      {isCurrent && <Tag tone="info">当前启用</Tag>}
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        title="复制预设"
+                        aria-label={`复制 ${preset.name}`}
+                        disabled={formDisabled}
+                        icon={<IconCopyOutlineRegular size={14} />}
+                        onClick={() => {
+                          const id = crypto.randomUUID();
+                          updateDraft({
+                            promptPrefixPresets: [
+                              ...draft.promptPrefixPresets,
+                              { ...preset, id, name: `${preset.name || '未命名预设'}（副本）` },
+                            ],
+                          });
+                          setOpenCards(prev => ({ ...prev, [`prefix:${id}`]: true }));
+                        }}
+                      />
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        title="删除预设"
+                        aria-label={`删除 ${preset.name}`}
+                        disabled={formDisabled}
+                        icon={<IconTrashOutlineRegular size={14} />}
+                        onClick={() => {
+                          const promptPrefixPresets = draft.promptPrefixPresets.filter(item => item.id !== preset.id);
+                          updateDraft({
+                            promptPrefixPresets,
+                            activePromptPrefixPresetId:
+                              draft.activePromptPrefixPresetId === preset.id ? '' : draft.activePromptPrefixPresetId,
+                          });
+                        }}
+                      />
+                    </div>
+
+                    {isOpen && (
+                      <div className="airp-entry-form airp-studio-stack">
+                        <LabeledInput
+                          label="预设名称"
+                          value={preset.name}
+                          disabled={formDisabled}
+                          onChange={name => updatePrefixPreset(preset.id, { name })}
+                        />
+                        <div className="airp-resource-fields">
+                          <div className="airp-studio-field">
+                            <label className="airp-studio-label" htmlFor={`prefix-pos-${preset.id}`}>
+                              正面提示词前缀（Positive Prompt，可选）
+                            </label>
+                            <textarea
+                              id={`prefix-pos-${preset.id}`}
+                              rows={2}
+                              disabled={formDisabled}
+                              placeholder="每次生图自动拼接在正面提示词最前面，例如：masterpiece, best quality"
+                              value={preset.positivePrefix}
+                              onChange={event => updatePrefixPreset(preset.id, { positivePrefix: event.target.value })}
+                            />
+                          </div>
+                          <div className="airp-studio-field">
+                            <label className="airp-studio-label" htmlFor={`prefix-neg-${preset.id}`}>
+                              负面提示词前缀（Negative Prompt，可选）
+                            </label>
+                            <textarea
+                              id={`prefix-neg-${preset.id}`}
+                              rows={2}
+                              disabled={formDisabled}
+                              placeholder="每次生图自动拼接在负面提示词最前面，例如：lowres, bad anatomy, watermark（NovelAI V5 Medium 锁定官方默认负面词）"
+                              value={preset.negativePrefix}
+                              onChange={event => updatePrefixPreset(preset.id, { negativePrefix: event.target.value })}
+                            />
+                          </div>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      </section>
+
+      <section className="airp-studio-group">
+        <div className="airp-studio-group-head">
+          <div>
             <h3>绘图服务与方案</h3>
             <p>选择用于生成图片的绘图服务，并配置对应的连接地址、密钥与画面尺寸。</p>
           </div>
@@ -714,9 +894,10 @@ export function ImageSettingsPanel({
                 value={draft.activeBackend}
                 options={[
                   { value: 'nai', label: 'NovelAI' },
-                  { value: 'comfyui', label: 'ComfyUI（本地 / 自建）' },
-                  { value: 'openai-images', label: 'OpenAI 兼容生图' },
-                  { value: 'gemini', label: 'Gemini 生图' },
+                  { value: 'latent', label: 'Latent' },
+                  { value: 'comfyui', label: 'ComfyUI' },
+                  { value: 'openai-images', label: 'OpenAI' },
+                  { value: 'gemini', label: 'Gemini' },
                 ]}
                 onChange={value => {
                   const activeBackend = value as ImageSettingsData['activeBackend'];
@@ -732,14 +913,83 @@ export function ImageSettingsPanel({
           </div>
 
           <div className="airp-studio-backend-body">
+            {draft.activeBackend === 'latent' && (
+              <div className="airp-studio-stack">
+                <div className="airp-studio-subsection">
+                  <div className="airp-studio-section-head">
+                    <h4>Latent 连接</h4>
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      disabled={formDisabled}
+                      onClick={() => window.open('https://latent.moe/dashboard/keys', '_blank', 'noopener,noreferrer')}
+                    >
+                      获取密钥
+                    </Button>
+                  </div>
+                  <div className="airp-studio-section-box airp-studio-stack">
+                    {renderSecretField('latent', Boolean(draft.latent.hasKey), 'API Key')}
+                  </div>
+                </div>
+                <div className="airp-studio-subsection">
+                  <div className="airp-studio-section-head">
+                    <h4>生图设置</h4>
+                  </div>
+                  <div className="airp-studio-section-box airp-studio-stack">
+                    <div className="airp-resource-fields">
+                      <LabeledSelect
+                        label="画幅"
+                        value={draft.latent.resolution}
+                        options={LATENT_RESOLUTION_OPTIONS}
+                        disabled={formDisabled}
+                        onChange={resolution => updateDraft({
+                          latent: { ...draft.latent, resolution: resolution as ImageSettingsData['latent']['resolution'] },
+                        })}
+                      />
+                      <LabeledNumber
+                        label="Steps（步数）"
+                        value={draft.latent.steps}
+                        min={8}
+                        max={12}
+                        disabled={formDisabled}
+                        onChange={steps => updateDraft({ latent: { ...draft.latent, steps } })}
+                      />
+                      <LabeledSelect
+                        label="Sampler（采样器）"
+                        value={draft.latent.sampler}
+                        options={LATENT_SAMPLER_OPTIONS}
+                        disabled={formDisabled}
+                        onChange={sampler => updateDraft({
+                          latent: { ...draft.latent, sampler: sampler as ImageSettingsData['latent']['sampler'] },
+                        })}
+                      />
+                      <LabeledSelect
+                        label="Scheduler（调度器）"
+                        value={draft.latent.scheduler}
+                        options={LATENT_SCHEDULER_OPTIONS}
+                        disabled={formDisabled}
+                        onChange={scheduler => updateDraft({
+                          latent: { ...draft.latent, scheduler: scheduler as ImageSettingsData['latent']['scheduler'] },
+                        })}
+                      />
+                      <LabeledSelect
+                        label="画面构思预设"
+                        value={draft.latent.promptPresetId}
+                        options={presetOptions}
+                        disabled={formDisabled || presetOptions.length === 0}
+                        onChange={promptPresetId => updateDraft({ latent: { ...draft.latent, promptPresetId } })}
+                      />
+                    </div>
+                  </div>
+                </div>
+              </div>
+            )}
+
             {draft.activeBackend === 'nai' && (
               <div className="airp-studio-stack">
                 <div className="airp-studio-subsection">
               <div className="airp-studio-section-head">
-                <div>
-                  <h4>NovelAI 服务节点与密钥</h4>
-                  <span className="airp-field-hint">配置官方或反代节点地址与访问密钥。</span>
-                </div>
+                <h4>NovelAI 节点</h4>
                 <Button
                   size="sm"
                   variant="outline"
@@ -782,9 +1032,6 @@ export function ImageSettingsPanel({
                           <span className="airp-entry-subtitle">{endpoint.url || '未填写地址'}</span>
                         </div>
                       </button>
-                      <Tag tone={endpoint.hasKey ? 'success' : 'neutral'}>
-                        {endpoint.hasKey ? '已配密钥' : '未配密钥'}
-                      </Tag>
                       {!endpoint.builtin && (
                         <Button
                           size="sm"
@@ -857,16 +1104,6 @@ export function ImageSettingsPanel({
                           />
                         </div>
                         {renderSecretField(`nai:${endpoint.id}`, Boolean(endpoint.hasKey), 'NovelAI 接口密钥')}
-                        <div className="airp-studio-toolbar-btns">
-                          <Button
-                            size="sm"
-                            variant="outline"
-                            disabled={formDisabled}
-                            onClick={() => testConnection('nai', endpoint.id)}
-                          >
-                            保存并测试连接
-                          </Button>
-                        </div>
                       </div>
                     )}
                   </div>
@@ -879,7 +1116,6 @@ export function ImageSettingsPanel({
               <div className="airp-studio-section-head">
                 <div>
                   <h4>生图方案</h4>
-                  <span className="airp-field-hint">选择当前启用的模型、画幅、预设与采样参数。</span>
                 </div>
                 <Button size="sm" variant="outline" disabled={formDisabled} icon={<IconPlusOutlineRegular size={14} />} onClick={addPlan}>
                   新建方案
@@ -999,7 +1235,7 @@ export function ImageSettingsPanel({
                           />
                           {(plan.model === 'nai-diffusion-5-full' || medium) && (
                             <LabeledSelect
-                              label="生成精力（Effort）"
+                              label="Effort"
                               value={medium ? 'medium' : 'high'}
                               options={NAI_EFFORT_OPTIONS}
                               disabled={formDisabled}
@@ -1070,14 +1306,14 @@ export function ImageSettingsPanel({
                             onChange={height => updatePlan(plan.id, { height })}
                           />
                           <LabeledNumber
-                            label="精细度（步数）"
+                            label="Steps（步数）"
                             value={medium ? 14 : plan.steps}
                             min={1}
                             disabled={formDisabled || medium}
                             onChange={steps => updatePlan(plan.id, { steps })}
                           />
                           <LabeledNumber
-                            label="贴合描述程度"
+                            label="CFG Scale"
                             value={plan.scale}
                             step={0.1}
                             disabled={formDisabled}
@@ -1097,7 +1333,7 @@ export function ImageSettingsPanel({
                           <Collapsible open={advOpen} className="airp-studio-adv-body">
                             <div className="airp-resource-fields">
                               <LabeledSelect
-                                label="采样方式"
+                                label="Sampler（采样器）"
                                 value={medium ? 'k_euler_ancestral' : plan.sampler}
                                 options={v3 ? NAI_V3_SAMPLER_OPTIONS : NAI_SAMPLER_OPTIONS}
                                 disabled={formDisabled || medium}
@@ -1109,7 +1345,7 @@ export function ImageSettingsPanel({
                               />
                               {!v5 && !ddim && (
                                 <LabeledSelect
-                                  label="噪声调度"
+                                  label="Noise Schedule"
                                   value={plan.noiseSchedule}
                                   options={v3 ? NAI_V3_NOISE_SCHEDULE_OPTIONS : NAI_NOISE_SCHEDULE_OPTIONS}
                                   disabled={formDisabled}
@@ -1117,7 +1353,7 @@ export function ImageSettingsPanel({
                                 />
                               )}
                               <LabeledNumber
-                                label="色彩抑制（0–1）"
+                                label="CFG Rescale（0–1）"
                                 value={medium ? 0 : plan.cfgRescale}
                                 min={0}
                                 max={1}
@@ -1126,7 +1362,7 @@ export function ImageSettingsPanel({
                                 onChange={cfgRescale => updatePlan(plan.id, { cfgRescale })}
                               />
                               <LabeledInput
-                                label="风格参考 ID（可选，逗号分隔）"
+                                label="Vibe IDs（可选，逗号分隔）"
                                 value={plan.vibeIds.join(', ')}
                                 disabled={formDisabled}
                                 onChange={value =>
@@ -1141,13 +1377,13 @@ export function ImageSettingsPanel({
                             </div>
                             <div className="airp-studio-check-row">
                               <Checkbox
-                                label="增强构图多样性"
+                                label="Variety+"
                                 checked={!v5 && Boolean(plan.varietyBoost)}
                                 disabled={formDisabled || v5}
                                 onChange={varietyBoost => updatePlan(plan.id, { varietyBoost })}
                               />
                               <LabeledSelect
-                                label="大尺寸细节优化"
+                                label="SMEA"
                                 value={v3 && !ddim && plan.smea ? (plan.smeaDyn ? 'smea-dyn' : 'smea') : 'off'}
                                 options={NAI_SMEA_OPTIONS}
                                 disabled={formDisabled || !v3 || ddim}
@@ -1171,10 +1407,7 @@ export function ImageSettingsPanel({
           <div className="airp-studio-stack">
             <div className="airp-studio-subsection">
               <div className="airp-studio-section-head">
-                <div>
-                  <h4>ComfyUI 连接设置</h4>
-                  <span className="airp-field-hint">配置本地或自建 ComfyUI 服务地址与验证信息。</span>
-                </div>
+                <h4>ComfyUI 连接</h4>
               </div>
               <div className="airp-studio-section-box airp-studio-stack">
               <div className="airp-resource-fields">
@@ -1219,9 +1452,6 @@ export function ImageSettingsPanel({
                   draft.comfyui.authMode === 'basic' ? '登录密码' : '访问密钥（Token）',
                 )}
               <div className="airp-studio-toolbar-btns">
-                <Button size="sm" variant="outline" disabled={formDisabled} onClick={() => testConnection('comfyui')}>
-                  保存并测试连接
-                </Button>
                 <Button
                   size="sm"
                   variant="outline"
@@ -1246,7 +1476,6 @@ export function ImageSettingsPanel({
               <div className="airp-studio-section-head">
                 <div>
                   <h4>生图工作流</h4>
-                  <span className="airp-field-hint">管理快速配置或自定义 API 工作流 JSON。</span>
                 </div>
                 <Button
                   size="sm"
@@ -1412,24 +1641,24 @@ export function ImageSettingsPanel({
                             onChange={event => updateWorkflow(workflow.id, { workflowJson: event.target.value })}
                           />
                           <span className="airp-field-hint">
-                            支持自动替换标记：%prompt%（画面描述）、%negative_prompt%（排除内容）、%seed%、%width%、%height%。
+                            支持占位符：%prompt%（正面提示词）、%negative_prompt%（负面提示词）、%seed%、%width%、%height%。
                           </span>
                         </div>
                       ) : (
                         <>
                           <div className="airp-resource-fields">
                             <LabeledInput
-                              label="主模型"
+                              label="Checkpoint（主模型）"
                               value={workflow.simple.checkpoint}
                               options={comfyOptions?.checkpoints}
                               disabled={formDisabled}
-                              placeholder="选择或输入大模型文件名"
+                              placeholder="选择或输入 Checkpoint 文件名"
                               onChange={checkpoint =>
                                 updateWorkflow(workflow.id, { simple: { ...workflow.simple, checkpoint } })
                               }
                             />
                             <LabeledInput
-                              label="采样方式"
+                              label="Sampler（采样器）"
                               value={workflow.simple.sampler}
                               options={comfyOptions?.samplers}
                               disabled={formDisabled}
@@ -1438,7 +1667,7 @@ export function ImageSettingsPanel({
                               }
                             />
                             <LabeledInput
-                              label="调度方式"
+                              label="Scheduler（调度器）"
                               value={workflow.simple.scheduler}
                               options={comfyOptions?.schedulers}
                               disabled={formDisabled}
@@ -1447,7 +1676,7 @@ export function ImageSettingsPanel({
                               }
                             />
                             <LabeledNumber
-                              label="精细度（步数）"
+                              label="Steps（步数）"
                               value={workflow.simple.steps}
                               min={1}
                               disabled={formDisabled}
@@ -1456,37 +1685,17 @@ export function ImageSettingsPanel({
                               }
                             />
                             <LabeledNumber
-                              label="贴合描述程度"
+                              label="CFG Scale"
                               value={workflow.simple.cfg}
                               step={0.1}
                               disabled={formDisabled}
                               onChange={cfg => updateWorkflow(workflow.id, { simple: { ...workflow.simple, cfg } })}
                             />
                           </div>
-
-                          <div className="airp-resource-fields">
-                            <LabeledInput
-                              label="固定画风前缀（可选）"
-                              value={workflow.simple.positivePrefix}
-                              disabled={formDisabled}
-                              onChange={positivePrefix =>
-                                updateWorkflow(workflow.id, { simple: { ...workflow.simple, positivePrefix } })
-                              }
-                            />
-                            <LabeledInput
-                              label="固定排除内容（可选）"
-                              value={workflow.simple.negativePrefix}
-                              disabled={formDisabled}
-                              onChange={negativePrefix =>
-                                updateWorkflow(workflow.id, { simple: { ...workflow.simple, negativePrefix } })
-                              }
-                            />
-                          </div>
-
                           <div className="airp-settings-advanced">
                             <DisclosureRow
                               icon={<IconChevronDownOutlineRegular size={14} />}
-                              title="可选组件与附加小模型（VAE / CLIP / LoRA）"
+                              title="VAE / CLIP / LoRA"
                               open={advOpen}
                               expandable
                               expandOnRowClick
@@ -1495,7 +1704,7 @@ export function ImageSettingsPanel({
                             <Collapsible open={advOpen} className="airp-studio-adv-body">
                               <div className="airp-resource-fields">
                                 <LabeledInput
-                                  label="色彩解码模型（VAE，可选）"
+                                  label="VAE（可选）"
                                   value={workflow.simple.vae}
                                   options={comfyOptions?.vaes}
                                   disabled={formDisabled}
@@ -1504,7 +1713,7 @@ export function ImageSettingsPanel({
                                   }
                                 />
                                 <LabeledInput
-                                  label="文本编码模型（CLIP，可选）"
+                                  label="CLIP（可选）"
                                   value={workflow.simple.clip}
                                   options={comfyOptions?.clips}
                                   disabled={formDisabled}
@@ -1516,7 +1725,7 @@ export function ImageSettingsPanel({
 
                               <div className="airp-studio-stack">
                                 <div className="airp-studio-section-head">
-                                  <span className="airp-studio-label">附加风格模型（LoRA）</span>
+                                  <span className="airp-studio-label">LoRA</span>
                                   <Button
                                     size="sm"
                                     variant="outline"
@@ -1531,13 +1740,13 @@ export function ImageSettingsPanel({
                                       })
                                     }
                                   >
-                                    添加附加模型
+                                    添加 LoRA
                                   </Button>
                                 </div>
                                 {workflow.simple.loras.map((lora, index) => (
                                   <div className="airp-studio-inline-row" key={index}>
                                     <LabeledInput
-                                      label={`模型 ${index + 1}`}
+                                      label={`LoRA ${index + 1}`}
                                       value={lora.name}
                                       options={comfyOptions?.loras}
                                       disabled={formDisabled}
@@ -1553,7 +1762,7 @@ export function ImageSettingsPanel({
                                       }
                                     />
                                     <LabeledNumber
-                                      label="权重强度"
+                                      label="LoRA 权重"
                                       value={lora.strength}
                                       min={-10}
                                       step={0.1}
@@ -1572,7 +1781,7 @@ export function ImageSettingsPanel({
                                     <Button
                                       size="sm"
                                       variant="ghost"
-                                      aria-label="移除附加模型"
+                                      aria-label="移除 LoRA"
                                       disabled={formDisabled}
                                       icon={<IconTrashOutlineRegular size={14} />}
                                       onClick={() =>
@@ -1605,10 +1814,7 @@ export function ImageSettingsPanel({
           <div className="airp-studio-stack">
             <div className="airp-studio-subsection">
               <div className="airp-studio-section-head">
-                <div>
-                  <h4>在线服务渠道</h4>
-                  <span className="airp-field-hint">管理 OpenAI 兼容或 Gemini 生图接口地址、密钥与模型配置。</span>
-                </div>
+                <h4>在线渠道</h4>
                 <Button
                   size="sm"
                   variant="outline"
@@ -1666,7 +1872,6 @@ export function ImageSettingsPanel({
                       </div>
                     </button>
                     {channel.id === draft.activeOnlineChannelId && <Tag tone="info">当前启用</Tag>}
-                    <Tag tone={channel.hasKey ? 'success' : 'neutral'}>{channel.hasKey ? '已配密钥' : '未配密钥'}</Tag>
                     <Button
                       size="sm"
                       variant="ghost"
@@ -1776,9 +1981,9 @@ export function ImageSettingsPanel({
                         />
                         {channel.protocol === 'openai-images' && (
                           <div className="airp-studio-field">
-                            <span className="airp-studio-label">画面质量</span>
+                            <span className="airp-studio-label">Quality</span>
                             <SelectMenu
-                              ariaLabel="画面质量"
+                              ariaLabel="Quality"
                               disabled={formDisabled}
                               value={channel.quality ?? 'auto'}
                               options={[
@@ -1795,35 +2000,9 @@ export function ImageSettingsPanel({
                         )}
                       </div>
 
-                      <div className="airp-studio-field">
-                        <label className="airp-studio-label" htmlFor={`online-style-${channel.id}`}>
-                          固定画风补充（可选）
-                        </label>
-                        <textarea
-                          id={`online-style-${channel.id}`}
-                          rows={2}
-                          disabled={formDisabled}
-                          placeholder="每次出图都会自动附带的风格要求，例如：日系厚涂插画，柔和电影光效…"
-                          value={channel.stylePrefix ?? ''}
-                          onChange={event => updateOnline(channel.id, { stylePrefix: event.target.value })}
-                        />
-                      </div>
-
                       {channel.authMode !== 'none' &&
                         renderSecretField(`online:${channel.id}`, Boolean(channel.hasKey), '渠道接口密钥')}
 
-                      <div className="airp-studio-toolbar-btns">
-                        <Button
-                          size="sm"
-                          variant="outline"
-                          disabled={formDisabled}
-                          onClick={() =>
-                            testConnection(channel.protocol === 'openai-images' ? 'openai-images' : 'gemini', channel.id)
-                          }
-                        >
-                          保存并测试连接
-                        </Button>
-                      </div>
                     </div>
                   )}
                 </div>
