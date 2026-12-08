@@ -168,6 +168,38 @@ test('foreground admission is queued immediately; late completion cannot replace
   } finally { await f.close(); await http.close(); }
 });
 
+test('foreground accepts one image per reply and rejects a concurrent second call before charging', async () => {
+  const http = await endpoint(), f = await fixture();
+  try {
+    await configure(f.images, http.url, { autoMode: 'foreground', maxImagesPerFloor: 8 });
+    http.delay();
+    const results = await Promise.allSettled([
+      f.images.admitForegroundGenerateImage(f.target.sessionId, f.target.messageId, f.target.candidateId, 0, 'Mira opens the door.', { prompt: 'door' }),
+      f.images.admitForegroundGenerateImage(f.target.sessionId, f.target.messageId, f.target.candidateId, 1, 'She walks into the garden.', { prompt: 'garden' }),
+    ]);
+    assert.equal(results.filter(result => result.status === 'fulfilled').length, 1);
+    const rejected = results.find(result => result.status === 'rejected');
+    assert.ok(rejected && rejected.status === 'rejected');
+    assert.match(rejected.reason.message, /前台每条回复最多生成 1 张配图/);
+    await http.waitForRequests(1, f.images);
+    assert.equal(slots(f.storage, f.target).length, 1);
+    http.release(); await f.images.idle();
+    assert.equal(http.requests.length, 1);
+    assert.equal(slots(f.storage, f.target)[0].status, 'ready');
+
+    const next = { sessionId: f.target.sessionId, messageId: randomUUID(), candidateId: randomUUID() };
+    f.storage.insertMessage(next.sessionId, {
+      id: next.messageId, sessionId: next.sessionId, position: 1, revision: 1, role: 'assistant', speaker: 'Mira', selectedCandidateId: next.candidateId,
+      candidates: [{ id: next.candidateId, text: 'Mira sits in the garden.', stateAfter: { values: { affinity: 20, nullable: null } }, worldInfoTiming: {}, source: 'model', createdAt: 2 }],
+    });
+    await f.images.admitForegroundGenerateImage(next.sessionId, next.messageId, next.candidateId, 0, 'Mira sits in the garden.', { prompt: 'sitting' });
+    await f.images.idle();
+    assert.equal(slots(f.storage, next).length, 1);
+    assert.equal(slots(f.storage, next)[0].status, 'ready');
+    assert.equal(http.requests.length, 2);
+  } finally { http.release(); await f.close(); await http.close(); }
+});
+
 test('background events are candidate-version idempotent; off does not auto-plan', async () => {
   const http = await endpoint(); let plans = 0;
   const f = await fixture(async input => { plans++; await input.onToolCall?.('generate_image', { prompt: 'garden', paragraph: 'P1' }); return ''; });
@@ -562,11 +594,13 @@ test('planner compiles the bound AIRP preset with dynamic markers, excludes card
     assert.match(text, /Illustrate story scenes/); assert.match(text, /Declared card description/);
     assert.match(text, /Mira.*silver/); assert.match(text, /Exactly one prior AI floor/); assert.match(text, /Recent intervening input/);
     assert.match(text, /Current scene⟦P1⟧/); assert.match(text, /Focus on eyes/);
+    assert.match(text, /<角色形象档案>/); assert.match(text, /<目标剧情正文>/); assert.match(text, /<本次生图补充要求>/); assert.match(text, /<生图运行约束>/);
     assert.doesNotMatch(text, /Old floor outside window|Old intervening input|DO_NOT_SEND_CARD_SCRIPTS/);
 
     const fgMarkers = await f.images.foregroundDynamicMarkers(sessionId);
     assert.ok(fgMarkers);
     assert.match(fgMarkers.imageAppearances, /Mira/); assert.equal(fgMarkers.imageTargetStory, ''); assert.equal(fgMarkers.imageInstruction, ''); assert.ok(fgMarkers.imageConstraints.length > 0);
+    assert.match(fgMarkers.imageConstraints, /本次最多生成 1 张图片/);
 
     // Custom dynamicTemplates replace all default hardcoded formatting across all 4 markers.
     await configure(f.images, http.url, {
@@ -589,6 +623,8 @@ test('planner compiles the bound AIRP preset with dynamic markers, excludes card
     assert.match(customText, /<demand>Close up<\/demand>/);
     assert.match(customText, /MODE=background-plan;LIMIT=2;NEG=yes/);
     assert.doesNotMatch(customText, /任务模式：/);
+    const customForeground = await f.images.foregroundDynamicMarkers(sessionId);
+    assert.equal(customForeground!.imageConstraints, 'MODE=foreground;LIMIT=1;NEG=yes');
 
     // Plain preset without imageTargetStory or imageAppearances must NOT be auto-padded.
     const minimalPreset = await createImagePreset(f.storage, 'Minimal Chat Preset', [{ identifier: 'rules', name: 'Rules', role: 'system', content: 'Only explicit rules' }]);

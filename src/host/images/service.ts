@@ -584,14 +584,14 @@ export class ImageService {
       imageAppearances: formatAppearancesForPrompt(Object.values(entries), data.dynamicTemplates),
       imageTargetStory: '',
       imageInstruction: '',
-      imageConstraints: formatImageConstraints({ task: 'foreground', backend: data.activeBackend, maxImages: data.maxImagesPerFloor }, data.dynamicTemplates.constraints),
+      imageConstraints: formatImageConstraints({ task: 'foreground', backend: data.activeBackend, maxImages: 1 }, data.dynamicTemplates.constraints),
     };
   }
   async admitForegroundGenerateImage(sessionId: string, messageId: string, candidateId: string, paragraphIndex: number, anchorText: string, args: unknown, sceneText?: string): Promise<{ ok: true; slotId: string; status: 'queued' }> {
     const { data } = await this.settings.getRedactedSettings();
     if (!data.enabled || data.autoMode !== 'foreground') throw new ContractError('当前未启用前台生图模式', 'busy');
     const validated = validateGenerateImageArgs(args, data.activeBackend, 'foreground');
-    if (this.slots({ sessionId, messageId, candidateId }).length >= data.maxImagesPerFloor) throw new ContractError('本楼插图数量已达上限');
+    if (this.slots({ sessionId, messageId, candidateId }).length >= 1) throw new ContractError('前台每条回复最多生成 1 张配图');
     const slotId = this.addSlot({ sessionId, messageId, candidateId }, validated, { paragraphIndex, anchorText: anchorText.slice(-120), sceneText }, data);
     return { ok: true, slotId, status: 'queued' };
   }

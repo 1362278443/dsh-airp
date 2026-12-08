@@ -112,7 +112,7 @@ export function ArtistPresetEditor({
         <div className="airp-studio-group-head">
           <div>
             <h3>生图动态内容模板</h3>
-            <p>自定义 4 个生图动态内容注入到预设时的渲染格式，支持占位符与条件段；留空则该项不输出。</p>
+            <p>自定义 4 个生图动态内容注入到预设时的渲染格式，支持占位符与条件段；留空则该项不输出。已保存的模板保持当前内容，可通过「全部恢复默认」采用新版通用模板。</p>
           </div>
           <Button
             size="sm"

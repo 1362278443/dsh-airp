@@ -537,7 +537,7 @@ export function ImageSettingsPanel({
                 value={draft.autoMode}
                 options={[
                   { value: 'background', label: '回复完成后自动配图', description: '正文写完后再由构思模型挑画面出图' },
-                  { value: 'foreground', label: '边写回复边配图', description: '由当前对话模型在正文中直接发起出图' },
+                  { value: 'foreground', label: '边写回复边配图', description: '由当前对话模型发起出图，每条回复最多 1 张' },
                   { value: 'off', label: '仅手动点击配图', description: '点击消息下方的星标图标时才配图' },
                 ]}
                 onChange={autoMode => updateDraft({ autoMode: autoMode as ImageSettingsData['autoMode'] })}
@@ -593,15 +593,15 @@ export function ImageSettingsPanel({
 
           <div className="airp-setting">
             <div className="airp-setting-text">
-              <span className="airp-setting-title">单条回复最多配图</span>
-              <span className="airp-setting-desc">限制单次助手回复最多插入的配图张数。</span>
+              <span className="airp-setting-title">后台／手动单条回复最多配图</span>
+              <span className="airp-setting-desc">后台自动配图和手动整楼配图使用此上限；边写回复边配图固定每条回复最多 1 张。</span>
             </div>
             <div className="airp-setting-number-field">
               <Input
                 className="airp-setting-number-input"
                 type="number"
                 min={1}
-                aria-label="单条回复最多配图"
+                aria-label="后台／手动单条回复最多配图"
                 disabled={formDisabled}
                 value={draft.maxImagesPerFloor}
                 onChange={event => {

@@ -4,7 +4,7 @@ import { ContractError } from '../src/shared/core/model.js';
 import {
   DEFAULT_IMAGE_SETTINGS, buildGenerateImageToolSchema, buildUpdateAppearanceToolSchema,
   composeAppearanceTag, convertWeights, dedupeTags, deriveAppearances,
-  formatAppearancesForPrompt, promptHash, validateCharacterAppearanceFields,
+  formatAppearancesForPrompt, formatImageConstraints, promptHash, validateCharacterAppearanceFields,
   validateGenerateImageArgs, validateIllustrationSlot, validateImageSettingsData, validateUpdateAppearanceArgs,
 } from '../src/shared/images/index.js';
 import type { GlobalCharacterAppearanceEntry, CharAppearanceFloorDelta, ImageBackendKind, IllustrationSlot } from '../src/shared/images/index.js';
@@ -55,7 +55,7 @@ test('global appearances are locked against both new and set, including aliases'
   assert.deepEqual(result.Alice!.fields, { hair: 'red hair', outfit: 'dress' });
   assert.equal(result.Alice!.locked, true);
   assert.equal(global.Alice!.locked, undefined);
-  assert.match(formatAppearancesForPrompt(Object.values(result)), /Alice \(aliases: Al\) \[locked\]: red hair, dress/);
+  assert.match(formatAppearancesForPrompt(Object.values(result)), /Alice \(aliases: Al\): red hair, dress/);
 });
 
 test('session overrides unlock globals and floor replay patches only changed fields', () => {
@@ -121,6 +121,15 @@ test('generate_image schema has the exact backend matrix and mode-specific parag
       assert.equal(Object.hasOwn(schema.parameters.properties, 'size'), false);
       assert.equal(schema.name, 'generate_image');
     }
+  }
+});
+
+test('foreground and rewrite image limits stay at one even with a higher configured limit', () => {
+  const template = '任务={{task}};上限={{maxImages}}';
+  for (const backend of ['nai', 'comfyui', 'openai-images', 'gemini', 'latent'] satisfies ImageBackendKind[]) {
+    assert.equal(formatImageConstraints({ task: 'foreground', backend, maxImages: 8 }, template), '任务=foreground;上限=1');
+    assert.equal(formatImageConstraints({ task: 'rewrite-slot', backend, maxImages: 8 }, template), '任务=rewrite-slot;上限=1');
+    assert.equal(formatImageConstraints({ task: 'background-plan', backend, maxImages: 8 }, template), '任务=background-plan;上限=8');
   }
 });
 
