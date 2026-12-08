@@ -236,12 +236,7 @@ export class ImageService {
     }
     const worldbooks: Asset[] = [];
     const loadedWorldbookIds = new Set<string>();
-    const worldbookIds = new Set([
-      persona?.bindings.personaWorldbookId, character.bindings.primaryWorldbookId, ...character.bindings.auxiliaryWorldbookIds,
-      ...(session.characterId ? (coreSettings.data.characterWorldbookIds[session.characterId] ?? []) : []),
-      ...preset.bindings.auxiliaryWorldbookIds, ...settings.worldbookIds, ...session.metadata.worldbookIds,
-    ]);
-    for (const id of worldbookIds) {
+    for (const id of settings.worldbookIds) {
       if (!id) continue;
       try {
         worldbooks.push(this.storage.getAsset(id, 'worldbook'));
@@ -252,7 +247,7 @@ export class ImageService {
     }
     const imageCoreSettings = {
       ...coreSettings,
-      data: { ...coreSettings.data, globalWorldbookIds: settings.worldbookIds.filter(id => loadedWorldbookIds.has(id)) },
+      data: { ...coreSettings.data, globalWorldbookIds: settings.worldbookIds.filter(id => loadedWorldbookIds.has(id)), characterWorldbookIds: {} },
     };
     const layers = this.appearanceLayers(target.sessionId, target);
     const appearances = deriveAppearances(settings.globalAppearances, layers.baseline, layers.deltas.map(value => value.delta));
@@ -263,7 +258,11 @@ export class ImageService {
     const selection = settings.plannerModel ?? session.model ?? this.options.defaultSelection();
     const compileInput: CompileInput = {
       sessionId: target.sessionId,
-      preset, regexPreset, character, persona, worldbooks,
+      preset: { ...preset, bindings: { ...preset.bindings, auxiliaryWorldbookIds: [] } },
+      regexPreset,
+      character: { ...character, bindings: { ...character.bindings, primaryWorldbookId: null, auxiliaryWorldbookIds: [] } },
+      persona: persona ? { ...persona, bindings: { ...persona.bindings, personaWorldbookId: null } } : null,
+      worldbooks,
       messages: projectMessages(recent, true, precedingValues, messageTimes),
       worldInfoScanText: [candidate.text, ...(imageInstruction ? [imageInstruction] : [])],
       state: {
@@ -273,12 +272,15 @@ export class ImageService {
       },
       globals: settings.includeVariables ? structuredClone(this.storage.getGlobals().values) : {},
       settings: imageCoreSettings,
-      metadata: session.metadata,
+      metadata: { ...session.metadata, worldbookIds: [] },
       action: 'normal',
       model: selection,
       budget: this.options.resolveBudget ? await this.options.resolveBudget(selection, signal) : { contextTokens: 128_000, outputTokens: 0 },
       view: defaultView(),
       dynamicMarkers: { imageAppearances, imageTargetStory, imageInstruction, imageConstraints },
+      dynamicMarkerRoles: { imageTargetStory: 'assistant' },
+      targetMessageId: target.messageId,
+      targetCandidateId: target.candidateId,
     };
     const compiled = await this.options.compilePrompt(compileInput, evaluationStamp(), signal);
     const messages = compiled.chatml.map(message => ({

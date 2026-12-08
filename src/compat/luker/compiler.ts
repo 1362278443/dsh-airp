@@ -479,8 +479,17 @@ export async function compilePrompt(
     return true;
   };
   const expandNode = (node: PromptNode, working: EvaluationEnv): ChatML[] => {
-    if (input.dynamicMarkers && Object.hasOwn(input.dynamicMarkers, node.identifier))
-      return [{ role: node.role, content: input.dynamicMarkers[node.identifier] }];
+    if (input.dynamicMarkers && Object.hasOwn(input.dynamicMarkers, node.identifier)) {
+      const text = input.dynamicMarkers[node.identifier];
+      const sourceRole = input.dynamicMarkerRoles?.[node.identifier];
+      const content = sourceRole === undefined ? text : applyRegexSelection(
+        text,
+        { ...context, depth: 0, messageId: input.targetMessageId },
+        () => forkEnvironment(env),
+        { rules: regexScripts(resources), options: { target: 'prompt', placement: sourceRole === 'user' ? 1 : 2, depth: 0 } },
+      );
+      return [{ role: node.role, content }];
+    }
     const local: MacroContext = {
       ...context,
       original: node.original === undefined ? undefined : () => expand(node.original!, context, working),

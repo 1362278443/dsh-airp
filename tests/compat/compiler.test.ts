@@ -418,6 +418,28 @@ test('dynamicMarkers expand verbatim in order, stay silent when omitted, and wor
   assert.deepEqual(enabled.warnings, []);
 });
 
+test('dynamic marker source roles select prompt regexes without changing output roles or other markers', async () => {
+  const value = input();
+  value.messages = [];
+  value.dynamicMarkers = { imageAppearances: 'blue {{char}}', imageTargetStory: 'blue {{char}}⟦P2⟧' };
+  value.dynamicMarkerRoles = { imageTargetStory: 'assistant' };
+  value.settings.data.globalRegex = [
+    rule({ id: 'assistant', findRegex: 'blue', replaceString: 'cyan', placement: [2], promptOnly: true, minDepth: 0, maxDepth: 0 }),
+    rule({ id: 'user', findRegex: 'cyan', replaceString: 'WRONG_USER_RULE', placement: [1], promptOnly: true }),
+    rule({ id: 'display', findRegex: 'cyan', replaceString: 'WRONG_DISPLAY_RULE', placement: [2], markdownOnly: true }),
+  ];
+  setPrompts(value, [
+    { identifier: 'imageAppearances', role: 'user', marker: true },
+    { identifier: 'imageTargetStory', role: 'user', marker: true },
+  ]);
+  assert.ok(validateCompileInput(value));
+  const result = await compile(value);
+  assert.deepEqual(result.chatml, [
+    { role: 'user', content: 'blue {{char}}' },
+    { role: 'user', content: 'cyan {{char}}⟦P2⟧' },
+  ]);
+});
+
 test('regexPreset overrides preset regex rules for history and world info, and null disables preset regexes', async () => {
   const value = input();
   value.settings.data.allowPresetRegex = true;

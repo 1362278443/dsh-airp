@@ -657,7 +657,7 @@ test('reference selection uses host story identity, not canonical names in a nat
   } finally { await f.close(); server.closeAllConnections(); const closed = once(server, 'close'); server.close(); await closed; }
 });
 
-test('image planning uses image-specified and preset-bound worldbooks instead of global worldbooks', async () => {
+test('image planning loads only image-selected worldbooks, including when none are selected', async () => {
   const f = await settlementFixture('candidate'); let captured: AuxiliaryCompletionInput | undefined;
   const images = createImageService(f.storage, f.runner, { completeAuxiliary: async input => { captured = input; return ''; }, listAvailableModels: async () => [], defaultSelection: () => f.view.session.model, onSessionMutated: () => {} });
   try {
@@ -665,6 +665,7 @@ test('image planning uses image-specified and preset-bound worldbooks instead of
       name: 'PoseBook',
       entries: {
         '0': { uid: 0, comment: 'RainLantern', key: ['lantern'], keysecondary: ['rain'], selective: true, selectiveLogic: 0, constant: false, position: 7, outletName: 'pose_tags', content: 'wet_umbrella, glowing_lantern' },
+        '2': { uid: 2, constant: true, position: 0, order: 100, content: 'BOUND_BOOK_MUST_NOT_RUN' },
         '1': { uid: 1, comment: 'Unmatched', key: ['volcano'], keysecondary: [], selective: false, constant: false, position: 7, outletName: 'pose_tags', content: 'lava_flow' },
       },
     })), 'json')).assets[0];
@@ -672,6 +673,7 @@ test('image planning uses image-specified and preset-bound worldbooks instead of
       name: 'ImageStyleBook',
       entries: {
         '0': { uid: 0, comment: 'StyleRule', constant: true, position: 0, order: 100, content: 'IMAGE_ONLY_BOOK_RULE' },
+        '1': { uid: 1, key: ['lantern'], keysecondary: ['rain'], selective: true, selectiveLogic: 0, constant: false, position: 7, outletName: 'pose_tags', content: 'image_selected_lantern' },
       },
     })), 'json')).assets[0];
     const globalBook = (await f.sessions.assets.importAsset('worldbook', new TextEncoder().encode(JSON.stringify({
@@ -694,6 +696,23 @@ test('image planning uses image-specified and preset-bound worldbooks instead of
       { identifier: 'chatHistory', name: '聊天历史', role: 'system', marker: true },
       { identifier: 'imageTargetStory', name: '目标剧情正文', role: 'user', marker: true },
     ], [presetBook.id]);
+    const session = f.storage.getSession(target.sessionId);
+    assert.ok(session.characterId);
+    const character = f.storage.getAsset(session.characterId, 'character');
+    await f.storage.saveAsset(character.id, character.revision, character.contentHash, character.name, {
+      data: character.data,
+      bindings: { ...character.bindings, primaryWorldbookId: presetBook.id, auxiliaryWorldbookIds: [presetBook.id] },
+    });
+    const persona = await f.storage.createAsset('persona', 'Bound Persona', {
+      data: { name: 'Bound Persona', description: 'Persona without lore text' },
+      bindings: { ...character.bindings, personaWorldbookId: presetBook.id },
+    });
+    const boundSettings = f.storage.getSettings();
+    await f.storage.saveSettings(boundSettings.revision, boundSettings.contentHash, {
+      ...boundSettings.data, defaultPersonaId: persona.id,
+      characterWorldbookIds: { ...boundSettings.data.characterWorldbookIds, [character.id]: [presetBook.id] },
+    });
+    f.storage.saveSession(session.id, session.revision, { ...session, metadata: { ...session.metadata, worldbookIds: [presetBook.id] } });
     const current = await images.settings.getRedactedSettings();
     await images.settings.saveSettings({
       ...current,
@@ -706,16 +725,29 @@ test('image planning uses image-specified and preset-bound worldbooks instead of
     await images.handle({ op: 'image.planMessage', ...target }, signal()); await images.idle();
     const texts = captured!.messages.map(value => { const content = value.content; return typeof content === 'string' ? content : content.filter(block => block.type === 'text').map(block => block.text).join('\n'); });
     assert.match(texts.join('\n'), /IMAGE_ONLY_BOOK_RULE/);
-    assert.match(texts.join('\n'), /TAGS=wet_umbrella, glowing_lantern/);
+    assert.match(texts.join('\n'), /TAGS=image_selected_lantern/);
+    assert.doesNotMatch(texts.join('\n'), /BOUND_BOOK_MUST_NOT_RUN|wet_umbrella|glowing_lantern/);
     assert.doesNotMatch(texts.join('\n'), /MAIN_CHAT_GLOBAL_BOOK_ONLY/);
     assert.equal(texts.filter(text => text.includes('Mira raises the lantern in the rain.')).length, 1);
     assert.doesNotMatch(texts.join('\n'), /lava_flow/);
+    const selected = await images.settings.getRedactedSettings();
+    await images.settings.saveSettings({ ...selected, data: { ...selected.data, worldbookIds: [] } });
+    await images.handle({ op: 'image.planMessage', ...target }, signal()); await images.idle();
+    assert.doesNotMatch(JSON.stringify(captured!.messages), /IMAGE_ONLY_BOOK_RULE|image_selected_lantern|BOUND_BOOK_MUST_NOT_RUN|MAIN_CHAT_GLOBAL_BOOK_ONLY/);
+    assert.deepEqual(f.storage.getAsset(preset.id, 'preset').bindings.auxiliaryWorldbookIds, [presetBook.id]);
+    assert.deepEqual(f.storage.getAsset(character.id, 'character').bindings.auxiliaryWorldbookIds, [presetBook.id]);
+    assert.equal(f.storage.getAsset(persona.id, 'persona').bindings.personaWorldbookId, presetBook.id);
+    assert.deepEqual(f.storage.getSession(session.id).metadata.worldbookIds, [presetBook.id]);
   } finally { await images.close(); await f.close(); }
 });
 
 test('image planning applies global preset regexes rather than image preset regexes', async () => {
   const f = await settlementFixture('candidate'); let captured: AuxiliaryCompletionInput | undefined;
-  const images = createImageService(f.storage, f.runner, { completeAuxiliary: async input => { captured = input; return ''; }, listAvailableModels: async () => [], defaultSelection: () => f.view.session.model, onSessionMutated: () => {} });
+  const images = createImageService(f.storage, f.runner, { completeAuxiliary: async input => {
+    captured = input;
+    if (input.purpose === 'dsh-airp-image-rewrite') await input.onToolCall?.('generate_image', { prompt: 'rewritten image prompt' });
+    return '';
+  }, listAvailableModels: async () => [], defaultSelection: () => f.view.session.model, onSessionMutated: () => {} });
   try {
     const imageBook = (await f.sessions.assets.importAsset('worldbook', new TextEncoder().encode(JSON.stringify({
       name: 'ImageRegexBook',
@@ -729,6 +761,7 @@ test('image planning applies global preset regexes rather than image preset rege
         regex_scripts: [
           { id: 'gp-hist', findRegex: 'PRIOR_GLOBAL_TAG', replaceString: 'CLEANED_BY_GLOBAL_PRESET', placement: [2], promptOnly: true },
           { id: 'gp-wi', findRegex: 'WI_GLOBAL_TAG', replaceString: 'WI_CLEANED_BY_GLOBAL_PRESET', placement: [5], promptOnly: true },
+          { id: 'gp-target', findRegex: 'TARGET_PRESET_TAG', replaceString: 'TARGET_CLEANED_BY_MAIN_PRESET', placement: [2], promptOnly: true, minDepth: 0, maxDepth: 0 },
         ],
       },
     })), 'json')).assets[0];
@@ -748,11 +781,24 @@ test('image planning applies global preset regexes rather than image preset rege
         regex_scripts: [
           { id: 'ip-hist', findRegex: 'PRIOR_IMAGE_TAG', replaceString: 'SHOULD_NOT_RUN_IMAGE_HIST', placement: [2], promptOnly: true },
           { id: 'ip-wi', findRegex: 'WI_IMAGE_TAG', replaceString: 'SHOULD_NOT_RUN_IMAGE_WI', placement: [5], promptOnly: true },
+          { id: 'ip-target', findRegex: 'TARGET_IMAGE_TAG', replaceString: 'SHOULD_NOT_RUN_IMAGE_TARGET', placement: [2], promptOnly: true },
         ],
       },
     })), 'json')).assets[0];
     const core = f.storage.getSettings();
-    await f.storage.saveSettings(core.revision, core.contentHash, { ...core.data, defaultPresetId: globalPreset.id, allowPresetRegex: true });
+    const globalRule = {
+      id: 'global-target', scriptName: 'global target', findRegex: 'TARGET_GLOBAL_TAG', replaceString: 'TARGET_CLEANED_BY_GLOBAL',
+      trimStrings: [], placement: [2], disabled: false, markdownOnly: false, promptOnly: true, runOnEdit: false,
+      substituteRegex: 0, minDepth: 0, maxDepth: 0, pluginOnly: false, extensions: {},
+    };
+    await f.storage.saveSettings(core.revision, core.contentHash, {
+      ...core.data, defaultPresetId: globalPreset.id, allowPresetRegex: true,
+      globalRegex: [
+        globalRule,
+        { ...globalRule, id: 'disabled-target', findRegex: 'TARGET_DISABLED_TAG', replaceString: 'SHOULD_NOT_RUN_DISABLED', disabled: true },
+        { ...globalRule, id: 'display-target', findRegex: 'TARGET_DISPLAY_TAG', replaceString: 'SHOULD_NOT_RUN_DISPLAY', promptOnly: false, markdownOnly: true },
+      ],
+    });
     f.run.working.save(() => {
       f.run.working.checkpoint.body.text = 'PRIOR_GLOBAL_TAG PRIOR_IMAGE_TAG';
       f.run.working.checkpoint.body.finalized = true;
@@ -763,7 +809,7 @@ test('image planning applies global preset regexes rather than image preset rege
     f.storage.insertMessage(f.view.session.id, {
       id: targetMsgId, sessionId: f.view.session.id, position: prior.position + 100, revision: 1, role: 'assistant', speaker: 'Mira',
       selectedCandidateId: targetCandId,
-      candidates: [{ id: targetCandId, text: 'Mira steps onto the deck.', createdAt: 2, source: 'model', stateAfter: { values: {} }, worldInfoTiming: {} }],
+      candidates: [{ id: targetCandId, text: 'Mira steps onto the deck. TARGET_GLOBAL_TAG TARGET_PRESET_TAG TARGET_IMAGE_TAG TARGET_DISABLED_TAG TARGET_DISPLAY_TAG', createdAt: 2, source: 'model', stateAfter: { values: {} }, worldInfoTiming: {} }],
     });
     const target = { sessionId: f.view.session.id, messageId: targetMsgId, candidateId: targetCandId };
     const current = await images.settings.getRedactedSettings();
@@ -784,6 +830,20 @@ test('image planning applies global preset regexes rather than image preset rege
     assert.match(joined, /WI_IMAGE_TAG/);
     assert.doesNotMatch(joined, /SHOULD_NOT_RUN_IMAGE_HIST/);
     assert.doesNotMatch(joined, /SHOULD_NOT_RUN_IMAGE_WI/);
+    assert.match(joined, /TARGET_CLEANED_BY_GLOBAL/);
+    assert.match(joined, /TARGET_CLEANED_BY_MAIN_PRESET/);
+    assert.match(joined, /TARGET_IMAGE_TAG TARGET_DISABLED_TAG TARGET_DISPLAY_TAG/);
+    assert.doesNotMatch(joined, /TARGET_GLOBAL_TAG|TARGET_PRESET_TAG|SHOULD_NOT_RUN_IMAGE_TARGET|SHOULD_NOT_RUN_DISABLED|SHOULD_NOT_RUN_DISPLAY/);
+    const slot: IllustrationSlot = { id: randomUUID(), prompt: 'original image prompt', anchorText: 'deck', paragraphIndex: 0, status: 'error', currentRenderId: null, renders: [] };
+    f.storage.updateCandidateImageExtra(target.sessionId, target.messageId, target.candidateId, extra => ({ ...extra, airpImages: [slot] }));
+    await images.handle({ op: 'image.rewriteSlotPrompt', ...target, slotId: slot.id }, signal()); await images.idle();
+    assert.equal(captured!.purpose, 'dsh-airp-image-rewrite');
+    const rewrite = JSON.stringify(captured!.messages);
+    assert.match(rewrite, /TARGET_CLEANED_BY_GLOBAL/);
+    assert.match(rewrite, /TARGET_CLEANED_BY_MAIN_PRESET/);
+    assert.match(rewrite, /TARGET_IMAGE_TAG TARGET_DISABLED_TAG TARGET_DISPLAY_TAG/);
+    assert.doesNotMatch(rewrite, /TARGET_GLOBAL_TAG|TARGET_PRESET_TAG|SHOULD_NOT_RUN_IMAGE_TARGET|SHOULD_NOT_RUN_DISABLED|SHOULD_NOT_RUN_DISPLAY/);
+    assert.equal(slots(f.storage, target)[0].prompt, 'rewritten image prompt');
   } finally { await images.close(); await f.close(); }
 });
 

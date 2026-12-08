@@ -675,7 +675,7 @@ export function ImageSettingsPanel({
               {draft.worldbookIds.length > 0 && <Tag>已选 {draft.worldbookIds.length} 本</Tag>}
             </div>
             <span className="airp-setting-desc">
-              构思画面时单独加载的世界书，不跟随全局世界书设置；生图预设、角色、人设与当前会话各自绑定的世界书仍会生效。
+              仅加载此处勾选的世界书；不加载主会话全局、角色、人设、预设或当前会话绑定的其他世界书。未勾选时不加载世界书。
             </span>
             {worldbooks.length > 6 && (
               <Input

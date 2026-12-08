@@ -85,6 +85,8 @@ export interface CompileInput {
   targetMessageId?: string;
   targetCandidateId?: string;
   dynamicMarkers?: Record<string, string>;
+  /** Apply prompt regexes using the source role, independently of the marker's output role. */
+  dynamicMarkerRoles?: Record<string, MessageRole>;
   worldInfoScanText?: string[];
   messages: ActiveMessage[];
   metadata: SessionMetadata;
@@ -263,6 +265,7 @@ export const validateCompileInput = objectOf<CompileInput>({
   targetMessageId: optional(uuidValue),
   targetCandidateId: optional(uuidValue),
   dynamicMarkers: optional(recordOf(stringValue)),
+  dynamicMarkerRoles: optional(recordOf(roleValue)),
   worldInfoScanText: optional(arrayOf(stringValue)),
   messages: arrayOf(validateActiveMessage),
   metadata: validateSessionMetadata,
