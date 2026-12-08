@@ -142,6 +142,7 @@ export interface IllustrationSlot {
 - 宿主通过 `ModelBridge.completeAuxiliary()` 调用 `ctx.llm.stream()`（默认跟随当前会话模型，也可在设置里选用 DSH 已配置的任意模型）。
 - **强制隔离 `sessionId`**：传入独立前缀（如 `dsh-airp-image-planner:${sessionId}`），防止被 `src/host/bridge/native-bridge.ts` 注册的全局前置 `ctx.on('llm/stream')` 拦截器误判为前台对话轮次。
 - **能力校验**：调用前通过 `ctx.llm.resolveModelInfo(provider, model)` 确认 `reasoningEffort` 受支持，不支持时静默回退默认。
+- **前台故障隔离**：原生会话初始化只发布剧情投影，直接跳过配图工具的配置读取；实际剧情轮次按需读取生图设置。设置 JSON 或字段校验失败时，本轮省略配图工具与动态内容，正文继续；配图管理和手动规划仍显示配置错误。工具可用性只读设置，不读取生图凭据。
 - **流式逐张提交**：规划模型每产出一个完整的 `generate_image` tool call，宿主校验通过后立刻挂载 `pending` 占位并派发给生图队列，首张图无需等待整份多图规划完成。
 
 ### 4.4 动态 `generate_image` Tool 参数（按当前生图渠道裁剪）

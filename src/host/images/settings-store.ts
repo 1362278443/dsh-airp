@@ -1,5 +1,6 @@
 import { join } from 'node:path';
 import { withFileLock, writeFileAtomic } from '@deepseek-ai/dsh-atomic-write';
+import { ContractError, jsonObject } from '../../shared/core/model.js';
 import { DEFAULT_IMAGE_SETTINGS, validateImageSettingsData } from '../../shared/images/index.js';
 import type { ComfyWorkflowPreset, ImageSettingsData } from '../../shared/images/index.js';
 import { assertIdentity, contentHash, formattedJson, RevisionConflict } from '../storage/file-json.js';
@@ -40,6 +41,21 @@ export class ImageSettingsStore {
     const value = readJsonMissing<{ revision: number; data: ImageSettingsData }>(this.filename, { revision: 0, data: normalizeImageSettings() });
     const json = formattedJson(value);
     return { revision: value.revision, contentHash: contentHash(json), data: normalizeImageSettings(value.data) };
+  }
+  getForegroundSettings(): ImageSettingsData | null {
+    let value: unknown;
+    try {
+      value = readJsonMissing(this.filename, { data: DEFAULT_IMAGE_SETTINGS });
+    } catch (error) {
+      if (error instanceof SyntaxError) return null;
+      throw error;
+    }
+    try {
+      return validateImageSettingsData(jsonObject(jsonObject(value).data));
+    } catch (error) {
+      if (error instanceof ContractError && error.code === 'invalid-request') return null;
+      throw error;
+    }
   }
   async getRedactedSettings(): Promise<ImageSettings> {
     await ensureImageDirectory(this.root);

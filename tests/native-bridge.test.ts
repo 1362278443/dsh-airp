@@ -1,7 +1,7 @@
 import { sessionData } from './helpers/session-data.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdir, mkdtemp, realpath, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { Context } from '@deepseek-ai/cordis';
@@ -14,11 +14,118 @@ import { HostNativeBridge } from '../src/host/bridge/native-bridge.js';
 import { Storage } from '../src/host/storage/storage.js';
 import { AssetService } from '../src/host/assets/assets.js';
 import type { Sessions } from '../src/host/runtime/sessions.js';
-import type { Generation } from '../src/host/generation/generation.js';
+import { Generation } from '../src/host/generation/generation.js';
 import type { SessionView, NativeMessageMarker, NativeProjectionRevision } from '../src/shared/core/protocol.js';
 import { nativeGeneration } from './helpers/native-generation.js';
 import { defaultView } from '../src/host/runtime/sessions.js';
 import { selectedCandidate } from '../src/shared/core/message.js';
+import { ImageService } from '../src/host/images/service.js';
+import { ModelBridge } from '../src/host/generation/model-bridge.js';
+import type { CompileResult } from '../src/shared/core/compat.js';
+import type { Session as AirpSession } from '../src/shared/core/model.js';
+
+async function nativeImageFixture() {
+  const f = await nativeGeneration(async function* () {
+    yield { type: 'block-end', index: 0, block: { type: 'text', text: 'Story continues.' } };
+    yield { type: 'finish', reason: { kind: 'stop' } };
+  }, undefined, { registerBridge: false });
+  const models = new ModelBridge(f.ctx);
+  let bridge!: HostNativeBridge;
+  const images = new ImageService(f.storage, {
+    completeAuxiliary: input => models.completeAuxiliary(input),
+    compilePrompt: (input, stamp, signal) => f.runner.run<CompileResult>('compile', input, stamp, signal),
+    listAvailableModels: async () => [], defaultSelection: () => f.view.session.model,
+    onSessionMutated: sessionId => bridge.sync(sessionId),
+  });
+  const generation = new Generation(f.storage, f.runner, models, f.sessions, undefined, sessionId => images.foregroundDynamicMarkers(sessionId));
+  bridge = new HostNativeBridge(f.ctx, f.storage, f.sessions, generation, images);
+  await bridge.register();
+  return { ...f, bridge, images, close: async () => { await images.close(); await bridge.close(); await f.close(); } };
+}
+
+async function malformedImageSettings(storage: Storage, images: ImageService, kind: 'shape' | 'json') {
+  const current = await images.settings.getRedactedSettings();
+  await images.settings.saveSettings({ ...current, data: { ...current.data, enabled: true, autoMode: 'foreground', activeBackend: 'nai' } });
+  const filename = join(storage.root, 'image-settings.json'), valid = await readFile(filename, 'utf8');
+  const invalid = JSON.parse(valid);
+  invalid.data.nai.plans[0].name = 42;
+  const contents = kind === 'json' ? '{"revision":' : JSON.stringify(invalid);
+  await writeFile(filename, contents);
+  return { filename, valid, contents };
+}
+
+for (const [kind, malformed] of [['greeting', 'shape'], ['fork', 'json']] as const) {
+  test(`native ${kind} chat opens with malformed image ${malformed} settings`, async () => {
+    const f = await nativeImageFixture();
+    let disposeChat: (() => Promise<void>) | undefined;
+    try {
+      let canonical: AirpSession;
+      if (kind === 'greeting') {
+        const { assets: [character] } = await f.sessions.assets.importAsset('character', new TextEncoder().encode(JSON.stringify({ name: 'Harbor', first_mes: 'Opening story.' })), 'json');
+        canonical = (await f.sessions.createSession({ characterId: character.id })).session;
+      } else {
+        await f.bridge.submit({ sessionId: f.view.session.id, expectedRevision: f.view.session.revision, requestId: crypto.randomUUID(), action: 'normal', input: 'Before fork', view: defaultView() }, async () => {}, new AbortController().signal);
+        const fork = f.storage.forkSessionAtMessage({ sessionId: f.view.session.id, expectedRevision: f.storage.getSession(f.view.session.id).revision, messageId: f.storage.getLastMessage(f.view.session.id)!.id });
+        canonical = f.storage.getSession(fork.id);
+      }
+      const messages = f.storage.getMessagesForPrompt(canonical.id), requests = f.requests.length, globalsRevision = f.storage.getGlobals().revision;
+      const settings = await malformedImageSettings(f.storage, f.images, malformed);
+      const id = SessionId(canonical.id);
+      f.ctx.sessionQuery.readSession = (async (sessionId: SessionId) => {
+        const session = f.ctx.sessions.get(sessionId);
+        if (!session) throw new SessionQueryError('session not found', 'SESSION_QUERY_SESSION_NOT_FOUND');
+        return { session: session.header, events: session.snapshotEvents() };
+      }) as typeof f.ctx.sessionQuery.readSession;
+      f.ctx.sessionController.resolveAgent = (async (sessionId: SessionId) => ({ agent: f.ctx.agents.get(sessionId)! })) as typeof f.ctx.sessionController.resolveAgent;
+      f.ctx.sessionController.create = async ({ sessionId }) => {
+        const handle = await f.ctx.agents.create({ sessionId: SessionId(sessionId!), meta: { agentPreset: 'dsh-airp', cwd: join(dshHomePath('airp'), 'characters', canonical.characterId!) }, agentOptions: canonical.model });
+        disposeChat = () => handle.dispose();
+        return { sessionId: id };
+      };
+      assert.deepEqual(await f.bridge.open(id), { sessionId: id });
+      const events = f.ctx.sessions.get(id)!.snapshotEvents();
+      assert.equal(events.find(event => 'surfaceOp' in event)?.type, 'system/message');
+      assert.deepEqual(projectionEvents(events), [{ type: 'dsh-airp/revision', sessionId: id, sessionRevision: canonical.revision, globalsRevision }]);
+      assert.deepEqual(f.storage.getSession(id), canonical);
+      assert.deepEqual(f.storage.getMessagesForPrompt(id), messages);
+      assert.deepEqual(f.storage.listAttempts(id), []);
+      assert.equal(f.requests.length, requests);
+      assert.equal(await readFile(settings.filename, 'utf8'), settings.contents);
+    } finally { await disposeChat?.(); await f.close(); }
+  });
+}
+
+for (const malformed of ['shape', 'json'] as const) {
+  test(`native story continues with malformed image ${malformed} settings and restores foreground tools`, async () => {
+    const f = await nativeImageFixture();
+    try {
+      const settings = await malformedImageSettings(f.storage, f.images, malformed);
+      const submit = () => f.bridge.submit({ sessionId: f.view.session.id, expectedRevision: f.storage.getSession(f.view.session.id).revision, requestId: crypto.randomUUID(), action: 'normal', input: 'Continue', view: defaultView() }, async () => {}, new AbortController().signal);
+      await submit();
+      const message = f.storage.getLastMessage(f.view.session.id)!, candidate = selectedCandidate(message);
+      assert.equal(candidate.text, 'Story continues.');
+      assert.equal(f.storage.listAttempts(f.view.session.id)[0].status, 'completed');
+      assert.equal(f.requests[0].tools?.some(tool => tool.name === 'generate_image' || tool.name === 'update_character_appearance'), false);
+      const target = { sessionId: message.sessionId, messageId: message.id, candidateId: candidate.id };
+      const invalid = malformed === 'json' ? SyntaxError : { code: 'invalid-request' };
+      await assert.rejects(f.images.handle({ op: 'image.getSettings' }, new AbortController().signal), invalid);
+      await assert.rejects(f.images.handle({ op: 'image.planMessage', ...target }, new AbortController().signal), invalid);
+      await assert.rejects(f.images.onCandidateSettled(target.sessionId, target.messageId, target.candidateId), invalid);
+      await assert.rejects(f.images.admitForegroundGenerateImage(target.sessionId, target.messageId, target.candidateId, 0, '', { prompt: 'scene' }), invalid);
+      await writeFile(settings.filename, settings.valid);
+      await submit();
+      const generate = f.requests[1].tools!.find(tool => tool.name === 'generate_image')!;
+      assert.deepEqual(Object.keys(generate.parameters.properties as object).sort(), ['characters', 'prompt']);
+      assert.deepEqual(generate.parameters.required, ['prompt']);
+      assert.ok(f.requests[1].tools!.some(tool => tool.name === 'update_character_appearance'));
+      const current = await f.images.settings.getRedactedSettings();
+      await f.images.settings.saveSettings({ ...current, data: { ...current.data, enabled: false } });
+      await submit();
+      assert.equal(f.requests[2].tools?.some(tool => tool.name === 'generate_image' || tool.name === 'update_character_appearance'), false);
+      assert.equal(f.storage.listAttempts(f.view.session.id).every(attempt => attempt.status === 'completed'), true);
+    } finally { await f.close(); }
+  });
+}
 
 function projectionEvents(events: readonly SessionEvent[]): (NativeMessageMarker | NativeProjectionRevision)[] {
   return events.flatMap(event => {

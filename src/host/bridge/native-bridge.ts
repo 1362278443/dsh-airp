@@ -34,7 +34,7 @@ import { Generation } from '../generation/generation.js';
 import type { NativeGeneration } from '../generation/generation.js';
 import { registerVariableTools, VARIABLE_TOOL_NAMES } from '../variables/tools.js';
 import { spresetBodyToolNames } from '../../shared/preset/spreset.js';
-import { ImageService } from '../images/service.js';
+import { ImageService, type ForegroundImageConfiguration } from '../images/service.js';
 import { buildGenerateImageToolSchema, buildUpdateAppearanceToolSchema } from '../../shared/images/index.js';
 
 const PRESET = 'dsh-airp';
@@ -245,7 +245,12 @@ export class HostNativeBridge {
     );
     this.foregroundImageAgents.delete(agent);
     if (this.images) {
-      const configuration = this.images.foregroundConfiguration(agent.id);
+      let configuration: Promise<ForegroundImageConfiguration | null> | undefined;
+      const foregroundConfiguration = () => {
+        // Native tools resolve before pre-step admission creates a live story run.
+        if (this.projectionWakes.has(agent)) return null;
+        return configuration ??= this.images!.foregroundConfiguration(agent.id);
+      };
       let schema = buildGenerateImageToolSchema('comfyui', 'foreground');
       const generateTool: ToolDefinition = {
         name: schema.name,
@@ -269,7 +274,7 @@ export class HostNativeBridge {
         },
       };
       receivers.push(agent.ctx.tools.register(generateTool, { when: async ({ signal }) => {
-        const selected = await configuration;
+        const selected = await foregroundConfiguration();
         signal.throwIfAborted();
         if (!selected) return false;
         schema = buildGenerateImageToolSchema(selected.backend, 'foreground');
@@ -292,7 +297,7 @@ export class HostNativeBridge {
             return this.images!.admitForegroundAppearance({ sessionId: run.attempt.sessionId, messageId: identity.messageId!, candidateId: identity.candidateId! }, args);
           });
         },
-      }, { when: async ({ signal }) => { const selected = await configuration; signal.throwIfAborted(); if (selected) this.foregroundImageAgents.add(agent); return Boolean(selected); } }));
+      }, { when: async ({ signal }) => { const selected = await foregroundConfiguration(); signal.throwIfAborted(); if (selected) this.foregroundImageAgents.add(agent); return Boolean(selected); } }));
     }
     this.bodyReceivers.set(agent, receivers);
   }

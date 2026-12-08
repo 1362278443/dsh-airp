@@ -44,6 +44,7 @@ export interface ImageServiceOptions {
   credentials?: CredentialVault;
   onSessionMutated: (sessionId: string) => Promise<void> | void;
 }
+export interface ForegroundImageConfiguration { backend: ImageBackendKind }
 interface PersistedImageTask { target: ImageSlotTarget; settings: ImageSettingsData; promptHash: string; remoteTaskId?: string }
 export class ImageService {
   readonly credentials: CredentialStore;
@@ -570,13 +571,13 @@ export class ImageService {
     const settings = await this.settings.getRedactedSettings();
     if (settings.data.enabled && settings.data.autoMode === 'background') await this.planMessage({ sessionId, messageId, candidateId }, undefined, true);
   }
-  async foregroundConfiguration(_sessionId: string): Promise<{ backend: ImageBackendKind } | null> {
-    const { data } = await this.settings.getRedactedSettings();
-    return data.enabled && data.autoMode === 'foreground' ? { backend: data.activeBackend } : null;
+  async foregroundConfiguration(_sessionId: string): Promise<ForegroundImageConfiguration | null> {
+    const data = this.settings.getForegroundSettings();
+    return data?.enabled && data.autoMode === 'foreground' ? { backend: data.activeBackend } : null;
   }
   async foregroundDynamicMarkers(sessionId: string): Promise<Record<string, string> | undefined> {
-    const { data } = await this.settings.getRedactedSettings();
-    if (!data.enabled || data.autoMode !== 'foreground') return undefined;
+    const data = this.settings.getForegroundSettings();
+    if (!data?.enabled || data.autoMode !== 'foreground') return undefined;
     let layers: AppearanceLayers | undefined;
     try {
       layers = this.appearanceLayers(sessionId);

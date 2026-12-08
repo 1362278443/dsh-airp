@@ -296,6 +296,8 @@ test('native foreground tools survive mode changes and multiple native steps whi
     assert.ok(f.requests.every(request => request.tools?.some(tool => tool.name === 'generate_image')));
     const generateTool = f.requests[0].tools!.find(tool => tool.name === 'generate_image')!;
     assert.doesNotMatch(generateTool.description, /Appearance library|Illustrate story scenes/);
+    assert.deepEqual(Object.keys(generateTool.parameters.properties as object).sort(), ['negative', 'prompt']);
+    assert.deepEqual(generateTool.parameters.required, ['prompt']);
     const candidate = selectedCandidate(f.storage.getLastMessage(f.view.session.id)!);
     assert.match(candidate.text, /continues/); assert.equal(validateIllustrationSlot((candidate.extra!.airpImages as unknown[])[0]).status, 'pending');
     http.release(); await images.idle();

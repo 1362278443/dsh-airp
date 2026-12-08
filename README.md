@@ -73,6 +73,7 @@ npm run deploy:web
 ```
 
 自动构建、打包，用 `dsh plugin add` 装进 Web profile（并把包登记到 `dsh.profile.bundles`），校验安装文件后重启 DSH。端口就绪后直接请求 AIRP 的 `bootstrap` 接口，不需要登录 DSH Pocket；如果目标实例拒绝无凭据请求，仅在这次启动有一次性令牌时重试，否则报告「接口未校验」。适用于当前 Linux 环境（需要 Python 3、npm、pnpm 与已运行的 `dsh web`），默认使用 `~/.dsh`，地址取自 `DSH_WEB_URL` 或该进程的 `--port`（都缺省时为 `http://127.0.0.1:3080`），日志写入 `~/.dsh/logs/deploy-web.log`。`--offline` 让 pnpm 只走本地镜像，`--reset-airp-data` 在停机安装阶段一并重置 AIRP 数据。
+部署命令应在普通终端中运行。会随任务结束而失去文件写入授权的执行沙箱不适合后台运行 DSH；从这种沙箱启动的宿主可能在后续创建资源库锁时返回 `ENOSYS`。
 
 单独运行部署回归测试：`node --import tsx tests/deploy-web.test.ts`。测试使用临时目录、进程和本机回环 HTTP 服务，不需要启动或登录真实的 DSH，也不会修改实际的 Web profile。
 
