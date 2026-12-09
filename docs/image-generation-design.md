@@ -166,11 +166,52 @@ export interface IllustrationSlot {
 ### 5.1 统一使用 AIRP 预设库
 
 生图提示词直接复用 AIRP 的 `Asset(kind='preset')`，在左侧「预设」中创建、导入、复制和编排，不再单独维护 `promptPresets[]`。角色卡、当前人设、世界书、聊天历史等上下文沿用 AIRP 预设的动态内容能力。
-- 仅在开启剧情配图时，预设的「添加提示词 → 剧情配图动态内容」提供四个可自由排序、开关和组合的动态标记：`imageAppearances`（角色形象档案）、`imageTargetStory`（目标剧情正文）、`imageInstruction`（生图补充要求）、`imageConstraints`（生图运行约束）。关闭模块后不显示这组扩展入口。
+- 仅在开启剧情配图时，「添加提示词 → 剧情配图动态内容」提供「角色形象档案」专用槽位（`imageAppearances`），可自由排序、开关。目标剧情正文、单图重写、补充要求与运行约束改用普通预设条目，直接在条目正文中写变量和条件段；不再分别设置专用动态模板。
 - NovelAI 生图方案、ComfyUI 工作流和在线渠道的 `promptPresetId` 保存 AIRP 预设资产 ID；新建配置默认为空，须明确选择生图专用预设，不自动绑定聊天预设。
 - 后台、手动整楼配图与单图提示词重写仅加载「生图世界书」中勾选的世界书；不继承主会话全局、角色、人设、预设或当前会话绑定的其他世界书，未勾选时不加载世界书。历史消息、世界书与目标剧情正文使用主会话的发送正则，并沿用主会话预设正则与角色正则开关，不使用生图预设内的正则。前台配图由主会话模型直接调用工具，沿用主会话上下文。
-- 「配图预设」页保留 NovelAI 画风预设库，并提供「打开预设库」入口；核心预设模块仅接收通用动态标记扩展，不依赖 `images/`。
-- 自带动态模板以通用正面说明标注角色形象档案、目标正文、段落编号、当前配图提示词、补充要求和数量上限；具体 prompt 的格式与风格由预设决定。工具说明仅解释字段含义，字段随当前服务能力裁剪。已保存的自定义模板保持原内容，可在「配图预设 → 生图动态内容模板」使用「全部恢复默认」采用新版模板并保存。
+- 「配图预设」页保留画风前后缀预设，并提供「打开预设库」入口；核心预设模块仅接收通用动态标记扩展，不依赖 `images/`。
+- 「配图预设 → 生图动态内容模板」只保留角色形象档案的外层包裹模板和单条角色模板，可恢复默认并保存。外层用 `{{items}}` 放置逐角色内容；只有单条角色模板能使用 `{{name}}`、`{{aliases}}`、`{{locked}}`、`{{tags}}` 和 `{{fandom}}`、`{{sex}}`、`{{hair}}`、`{{eyes}}`、`{{skin}}`、`{{body}}`、`{{extra}}`、`{{outfit}}` 等外观字段，这些不是普通条目的全局变量。
+
+#### 5.1.1 普通预设条目的生图变量
+
+从「配图预设」的「打开预设库」进入现有预设编辑器，把正文说明、重写要求、补充要求和运行规则写成普通条目。生图任务按本次运行提供以下变量：
+
+| 变量 | 后台／手动整楼配图 | 单图 AI 重写 | 前台配图 |
+| --- | --- | --- | --- |
+| `task` | `background-plan` | `rewrite-slot` | `foreground` |
+| `backend` | 当前生图后端 | 当前生图后端 | 当前生图后端 |
+| `maxImages` | 本楼最多张数 | `1` | `1` |
+| `story` | 发送正则处理后的目标正文，带 `⟦P1⟧` 等段落编号 | 发送正则处理后的目标正文，不新增编号 | 空 |
+| `rawStory` | 同一份发送正则处理后的正文，不含新增段落编号 | 与 `story` 相同 | 空 |
+| `instruction` | 本次手动补充要求；未填为空 | 本次重写补充要求；未填为空 | 空 |
+| `slot` / `prompt` / `negative` / `characters` | 空 | 当前单图的提示词信息 JSON／正面词／用户单图负面词／角色提示词 JSON | 空 |
+
+`maxImages` 始终表示**最多**，不是强制生成的目标张数；后台与手动整楼配图仍是一轮规划，不会自动多轮补齐。`negative` 是用户已填写的单图负面词，供重写条目引用，不是模型的 `generate_image` 参数。`supportsCharacters`、`supportsNegative` 表示 `generate_image` 是否接受 `characters`、`negative` 参数，不表示用户能否设置负面词。
+
+布尔条件 `isBackgroundPlan`、`isRewrite`、`isForeground` 按上表对应任务成立；`supportsCharacters` 在当前工具接受角色提示词时成立。当前所有后端的工具均不接收 `negative`，因此 `supportsNegative` 为 `false`。使用 `{{#条件}}…{{/条件}}` 在条件为真时保留内容，使用 `{{^条件}}…{{/条件}}` 在条件为假时保留内容；文本变量也可作为是否有内容的条件。
+
+例如，在一个普通系统提示词条目中按任务组织上下文：
+
+```text
+当前任务：{{task}}；渠道：{{backend}}；本楼最多 {{maxImages}} 张。
+{{#isBackgroundPlan}}
+目标剧情正文（段落编号用于选择配图位置）：
+{{story}}
+{{/isBackgroundPlan}}
+{{#isRewrite}}
+目标剧情正文：{{story}}
+当前画面描述：{{prompt}}
+用户单图负面词：{{negative}}
+{{/isRewrite}}
+{{#instruction}}
+本次补充要求：{{instruction}}
+{{/instruction}}
+{{^isForeground}}
+按上述正文与本次要求组织画面描述。
+{{/isForeground}}
+```
+
+普通条目未引用的正文、补充要求或运行规则不会自动注入，也不会自动补写缺失条目。角色形象档案仍需在预设中添加专用槽位；未添加、没有生效角色档案或模板留空时不注入。
 
 ### 5.2 三层角色外貌库（`Appearance Library`）
 
@@ -276,7 +317,7 @@ export interface CharacterAppearanceFields {
 | `src/host/storage/storage.ts` | 新增 `updateCandidateImageExtra`、`updateSessionCharTags` | 唯一接触 `node:sqlite` 的文件 |
 | `src/host/generation/model-bridge.ts` | 新增 `completeAuxiliary` 与 `listAvailableModels` | 唯一调用 `ctx.llm` 的新入口 |
 | `src/host/generation/generation-settlement.ts` | 结算后触发非阻塞 `onCandidateSettled` 钩子 | 不阻塞主聊天结算 |
-| `src/client/images/` | `image-controller.ts`、`ImageStudioPage.tsx`、`ImageSlotCard.tsx`、`ImageLightbox.tsx`、`PromptEditorModal.tsx`、`ImageSettingsPanel.tsx`、`ArtistPresetEditor.tsx`、`AppearancePanel.tsx`、`ReferenceLibraryPanel.tsx`、`ImageGalleryPage.tsx` | 插件设置仅保留模块总开关；生图配置复用 AIRP 预设库，「配图预设」页管理 NovelAI 画风并链接预设库；`src/client/index.tsx` 按模块开关注入四个生图动态标记，`client/resources/` 不依赖 `images/`；遵循 React 18 + DSH primitives + `airp-` 样式规范 |
+| `src/client/images/` | `image-controller.ts`、`ImageStudioPage.tsx`、`ImageSlotCard.tsx`、`ImageLightbox.tsx`、`PromptEditorModal.tsx`、`ImageSettingsPanel.tsx`、`ArtistPresetEditor.tsx`、`AppearancePanel.tsx`、`ReferenceLibraryPanel.tsx`、`ImageGalleryPage.tsx` | 插件设置仅保留模块总开关；生图配置复用 AIRP 预设库，「配图预设」页管理画风前后缀和角色形象模板并链接预设库；`src/client/index.tsx` 按模块开关注入角色形象档案动态槽位，`client/resources/` 不依赖 `images/`；遵循 React 18 + DSH primitives + `airp-` 样式规范 |
 
 ---
 

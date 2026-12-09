@@ -37,7 +37,7 @@ async function nativeImageFixture() {
     listAvailableModels: async () => [], defaultSelection: () => f.view.session.model,
     onSessionMutated: sessionId => bridge.sync(sessionId),
   });
-  const generation = new Generation(f.storage, f.runner, models, f.sessions, undefined, sessionId => images.foregroundDynamicMarkers(sessionId));
+  const generation = new Generation(f.storage, f.runner, models, f.sessions, undefined, sessionId => images.foregroundPromptContext(sessionId));
   bridge = new HostNativeBridge(f.ctx, f.storage, f.sessions, generation, images);
   await bridge.register();
   return { ...f, bridge, images, close: async () => { await images.close(); await bridge.close(); await f.close(); } };

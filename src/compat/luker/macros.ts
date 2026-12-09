@@ -13,6 +13,7 @@ import type {
   SessionMetadata,
 } from '../../shared/core/model.js';
 import { createEvaluator } from './grammar/evaluator.js';
+import type { MacroEnv } from './grammar/MacroEnv.types.js';
 import { getStringHash } from './grammar/utils.js';
 export { unescapeMacroBraces } from './grammar/escape.js';
 
@@ -29,6 +30,7 @@ export interface MacroContext {
   depth?: number;
   messageId?: string;
   values?: Record<string, string>;
+  templateValues?: Readonly<Record<string, string | number | boolean | undefined>>;
 }
 interface RandomSource {
   random(): number;
@@ -157,7 +159,26 @@ export function evaluateMacros(
   for (const [key, value] of Object.entries(context.values ?? {})) {
     if (key in character) (character as Record<string, unknown>)[key] = value;
   }
-  const dynamicMacros = Object.fromEntries(Object.entries(values).map(([key, value]) => [key.toLowerCase(), value]));
+  const dynamicMacros: MacroEnv['dynamicMacros'] = Object.fromEntries(Object.entries(values).map(([key, value]) => [key.toLowerCase(), value]));
+  let templateConditions: Set<string> | undefined;
+  if (context.templateValues) {
+    templateConditions = new Set<string>();
+    for (const [key, value] of Object.entries(context.templateValues)) {
+      const name = key.toLowerCase();
+      const rendered = value === undefined ? '' : String(value);
+      const truthy = typeof value === 'boolean' ? value : value !== undefined && rendered.trim() !== '';
+      templateConditions.add(name);
+      dynamicMacros[name] = {
+        unnamedArgs: [{ name: 'content', optional: true }],
+        delayArgResolution: true,
+        handler: ({ isScoped, flags, rawArgs, rawOriginal, resolve }) => {
+          if (!isScoped) return rendered;
+          const active = flags.inverted ? !truthy : truthy;
+          return active ? resolve(rawArgs[0] ?? '', { offsetDelta: rawOriginal.length }) : '';
+        },
+      };
+    }
+  }
   return engine.evaluate(input, {
     content: input,
     contentHash: getStringHash(input),
@@ -173,6 +194,6 @@ export function evaluateMacros(
       postProcess: transform,
     },
     dynamicMacros,
-    extra: {},
+    extra: templateConditions ? { templateConditions } : {},
   });
 }

@@ -6,9 +6,6 @@ export const UPDATE_APPEARANCE_TOOL_NAME = 'update_character_appearance';
 
 export const IMAGE_DYNAMIC_MARKERS: Record<string, string> = {
   imageAppearances: '角色形象档案',
-  imageTargetStory: '目标剧情正文',
-  imageInstruction: '生图补充要求',
-  imageConstraints: '生图运行约束',
 };
 export const IMAGE_MARKER_GROUP = {
   id: 'image',
@@ -19,17 +16,6 @@ export type ImageTaskKind = 'background-plan' | 'rewrite-slot' | 'foreground';
 export const DEFAULT_IMAGE_DYNAMIC_TEMPLATES: ImageDynamicMarkerTemplates = {
   appearancesWrapper: '<角色形象档案>\n以下是当前生效的角色外观与服装。每行冒号前是角色名，括号内是同一角色的别名，冒号后是该角色的形象资料。\n{{items}}\n</角色形象档案>',
   appearanceItem: '{{name}}{{#aliases}} (aliases: {{aliases}}){{/aliases}}: {{tags}}',
-  targetStoryPlan: '<目标剧情正文>\n以下是本次配图的目标正文。每段末尾的 ⟦P1⟧、⟦P2⟧ 等是段落编号；generate_image 的 paragraph 填对应编号，例如 P1。配图位于所选段落之后。\n{{story}}\n</目标剧情正文>',
-  targetStoryRewrite: '<目标剧情正文>\n{{story}}\n</目标剧情正文>\n\n<当前配图提示词>\n{{slot}}\n</当前配图提示词>\n\n依据目标正文和补充要求重写当前配图提示词，通过一次 generate_image 调用提交，保留当前配图的位置。',
-  instruction: '<本次生图补充要求>\n{{instruction}}\n</本次生图补充要求>',
-  constraints: [
-    '<生图运行约束>',
-    '{{#isBackgroundPlan}}任务：阅读目标正文，选取适合配图的场景，通过 generate_image 逐张提交，paragraph 对应所选场景的段落编号。{{/isBackgroundPlan}}',
-    '{{#isRewrite}}任务：重写当前配图提示词，通过一次 generate_image 调用提交。{{/isRewrite}}',
-    '{{#isForeground}}任务：在正文写作过程中选取一个适合配图的场景，通过一次 generate_image 调用提交。图片位于调用时最新的正文段落之后，随后继续正文。{{/isForeground}}',
-    '{{#maxImages}}本次最多生成 {{maxImages}} 张图片。{{/maxImages}}',
-    '</生图运行约束>',
-  ].join('\n'),
 };
 export function renderImageTemplate(
   template: string,
@@ -51,46 +37,39 @@ export function renderImageTemplate(
     .replace(/\n{3,}/g, '\n\n')
     .trim();
 }
-export function formatImageConstraints(
-  input: { task: ImageTaskKind; backend: ImageBackendKind; maxImages?: number },
-  template = DEFAULT_IMAGE_DYNAMIC_TEMPLATES.constraints,
-): string {
-  if (!template.trim()) return '';
-  return renderImageTemplate(template, {
+const emptyImageMacros: Record<string, string | number | boolean> = Object.freeze({
+  task: '', backend: '', maxImages: '',
+  isBackgroundPlan: false, isRewrite: false, isForeground: false,
+  supportsCharacters: false, supportsNegative: false,
+  story: '', rawStory: '', slot: '', prompt: '', negative: '', characters: '', instruction: '',
+});
+export function imageTaskMacros(input?: { task: ImageTaskKind; backend: ImageBackendKind; maxImages?: number; instruction?: string }): Record<string, string | number | boolean> {
+  if (!input) return emptyImageMacros;
+  return {
+    ...emptyImageMacros,
     task: input.task,
+    backend: input.backend,
+    maxImages: input.task === 'background-plan' ? input.maxImages ?? '' : 1,
     isBackgroundPlan: input.task === 'background-plan',
     isRewrite: input.task === 'rewrite-slot',
     isForeground: input.task === 'foreground',
-    backend: input.backend,
-    maxImages: input.task === 'background-plan' ? input.maxImages : 1,
     supportsCharacters: input.backend === 'nai',
-    supportsNegative: input.backend !== 'nai',
-  });
+    instruction: input.instruction?.trim() ?? '',
+  };
 }
-export function formatImageTargetStory(
-  input: { task: 'background-plan' | 'rewrite-slot'; text: string; slot?: Pick<IllustrationSlot, 'prompt' | 'negative' | 'characters'> },
-  templates: Pick<ImageDynamicMarkerTemplates, 'targetStoryPlan' | 'targetStoryRewrite'> = DEFAULT_IMAGE_DYNAMIC_TEMPLATES,
-): string {
-  if (input.task === 'background-plan') {
-    if (!templates.targetStoryPlan.trim()) return '';
-    const story = input.text.split(/\n\s*\n/).map(value => value.trim()).filter(Boolean).map((value, index) => `${value}⟦P${index + 1}⟧`).join('\n\n');
-    if (!story) return '';
-    return renderImageTemplate(templates.targetStoryPlan, { story, rawStory: input.text });
-  }
-  if (!templates.targetStoryRewrite.trim()) return '';
-  const slot = input.slot ? { prompt: input.slot.prompt, negative: input.slot.negative, characters: input.slot.characters } : {};
-  return renderImageTemplate(templates.targetStoryRewrite, {
+export function imageStoryMacros(input: { task: 'background-plan' | 'rewrite-slot'; text: string; slot?: Pick<IllustrationSlot, 'prompt' | 'negative' | 'characters'> }): Record<string, string> {
+  if (input.task === 'background-plan') return {
+    story: input.text.split(/\n\s*\n/).map(value => value.trim()).filter(Boolean).map((value, index) => `${value}⟦P${index + 1}⟧`).join('\n\n'),
+    rawStory: input.text,
+  };
+  return {
     story: input.text,
-    slot: JSON.stringify(slot),
+    rawStory: input.text,
+    slot: JSON.stringify(input.slot ?? {}),
     prompt: input.slot?.prompt ?? '',
     negative: input.slot?.negative ?? '',
     characters: input.slot?.characters ? JSON.stringify(input.slot.characters) : '',
-  });
-}
-export function formatImageInstruction(instruction: string | undefined, template = DEFAULT_IMAGE_DYNAMIC_TEMPLATES.instruction): string {
-  const value = instruction?.trim() ?? '';
-  if (!value || !template.trim()) return '';
-  return renderImageTemplate(template, { instruction: value });
+  };
 }
 
 export interface ImageToolSchema {

@@ -72,6 +72,8 @@ const fixtureReference: ReferenceImageEntry = {
   id: 'fixture-reference', name: '参考图角色', group: '', tags: [], mediaType: 'image/png', bytes: 68, createdAt: 1,
 };
 const latentSettingsOnly = new URLSearchParams(window.location.search).has('latent-settings');
+const imageMacrosOnly = new URLSearchParams(window.location.search).has('image-macros');
+const studioOnly = latentSettingsOnly || imageMacrosOnly;
 const appearanceDeltaMode = new URLSearchParams(window.location.search).get('appearance-deltas');
 const appearanceDeltas: AppearanceDelta[] = [];
 if (appearanceDeltaMode === 'empty' || appearanceDeltaMode === 'mixed') {
@@ -373,7 +375,7 @@ function App() {
       } as React.CSSProperties}
     >
       <style>{styles}</style>
-      {!latentSettingsOnly && <>
+      {!studioOnly && <>
       <section id="plugin-settings">
         <GlobalSettings
           state={controller.snapshot()}
@@ -408,7 +410,7 @@ function App() {
         />
       </section>
       </>}
-      <section id="studio" style={{ height: latentSettingsOnly ? 1400 : 720, display: 'flex' }}>
+      <section id="studio" style={{ height: studioOnly ? 1400 : 720, display: 'flex' }}>
         <ImageStudioPage
           controller={imageController}
           presets={fixturePresets}
@@ -419,7 +421,7 @@ function App() {
           }}
         />
       </section>
-      {!latentSettingsOnly && <>
+      {!studioOnly && <>
       <section id="appearance-sidebar" style={{ maxWidth: 420, margin: '24px auto' }}>
         <AppearancePanel controller={imageController} sessionController={controller} sessionId={target.sessionId} />
       </section>
@@ -485,5 +487,5 @@ Object.assign(window, {
 });
 
 void imageController.loadSettings();
-if (!latentSettingsOnly) void imageController.refreshRuntime();
+if (!studioOnly) void imageController.refreshRuntime();
 createRoot(document.getElementById('root')!).render(<App />);

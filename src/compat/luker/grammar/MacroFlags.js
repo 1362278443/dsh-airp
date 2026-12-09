@@ -18,6 +18,7 @@
  * @property {boolean} filter - Whether the filter (`>`) flag is set.
  * @property {boolean} closingBlock - Whether the closing block (`/`) flag is set.
  * @property {boolean} preserveWhitespace - Whether the preserve whitespace (`#`) flag is set.
+ * @property {boolean} inverted - Whether the inverted condition (`^`) flag is set.
  * @property {string[]} raw - The raw flag symbols in order of appearance.
  */
 
@@ -75,6 +76,9 @@ export const MacroFlagType = Object.freeze({
      */
     PRESERVE_WHITESPACE: '#',
 
+    /** Inverts a scoped condition bound to an invocation's template value. */
+    INVERTED: '^',
+
     // Note: Variable shorthand (. and $) are NOT flags - they are special prefixes
     // that trigger the variable expression parsing branch. See MacroLexer.js Var tokens.
 });
@@ -92,6 +96,7 @@ export function createEmptyFlags() {
         filter: false,
         closingBlock: false,
         preserveWhitespace: false,
+        inverted: false,
         raw: [],
     };
 }
@@ -124,6 +129,9 @@ export function parseFlags(flagSymbols) {
                 break;
             case MacroFlagType.PRESERVE_WHITESPACE:
                 flags.preserveWhitespace = true;
+                break;
+            case MacroFlagType.INVERTED:
+                flags.inverted = true;
                 break;
             default:
                 console.warn(`Can't parse unknown macro flag: ${symbol}`);

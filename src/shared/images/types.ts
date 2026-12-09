@@ -159,10 +159,6 @@ export interface PromptPrefixPreset {
 export interface ImageDynamicMarkerTemplates {
   appearancesWrapper: string;
   appearanceItem: string;
-  targetStoryPlan: string;
-  targetStoryRewrite: string;
-  instruction: string;
-  constraints: string;
 }
 export interface ImageSettingsData {
   enabled: boolean;

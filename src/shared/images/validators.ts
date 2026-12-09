@@ -125,10 +125,6 @@ const validatePromptPrefixPreset = objectOf<PromptPrefixPreset>({
 export const validateImageDynamicMarkerTemplates = objectOf<ImageDynamicMarkerTemplates>({
   appearancesWrapper: stringValue,
   appearanceItem: stringValue,
-  targetStoryPlan: stringValue,
-  targetStoryRewrite: stringValue,
-  instruction: stringValue,
-  constraints: stringValue,
 });
 export const validateImageSettingsData = objectOf<ImageSettingsData>({
   enabled: booleanValue,

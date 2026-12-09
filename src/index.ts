@@ -44,7 +44,7 @@ export async function apply(ctx: Context): Promise<void> {
   const sessions = new Sessions(storage, assets, runner, models);
   let images: ImageService;
   let native: HostNativeBridge;
-  const generation = new Generation(storage, runner, models, sessions, (sessionId, messageId, candidateId) => images.onCandidateSettled(sessionId, messageId, candidateId), sessionId => images.foregroundDynamicMarkers(sessionId));
+  const generation = new Generation(storage, runner, models, sessions, (sessionId, messageId, candidateId) => images.onCandidateSettled(sessionId, messageId, candidateId), sessionId => images.foregroundPromptContext(sessionId));
   const attachments = ctx.get('attachments');
   images = new ImageService(storage, {
     completeAuxiliary: input => models.completeAuxiliary(input),

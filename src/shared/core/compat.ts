@@ -86,11 +86,11 @@ export interface CompileInput {
   targetMessageId?: string;
   targetCandidateId?: string;
   dynamicMarkers?: Record<string, string>;
+  imageMacros?: Record<string, string | number | boolean>;
   /** Process the raw image story with prompt regexes before formatting paragraph identifiers. */
   imageTargetStory?: {
     task: 'background-plan' | 'rewrite-slot';
     text: string;
-    template: string;
     slot?: Pick<IllustrationSlot, 'prompt' | 'negative' | 'characters'>;
   };
   worldInfoScanText?: string[];
@@ -272,10 +272,10 @@ export const validateCompileInput = objectOf<CompileInput>({
   targetMessageId: optional(uuidValue),
   targetCandidateId: optional(uuidValue),
   dynamicMarkers: optional(recordOf(stringValue)),
+  imageMacros: optional(recordOf((value, path) => typeof value === 'boolean' ? booleanValue(value, path) : typeof value === 'number' ? nonnegativeInteger(value, path) : stringValue(value, path))),
   imageTargetStory: optional(objectOf({
     task: enumValue(['background-plan', 'rewrite-slot']),
     text: stringValue,
-    template: stringValue,
     slot: optional(objectOf({
       prompt: stringValue,
       negative: optional(stringValue),

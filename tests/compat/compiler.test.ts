@@ -8,6 +8,7 @@ import { initializeTokenizer, countMessageTokens, countTextTokens, countingPromp
 import { DEFAULT_PRESET } from '../../src/shared/preset/preset-default.js';
 import type { CompileInput } from '../../src/shared/core/compat.js';
 import { validateCompileInput } from '../../src/shared/core/compat.js';
+import { imageTaskMacros } from '../../src/shared/images/tool-schema.js';
 import type { Asset, AssetKind, JsonObject, RegexRule, ResourceSnapshot } from '../../src/shared/core/model.js';
 
 before(async () => {
@@ -42,6 +43,41 @@ function setPrompts(value: CompileInput, prompts: JsonObject[], order = prompts.
 function rule(changes: Partial<RegexRule>): RegexRule {
   return { id: 'rule', scriptName: 'rule', findRegex: '/blue/g', replaceString: 'cyan', trimStrings: [], placement: [1, 2], disabled: false, markdownOnly: false, promptOnly: false, runOnEdit: false, substituteRegex: 0, minDepth: null, maxDepth: null, pluginOnly: false, extensions: {}, ...changes };
 }
+
+for (const task of ['background-plan', 'rewrite-slot', 'foreground'] as const) test(`ordinary image macros expose ${task} data without evaluating injected text`, async () => {
+  const value = input();
+  value.imageMacros = imageTaskMacros({ task, backend: 'nai', maxImages: 5, instruction: '  Focus {{setvar::instructionLeak::yes}}  ' });
+  const existingSlot = { prompt: 'silver hair', negative: 'fog', characters: [{ name: 'Mira', prompt: 'silver hair' }] };
+  if (task !== 'foreground') value.imageTargetStory = { task, text: 'DROP\n\nblue harbor {{setvar::storyLeak::yes}}', ...(task === 'rewrite-slot' ? { slot: existingSlot } : {}) };
+  value.settings.data.globalRegex = [rule({ findRegex: 'DROP', replaceString: '', placement: [2], promptOnly: true }), rule({ promptOnly: true })];
+  setPrompts(value, [
+    { identifier: 'my-mode', role: 'system', content: '{{char}}: {{task}}/{{backend}}/{{maxImages}}/{{supportsCharacters}}/{{supportsNegative}}' },
+    { identifier: 'my-story', role: 'user', content: 'STORY={{story}};RAW={{rawStory}}' },
+    { identifier: 'my-edit', role: 'user', content: '{{#isRewrite}}PROMPT={{prompt}};NEG={{negative}};CHARS={{characters}};SLOT={{slot}}{{/isRewrite}}{{^isRewrite}}not-rewriting{{/isRewrite}}' },
+    { identifier: 'my-instruction', role: 'system', content: '{{#instruction}}{{instruction}}{{/instruction}}{{#supportsNegative}}{{setvar::wrongBranch::yes}}{{/supportsNegative}}' },
+  ]);
+  const result = await compile(value);
+  const processed = task === 'foreground' ? '' : '\n\ncyan harbor {{setvar::storyLeak::yes}}';
+  const story = task === 'background-plan' ? 'cyan harbor {{setvar::storyLeak::yes}}⟦P1⟧' : processed;
+  assert.deepEqual(result.chatml, [
+    { role: 'system', content: `Mira: ${task}/nai/${task === 'background-plan' ? 5 : 1}/true/false` },
+    { role: 'user', content: `STORY=${story};RAW=${processed}` },
+    { role: 'user', content: task === 'rewrite-slot' ? `PROMPT=silver hair;NEG=fog;CHARS=${JSON.stringify(existingSlot.characters)};SLOT=${JSON.stringify(existingSlot)}` : 'not-rewriting' },
+    { role: 'system', content: 'Focus {{setvar::instructionLeak::yes}}' },
+  ]);
+  assert.deepEqual(result.nextState.values, {});
+  if (task !== 'foreground') assert.equal(result.imageTargetStory, processed);
+});
+
+test('ordinary image macro conditions stay silent when image generation is disabled', async () => {
+  const value = input();
+  setPrompts(value, [
+    { identifier: 'plain', role: 'system', content: '{{char}} {{#task}}image {{maxImages}}{{/task}}{{#isForeground}}{{setvar::disabledLeak::yes}}{{/isForeground}}{{^isForeground}}ordinary chat{{/isForeground}}' },
+  ]);
+  const result = await compile(value);
+  assert.deepEqual(result.chatml, [{ role: 'system', content: 'Mira ordinary chat' }]);
+  assert.deepEqual(result.nextState.values, {});
+});
 
 test('default 100001 order includes persona, canonical character and immutable inputs', async () => {
   const value = input(), original = structuredClone(value);

@@ -9,7 +9,7 @@ import type { CompileInput, CompileResult } from '../../shared/core/compat.js';
 import type { AppearanceLayers, ImageMessageTarget, ImageSlotTarget, ImagePlanResult, ImageRuntimeStatus, ImageStreamEvent, RpcRequest } from '../../shared/core/protocol.js';
 import { selectedCandidate } from '../../shared/core/message.js';
 import {
-  deriveAppearances, formatAppearancesForPrompt, formatImageConstraints, formatImageInstruction,
+  deriveAppearances, formatAppearancesForPrompt, imageTaskMacros,
   validateGenerateImageArgs, validateIllustrationSlot, validateCharAppearanceFloorDelta,
   validateSessionCharAppearanceBaseline, validateUpdateAppearanceArgs, validateImageSettingsData, validateGlobalCharacterAppearanceEntry,
 } from '../../shared/images/index.js';
@@ -259,8 +259,7 @@ export class ImageService {
     const layers = this.appearanceLayers(target.sessionId, target);
     const appearances = deriveAppearances(settings.globalAppearances, layers.baseline, layers.deltas.map(value => value.delta));
     const imageAppearances = formatAppearancesForPrompt(Object.values(appearances), settings.dynamicTemplates);
-    const imageInstruction = formatImageInstruction(options.instruction, settings.dynamicTemplates.instruction);
-    const imageConstraints = formatImageConstraints({ task: options.task, backend: settings.activeBackend, maxImages: options.task === 'background-plan' ? settings.maxImagesPerFloor : 1 }, settings.dynamicTemplates.constraints);
+    const imageInstruction = options.instruction?.trim() ?? '';
     const selection = settings.plannerModel ?? session.model ?? this.options.defaultSelection();
     const compileInput: CompileInput = {
       sessionId: target.sessionId,
@@ -283,11 +282,11 @@ export class ImageService {
       model: selection,
       budget: this.options.resolveBudget ? await this.options.resolveBudget(selection, signal) : { contextTokens: 128_000, outputTokens: 0 },
       view: defaultView(),
-      dynamicMarkers: { imageAppearances, imageInstruction, imageConstraints },
+      dynamicMarkers: { imageAppearances },
+      imageMacros: imageTaskMacros({ task: options.task, backend: settings.activeBackend, maxImages: settings.maxImagesPerFloor, instruction: imageInstruction }),
       imageTargetStory: {
         task: options.task,
         text: candidate.text,
-        template: options.task === 'background-plan' ? settings.dynamicTemplates.targetStoryPlan : settings.dynamicTemplates.targetStoryRewrite,
         ...(options.slot ? { slot: { prompt: options.slot.prompt, negative: options.slot.negative, characters: options.slot.characters } } : {}),
       },
       targetMessageId: target.messageId,
@@ -586,7 +585,7 @@ export class ImageService {
     const data = this.settings.getForegroundSettings();
     return data?.enabled && data.autoMode === 'foreground' ? { backend: data.activeBackend } : null;
   }
-  async foregroundDynamicMarkers(sessionId: string): Promise<Record<string, string> | undefined> {
+  async foregroundPromptContext(sessionId: string): Promise<Pick<CompileInput, 'dynamicMarkers' | 'imageMacros'> | undefined> {
     const data = this.settings.getForegroundSettings();
     if (!data?.enabled || data.autoMode !== 'foreground') return undefined;
     let layers: AppearanceLayers | undefined;
@@ -595,10 +594,8 @@ export class ImageService {
     } catch (error) { if (!(error instanceof ContractError) || error.code !== 'not-found') throw error; }
     const entries = deriveAppearances(data.globalAppearances, layers?.baseline, layers?.deltas.map(value => value.delta) ?? []);
     return {
-      imageAppearances: formatAppearancesForPrompt(Object.values(entries), data.dynamicTemplates),
-      imageTargetStory: '',
-      imageInstruction: '',
-      imageConstraints: formatImageConstraints({ task: 'foreground', backend: data.activeBackend, maxImages: 1 }, data.dynamicTemplates.constraints),
+      dynamicMarkers: { imageAppearances: formatAppearancesForPrompt(Object.values(entries), data.dynamicTemplates) },
+      imageMacros: imageTaskMacros({ task: 'foreground', backend: data.activeBackend }),
     };
   }
   async admitForegroundGenerateImage(sessionId: string, messageId: string, candidateId: string, paragraphIndex: number, anchorText: string, args: unknown, sceneText?: string): Promise<{ ok: true; slotId: string; status: 'queued' }> {

@@ -128,16 +128,79 @@ async function assertMixedPlacement(page) {
   assert.ok(afterBox.y + afterBox.height <= summaryBox.y + 1, 'summary remains after the following prose');
 }
 
+async function assertImageMacroEditor(page) {
+  const studio = page.locator('#studio');
+  await studio.getByRole('tab', { name: '配图预设', exact: true }).click();
+  await studio.getByRole('button', { name: '打开预设库', exact: true }).waitFor();
+  const guidance = studio.locator('.airp-studio-group').filter({ has: page.getByRole('heading', { name: '生图提示词预设', exact: true }) });
+  const templates = studio.locator('.airp-studio-group').filter({ has: page.getByRole('heading', { name: '生图动态内容模板', exact: true }) });
+  const appearanceToggle = templates.getByRole('button', { name: /^角色形象档案/ });
+  if (await appearanceToggle.getAttribute('aria-expanded') === 'false') await appearanceToggle.click();
+  for (const width of [1180, 390]) {
+    await page.setViewportSize({ width, height: 920 });
+    const macros = guidance.locator('p').filter({ hasText: '普通条目可用' });
+    await macros.scrollIntoViewIfNeeded();
+    assert.ok(await macros.isVisible(), `ordinary-entry macro guidance is visible at width ${width}`);
+    const text = await guidance.innerText();
+    for (const variable of ['task', 'backend', 'maxImages', 'story', 'rawStory', 'instruction', 'slot', 'prompt', 'negative', 'characters']) {
+      assert.ok(text.includes(`{{${variable}}}`), `${variable} is documented at width ${width}`);
+    }
+    for (const condition of ['isBackgroundPlan', 'isRewrite', 'isForeground', 'supportsCharacters', 'supportsNegative']) {
+      assert.ok(text.includes(condition), `${condition} is documented at width ${width}`);
+    }
+    assert.ok(text.includes('{{#条件}}…{{/条件}}') && text.includes('{{^条件}}…{{/条件}}'), 'both conditional forms are documented');
+    assert.ok(text.includes('maxImages 表示最多张数') && text.includes('negative 是用户填写的单图负面词，不是 generate_image 参数'), 'image limits and user negatives retain their meaning');
+    for (const title of ['目标剧情正文', '生图补充要求', '生图运行约束']) {
+      assert.equal(await templates.getByText(title, { exact: true }).count(), 0, `${title} no longer has a dedicated editor`);
+    }
+    for (const label of ['后台规划正文模板', '单图重写正文模板', '补充要求模板', '运行约束模板']) {
+      assert.equal(await templates.getByLabel(label, { exact: true }).count(), 0, `${label} is removed`);
+    }
+    await templates.scrollIntoViewIfNeeded();
+    assert.ok(await templates.getByLabel('外层包裹模板', { exact: true }).isVisible());
+    assert.ok(await templates.getByLabel('单条角色模板', { exact: true }).isVisible());
+    const roleHint = templates.locator('.airp-field-hint').filter({ hasText: '仅单条角色模板可用' });
+    assert.ok(await roleHint.isVisible(), 'character-field scope is visible');
+    const roleHintText = await roleHint.innerText();
+    assert.ok(roleHintText.includes('{{name}}') && roleHintText.includes('{{hair}}'), 'role-local variables remain available');
+    for (const group of [guidance, templates]) {
+      assert.ok(await group.evaluate(node => node.scrollWidth <= node.clientWidth + 1), `macro editor fits width ${width}`);
+    }
+  }
+  await page.setViewportSize({ width: 1180, height: 920 });
+}
+
 const placementOnly = process.argv.includes('--placement-only');
 const appearanceDeltasOnly = process.argv.includes('--appearance-deltas-only');
+const imageMacrosOnly = process.argv.includes('--image-macros-only');
 const browser = await chromium.launch({ headless: true });
 try {
   const page = await browser.newPage({ viewport: { width: 1180, height: 920 } });
   const errors = [];
   page.on('pageerror', error => errors.push(error.message));
-  await page.goto(`http://127.0.0.1:${server.address().port}${appearanceDeltasOnly ? '/?appearance-deltas=empty' : ''}`);
+  await page.goto(`http://127.0.0.1:${server.address().port}${imageMacrosOnly ? '/?image-macros' : appearanceDeltasOnly ? '/?appearance-deltas=empty' : ''}`);
 
-  if (appearanceDeltasOnly) {
+  if (imageMacrosOnly) {
+    await assertImageMacroEditor(page);
+    const studio = page.locator('#studio');
+    const wrapper = '[角色形象]\n{{items}}\n[/角色形象]';
+    const item = '{{name}}{{#hair}}：{{hair}}{{/hair}}{{^outfit}}（未填写服装）{{/outfit}}';
+    await studio.getByLabel('外层包裹模板', { exact: true }).fill(wrapper);
+    await studio.getByLabel('单条角色模板', { exact: true }).fill(item);
+    await studio.getByRole('button', { name: '保存设置', exact: true }).click();
+    await page.waitForFunction(({ wrapper, item }) => {
+      const templates = window.imageFixture.settings().dynamicTemplates;
+      return templates.appearancesWrapper === wrapper && templates.appearanceItem === item;
+    }, { wrapper, item });
+    await page.reload();
+    await assertImageMacroEditor(page);
+    assert.equal(await studio.getByLabel('外层包裹模板', { exact: true }).inputValue(), wrapper);
+    assert.equal(await studio.getByLabel('单条角色模板', { exact: true }).inputValue(), item);
+    if (process.env.AIRP_IMAGE_SCREENSHOT) await studio.screenshot({ path: process.env.AIRP_IMAGE_SCREENSHOT });
+    assert.deepEqual(errors, []);
+    await page.evaluate(() => window.imageFixture.dispose());
+    console.log('Ordinary-entry image macro guidance and role-only templates pass at desktop/mobile widths and persist after saving');
+  } else if (appearanceDeltasOnly) {
     const panel = page.locator('#appearance-sidebar');
     await panel.getByText('剧情换装与外观变化（0）', { exact: true }).waitFor();
     assert.equal(await panel.getByText('第 1 处剧情变化', { exact: true }).count(), 0);
@@ -318,12 +381,10 @@ try {
     return Boolean(connection.compareDocumentPosition(plan) & Node.DOCUMENT_POSITION_FOLLOWING);
   }), 'NovelAI connections precede generation plans');
 
-  // Tab 2: 配图预设 (unified AIRP preset guidance + configurable dynamic templates + shared prompt prefix presets)
-  await studio.getByRole('tab', { name: '配图预设', exact: true }).click();
-  await studio.getByRole('button', { name: '打开预设库', exact: true }).waitFor();
+  // Tab 2: 配图预设 (ordinary-entry macros + role-only templates + shared prompt prefix presets)
+  await assertImageMacroEditor(page);
   assert.equal(await studio.getByText('Model default', { exact: true }).count(), 0);
-  await studio.getByRole('button', { name: /生图运行约束/ }).click();
-  await studio.getByLabel('运行约束模板', { exact: true }).fill('MODE={{task}}');
+  await studio.getByLabel('单条角色模板', { exact: true }).fill('{{name}}：{{hair}}');
   await studio.getByRole('button', { name: '新建前后缀预设', exact: true }).click();
   await studio.getByLabel('预设名称', { exact: true }).first().fill('水彩画风');
   await studio.getByLabel('正面提示词前缀（Positive Prefix，可选）', { exact: true }).first().fill('watercolor, soft lighting');

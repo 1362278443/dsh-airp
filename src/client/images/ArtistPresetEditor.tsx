@@ -42,36 +42,8 @@ const DYNAMIC_TEMPLATE_GROUPS: readonly {
       {
         key: 'appearanceItem',
         label: '单条角色模板',
-        hint: '可用占位符：{{name}}、{{aliases}}、{{locked}}、{{tags}}、{{fandom}}、{{sex}}、{{hair}}、{{eyes}}、{{skin}}、{{body}}、{{extra}}、{{outfit}}，支持 {{#字段}}…{{/字段}} 条件段',
+        hint: '仅单条角色模板可用：{{name}}、{{aliases}}、{{locked}}、{{tags}}、{{fandom}}、{{sex}}、{{hair}}、{{eyes}}、{{skin}}、{{body}}、{{extra}}、{{outfit}}；支持 {{#字段}}…{{/字段}} 和 {{^字段}}…{{/字段}} 条件段',
         rows: 3,
-      },
-    ],
-  },
-  {
-    id: 'imageTargetStory',
-    title: '目标剧情正文',
-    subtitle: 'imageTargetStory · 后台规划与单图重写各自使用对应模板',
-    fields: [
-      { key: 'targetStoryPlan', label: '后台规划正文模板', hint: '可用占位符：{{story}}（含 ⟦P1⟧ 段落标记）、{{rawStory}}（原文）', rows: 3 },
-      { key: 'targetStoryRewrite', label: '单图重写正文模板', hint: '可用占位符：{{story}}、{{slot}}（槽位 JSON）、{{prompt}}、{{negative}}、{{characters}}', rows: 3 },
-    ],
-  },
-  {
-    id: 'imageInstruction',
-    title: '生图补充要求',
-    subtitle: 'imageInstruction · 仅手动填写补充要求时渲染',
-    fields: [{ key: 'instruction', label: '补充要求模板', hint: '可用占位符：{{instruction}}', rows: 2 }],
-  },
-  {
-    id: 'imageConstraints',
-    title: '生图运行约束',
-    subtitle: 'imageConstraints · 按当前模式、每楼上限与后端能力动态展开',
-    fields: [
-      {
-        key: 'constraints',
-        label: '运行约束模板',
-        hint: '可用占位符：{{task}}、{{backend}}、{{maxImages}}，条件段：{{#isBackgroundPlan}}、{{#isRewrite}}、{{#isForeground}}、{{#supportsCharacters}}、{{#supportsNegative}}',
-        rows: 4,
       },
     ],
   },
@@ -97,7 +69,16 @@ export function ArtistPresetEditor({
           <div>
             <h3>生图提示词预设</h3>
             <p>
-              生图提示词预设已统一使用 AIRP 预设库。开启剧情配图后，可在预设的「添加提示词 → 剧情配图动态内容」中自由编排角色形象档案、目标剧情正文、生图补充要求、生图运行约束。
+              生图提示词预设统一使用 AIRP 预设库。目标剧情正文、单图重写、补充要求和运行约束都写在普通预设条目中；角色形象档案仍通过「添加提示词 → 剧情配图动态内容」添加。
+            </p>
+            <p>
+              {'普通条目可用：{{task}}、{{backend}}、{{maxImages}}、{{story}}、{{rawStory}}、{{instruction}}、{{slot}}、{{prompt}}、{{negative}}、{{characters}}。'}
+            </p>
+            <p>
+              {'布尔条件：isBackgroundPlan、isRewrite、isForeground、supportsCharacters、supportsNegative；支持 {{#条件}}…{{/条件}}（为真）和 {{^条件}}…{{/条件}}（为假）。'}
+            </p>
+            <p>
+              story/rawStory 用于后台规划与重写；slot/prompt/negative/characters 仅单图重写可用，instruction 是本次补充要求。maxImages 表示最多张数；negative 是用户填写的单图负面词，不是 generate_image 参数。未引用的内容不会自动注入。
             </p>
           </div>
           {onOpenPresets && (
@@ -112,7 +93,7 @@ export function ArtistPresetEditor({
         <div className="airp-studio-group-head">
           <div>
             <h3>生图动态内容模板</h3>
-            <p>自定义 4 个生图动态内容注入到预设时的渲染格式，支持占位符与条件段；留空则该项不输出。已保存的模板保持当前内容，可通过「全部恢复默认」采用新版通用模板。</p>
+            <p>这里只设置角色形象档案的外层包裹和单条角色模板；name、aliases、locked、tags 与外观字段仅在单条角色模板内可用。预设未添加「角色形象档案」时不注入，模板留空则不输出。</p>
           </div>
           <Button
             size="sm"

@@ -106,7 +106,7 @@ class MacroCstWalker {
         let items = this.#collectDocumentItems(cst);
 
         // Process scoped macros: find opening/closing pairs and merge them
-        items = this.#processScopedMacros(items, text);
+        items = this.#processScopedMacros(items, env);
 
         if (items.length === 0) {
             return text;
@@ -310,8 +310,10 @@ class MacroCstWalker {
         const argumentsNode = /** @type {CstNode?} */ ((bodyChildren.arguments || [])[0]);
         const argumentNodes = /** @type {CstNode[]} */ (argumentsNode?.children?.argument || []);
 
-        // Check if this macro has delayArgResolution flag - if so, skip nested macro evaluation
-        const macroDef = MacroRegistry.getMacro(name);
+        // Dynamic definitions take precedence here just as they do during execution.
+        const dynamicDef = env.dynamicMacros[name.toLowerCase()];
+        const macroDef = dynamicDef && typeof dynamicDef === 'object' && typeof dynamicDef.handler === 'function'
+            ? dynamicDef : MacroRegistry.getMacro(name);
         const delayArgResolution = macroDef?.delayArgResolution === true;
 
         /** @type {string[]} */
@@ -833,7 +835,7 @@ class MacroCstWalker {
 
         // Collect items and process scoped macros
         let items = this.#collectDocumentItems(cst);
-        items = this.#processScopedMacros(items, rawContent);
+        items = this.#processScopedMacros(items, context.env);
 
         // If no items, return raw content
         if (items.length === 0) {
@@ -1079,10 +1081,10 @@ class MacroCstWalker {
      * Everything between the opening and closing macros becomes the last unnamed argument.
      *
      * @param {Array<DocumentItem>} items - The collected document items.
-     * @param {string} text - The original document text.
+     * @param {MacroEnv} env - The invocation environment containing dynamic bindings.
      * @returns {Array<DocumentItem>} - The processed items with scoped macros merged.
      */
-    #processScopedMacros(items, text) {
+    #processScopedMacros(items, env) {
         // Build a list of scoped macro info for each macro item
         /** @type {Array<{ index: number, item: DocumentItemMacro, name: string, isClosing: boolean, matched: boolean }>} */
         const macroInfos = [];
@@ -1119,11 +1121,11 @@ class MacroCstWalker {
             if (openInfo.isClosing || openInfo.matched || insideScope.has(openInfo.index)) continue;
 
             // Find the matching closing macro for this opening macro
-            const closingIdx = this.#findMatchingClosingMacro(macroInfos, i);
+            const closingIdx = this.#findMatchingClosingMacro(macroInfos, i, env);
             if (closingIdx === -1) continue;
 
             // Check if the macro can accept scoped content (arity validation)
-            if (!this.#canAcceptScopedContent(openInfo.item.node, openInfo.name)) {
+            if (!this.#canAcceptScopedContent(openInfo.item.node, openInfo.name, env)) {
                 // Macro cannot accept scoped content - mark both as keepRaw
                 openInfo.item.keepRaw = true;
                 macroInfos[closingIdx].item.keepRaw = true;
@@ -1206,11 +1208,14 @@ class MacroCstWalker {
      *
      * @param {CstNode} macroNode - The macro CST node.
      * @param {string} macroName - The macro name.
+     * @param {MacroEnv} env - The invocation environment containing dynamic bindings.
      * @returns {boolean} - True if scoped content is allowed.
      */
-    #canAcceptScopedContent(macroNode, macroName) {
-        const def = MacroRegistry.getPrimaryMacro(macroName);
-        if (!def) {
+    #canAcceptScopedContent(macroNode, macroName, env) {
+        const templateConditions = /** @type {Set<string> | undefined} */ (env.extra.templateConditions);
+        const isTemplateCondition = templateConditions?.has(macroName.toLowerCase()) === true;
+        const def = isTemplateCondition ? null : MacroRegistry.getPrimaryMacro(macroName);
+        if (!isTemplateCondition && !def) {
             // Unknown macro - allow scoped content (will be handled as unknown macro later)
             return true;
         }
@@ -1222,6 +1227,14 @@ class MacroCstWalker {
         const argumentsNode = /** @type {CstNode?} */ ((bodyChildren.arguments || [])[0]);
         const argumentNodes = /** @type {CstNode[]} */ (argumentsNode?.children?.argument || []);
         const currentArgCount = argumentNodes.length;
+
+        if (isTemplateCondition) {
+            // A bare value is inline, even inside a block with the same name.
+            // Only #/^ open conditions, and only for explicitly supplied bindings.
+            const flagTokens = /** @type {IToken[]} */ (children.flags || []);
+            return currentArgCount === 0 && flagTokens.some(token =>
+                token.image === MacroFlagType.PRESERVE_WHITESPACE || token.image === MacroFlagType.INVERTED);
+        }
 
         // List-arg macros don't support scoped content - they accept arbitrary inline args instead
         if (def.list) {
@@ -1242,9 +1255,10 @@ class MacroCstWalker {
      *
      * @param {Array<{ index: number, item: DocumentItemMacro, name: string, isClosing: boolean, matched: boolean }>} macroInfos
      * @param {number} openingIdx - Index in macroInfos array of the opening macro.
+     * @param {MacroEnv} env - The invocation environment containing dynamic bindings.
      * @returns {number} - Index in macroInfos array of the matching closing macro, or -1 if not found.
      */
-    #findMatchingClosingMacro(macroInfos, openingIdx) {
+    #findMatchingClosingMacro(macroInfos, openingIdx, env) {
         const openInfo = macroInfos[openingIdx];
         const targetName = openInfo.name;
         let depth = 1;
@@ -1266,7 +1280,7 @@ class MacroCstWalker {
             } else {
                 // Only increment depth for opening macros that can accept scoped content
                 // Inline macros (e.g., {{if condition::content}}) don't need closing tags
-                if (this.#canAcceptScopedContent(info.item.node, info.name)) {
+                if (this.#canAcceptScopedContent(info.item.node, info.name, env)) {
                     depth++;
                 }
             }

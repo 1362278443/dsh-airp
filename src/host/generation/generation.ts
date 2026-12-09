@@ -58,7 +58,7 @@ export class Generation {
     private readonly models: ModelBridge,
     private readonly sessions: Sessions,
     onCandidateSettled?: (sessionId: string, messageId: string, candidateId: string) => void | Promise<void>,
-    private readonly resolveDynamicMarkers?: (sessionId: string) => Promise<Record<string, string> | undefined>,
+    private readonly resolveImageContext?: (sessionId: string) => Promise<Pick<CompileInput, 'dynamicMarkers' | 'imageMacros'> | undefined>,
   ) {
     this.settlement = new GenerationSettlement(
       storage,
@@ -187,12 +187,12 @@ export class Generation {
       globals = accepted.nextGlobals;
       templateState = accepted.templateState;
     }
-    const dynamicMarkers = await this.resolveDynamicMarkers?.(request.sessionId);
+    const imageContext = await this.resolveImageContext?.(request.sessionId);
     const input: CompileInput = {
       targetMessageId: targetId ?? undefined,
       targetCandidateId: targetId && last?.role === 'assistant' ? selectedCandidate(last).id : undefined,
       ...(templateState ? { templateState } : {}),
-      ...(dynamicMarkers ? { dynamicMarkers } : {}),
+      ...imageContext,
       variableConfiguration: { variableDefinition: data.variableDefinition, initialization: data.initialization },
       sessionId: request.sessionId,
       sessionRevision: data.revision,

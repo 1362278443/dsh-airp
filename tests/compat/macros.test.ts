@@ -40,6 +40,102 @@ test('nested scoped branches execute only the chosen branch', () => {
   assert.equal(env.state.values.ok, 'yes');
   assert.equal(env.state.values.bad, undefined);
 });
+
+test('template values are case-insensitive data macros alongside ordinary macros', () => {
+  const { env, context } = fixture();
+  context.templateValues = {
+    task: 'rewrite', backend: 'characters', maxImages: 0, isRewrite: false,
+    story: '{{setvar::injected::yes}}/{{user}}', rawStory: '  raw text  ', slot: undefined,
+  };
+  assert.equal(evaluateMacros('{{TASK}}/{{backend}}/{{maxImages}}/{{isRewrite}}/{{slot}}/{{user}}/{{reverse::abc}}', context, env), 'rewrite/characters/0/false//Reader/cba');
+  assert.equal(evaluateMacros('{{story}}/{{rawStory}}', context, env), '{{setvar::injected::yes}}/{{user}}/  raw text  ');
+  assert.equal(evaluateMacros('{{#task}}{{story}}{{/task}}', context, env), '{{setvar::injected::yes}}/{{user}}');
+  assert.equal(env.state.values.injected, undefined);
+  assert.deepEqual(context.warnings, []);
+
+  assert.equal(evaluateMacros('{{reverse::{{#task}}A{{task}}B{{/task}}}}', context, env), 'BetirwerA');
+});
+
+test('template conditions retain template truthiness and scope whitespace', () => {
+  const cases: [string | number | boolean | undefined, boolean][] = [
+    [true, true], [false, false], [0, true], [1, true], ['0', true], ['false', true],
+    ['  false  ', true], ['', false], [' \n\t ', false], [undefined, false],
+  ];
+  for (const [value, truthy] of cases) {
+    const { env, context } = fixture();
+    context.templateValues = { flag: value };
+    assert.equal(evaluateMacros('{{#flag}}  yes\n{{/flag}}{{^flag}}  no\n{{/flag}}', context, env), truthy ? '  yes\n' : '  no\n');
+    assert.deepEqual(context.warnings, []);
+  }
+});
+
+test('template conditions nest with same-name values and native scoped macros', () => {
+  const { env, context } = fixture();
+  context.templateValues = { task: 'rewrite', isRewrite: true, instruction: '', story: 'scene' };
+  const source = '{{#task}}A{{task}}{{#TASK}}B{{task}}{{/task}}{{^task}}bad{{/task}}{{#isRewrite}}C{{^instruction}}D{{#story}}{{if true}}{{reverse::abc}}{{/if}}{{/story}}{{/instruction}}{{/isRewrite}}E{{/task}}';
+  assert.equal(evaluateMacros(source, context, env), 'ArewriteBrewriteCDcbaE');
+  assert.deepEqual(context.warnings, []);
+});
+
+test('inactive template conditions never execute nested side effects or original callbacks', () => {
+  const { env, context } = fixture();
+  context.templateValues = { off: false, on: true };
+  let originals = 0;
+  context.original = () => { originals++; return 'original'; };
+  const source = '{{#off}}{{setvar::bad::{{setvar::inner::yes}}}}{{setglobalvar::bad::yes}}{{#on}}{{setvar::bad::nested}}{{/on}}{{^off}}{{setvar::bad::inverted}}{{/off}}{{original}}{{future}}{{/off}}{{^on}}{{setvar::bad::other}}{{/on}}{{^off}}{{setvar::chosen::yes}}chosen{{/off}}';
+  assert.equal(evaluateMacros(source, context, env), 'chosen');
+  assert.deepEqual(env.state.values, { chosen: 'yes' });
+  assert.equal(evaluateMacros('{{getglobalvar::bad}}', context, env), '');
+  assert.equal(originals, 0);
+  assert.deepEqual(context.warnings, []);
+});
+
+test('template bindings do not expose local appearance fields or change unknown scopes', () => {
+  const { env, context } = fixture();
+  context.templateValues = { task: 'plan' };
+  assert.equal(evaluateMacros('{{name}}/{{hair}}/{{missing}}', context, env), '{{name}}/{{hair}}/{{missing}}');
+  for (const name of ['name', 'hair', 'missing']) {
+    assert.ok(context.warnings.some(warning => warning.includes(name)));
+  }
+  const source = '{{#hair}}A{{setvar::legacy::yes}}{{/hair}}{{^missing}}B{{/missing}}';
+  const baseline = fixture();
+  assert.equal(evaluateMacros(source, context, env), evaluateMacros(source, baseline.context, baseline.env));
+  assert.equal(env.state.values.legacy, 'yes');
+  assert.deepEqual(env.state.values, baseline.env.state.values);
+});
+
+test('template bindings remain invocation-local and retain existing native flag behavior', () => {
+  const { env, context } = fixture();
+  context.templateValues = { space: 'bound', task: 'plan' };
+  assert.equal(evaluateMacros('{{space}}{{#space}}/{{space}}{{/space}}', context, env), 'bound/bound');
+  const plain = fixture();
+  assert.equal(evaluateMacros('{{space}}', plain.context, plain.env), ' ');
+  assert.equal(evaluateMacros('{{task}}', plain.context, plain.env), '{{task}}');
+  const source = '{{#setvar::padded}}  value  {{/setvar}}{{setvar::trimmed}}  value  {{/setvar}}{{#if true}}  yes  {{/if}}/{{if true}}  yes  {{/if}}/{{!?~reverse::abc}}';
+  assert.equal(evaluateMacros(source, context, env), '  yes  /yes/cba');
+  assert.equal(env.state.values.padded, '  value  ');
+  assert.equal(env.state.values.trimmed, 'value');
+});
+
+test('template scopes honor escaped openers, closers, and braces without side effects', () => {
+  const { env, context } = fixture();
+  context.templateValues = { task: 'rewrite' };
+  const source = '\\{{#task}}outside\\{{/task}}|{{#task}}a\\{{/task}}b/\\{{setvar::bad::yes}}/\\{literal\\}{{/task}}';
+  const expected = '\\{{#task}}outside\\{{/task}}|a\\{{/task}}b/\\{{setvar::bad::yes}}/\\{literal\\}';
+  const result = evaluateMacros(source, context, env);
+  assert.equal(result, expected);
+  assert.equal(evaluateMacros(result, context, env), expected);
+  assert.equal(unescapeMacroBraces(result), '{{#task}}outside{{/task}}|a{{/task}}b/{{setvar::bad::yes}}/{literal}');
+  assert.deepEqual(env.state.values, {});
+  assert.deepEqual(context.warnings, []);
+});
+
+test('inverted template conditions compose with existing modifier flags', () => {
+  const { env, context } = fixture();
+  context.templateValues = { off: false, on: true };
+  assert.equal(evaluateMacros('{{!?~#^off}}  chosen  {{/off}}/{{#^on}}bad{{/on}}', context, env), '  chosen  /');
+  assert.deepEqual(context.warnings, []);
+});
 test('each iterates JSON values and shadows nested loop bindings', () => {
   const { env, context } = fixture();
   assert.equal(evaluateMacros('{{each::["sword","shield"]}}{{loop_key}}={{loop_value}};{{/each}}', context, env), '0=sword;1=shield;');

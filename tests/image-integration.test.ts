@@ -68,9 +68,9 @@ const imagePresetPrompts = [
   { identifier: 'worldInfoBefore', name: '角色定义前世界书', role: 'system', marker: true },
   { identifier: 'imageAppearances', name: '角色形象档案', role: 'user', marker: true },
   { identifier: 'chatHistory', name: '聊天历史', role: 'system', marker: true },
-  { identifier: 'imageTargetStory', name: '目标剧情正文', role: 'user', marker: true },
-  { identifier: 'imageInstruction', name: '生图补充要求', role: 'user', marker: true },
-  { identifier: 'imageConstraints', name: '生图运行约束', role: 'system', marker: true },
+  { identifier: 'target-story', name: '目标剧情正文', role: 'user', content: '{{#isBackgroundPlan}}<目标剧情正文>\n{{story}}\n</目标剧情正文>{{/isBackgroundPlan}}{{#isRewrite}}<目标剧情正文>\n{{story}}\n</目标剧情正文>\n<当前配图提示词>\n{{slot}}\n</当前配图提示词>{{/isRewrite}}' },
+  { identifier: 'image-instruction', name: '生图补充要求', role: 'user', content: '{{#instruction}}<本次生图补充要求>\n{{instruction}}\n</本次生图补充要求>{{/instruction}}' },
+  { identifier: 'image-constraints', name: '生图运行约束', role: 'system', content: '<生图运行约束>\n本次最多生成 {{maxImages}} 张图片。\n</生图运行约束>' },
 ];
 async function createImagePreset(
   storage: Storage,
@@ -328,10 +328,16 @@ test('native foreground tools survive mode changes and multiple native steps whi
   const models = new ModelBridge(f.ctx);
   let bridge: HostNativeBridge;
   let images!: ImageService;
-  const generation = new Generation(f.storage, f.runner, models, f.sessions, undefined, sessionId => images.foregroundDynamicMarkers(sessionId));
+  const generation = new Generation(f.storage, f.runner, models, f.sessions, undefined, sessionId => images.foregroundPromptContext(sessionId));
   images = createImageService(f.storage, f.runner, { completeAuxiliary: input => models.completeAuxiliary(input), listAvailableModels: async () => [], defaultSelection: () => f.view.session.model, onSessionMutated: sessionId => bridge.sync(sessionId) });
   bridge = new HostNativeBridge(f.ctx, f.storage, f.sessions, generation, images);
   try {
+    const mainPreset = await createImagePreset(f.storage, 'Ordinary Foreground Macros', [
+      { identifier: 'my-image-rules', name: 'Image rules', role: 'system', content: '{{#isForeground}}FOREGROUND={{task}};LIMIT={{maxImages}};NEG={{supportsNegative}};STORY={{story}}{{/isForeground}}' },
+      { identifier: 'chatHistory', name: 'History', role: 'system', marker: true },
+    ]);
+    const coreSettings = f.storage.getSettings();
+    await f.storage.saveSettings(coreSettings.revision, coreSettings.contentHash, { ...coreSettings.data, defaultPresetId: mainPreset.id });
     await configure(images, http.url, { autoMode: 'off' }); await bridge.register();
     await configure(images, http.url, { autoMode: 'foreground' });
     const submitted = bridge.submit({ sessionId: f.view.session.id, expectedRevision: f.storage.getSession(f.view.session.id).revision, requestId: randomUUID(), action: 'normal', input: 'Begin', view: defaultView() }, async () => {}, signal());
@@ -344,6 +350,7 @@ test('native foreground tools survive mode changes and multiple native steps whi
     assert.equal(f.storage.getMessagesForPrompt(f.view.session.id).some(message => message.id === live.messageId), false, 'live image target is not a fake persisted message');
     finishStory.resolve(); await submitted;
     assert.equal(f.storage.getAttempt(f.view.session.id)!.status, 'completed'); assert.equal(f.requests.length, 2);
+    assert.match(JSON.stringify(f.requests[0].messages), /FOREGROUND=foreground;LIMIT=1;NEG=false;STORY=/);
     assert.ok(f.requests.every(request => request.tools?.some(tool => tool.name === 'generate_image')));
     const generateTool = f.requests[0].tools!.find(tool => tool.name === 'generate_image')!;
     assert.doesNotMatch(generateTool.description, /Appearance library|Illustrate story scenes/);
@@ -359,6 +366,7 @@ test('native foreground tools survive mode changes and multiple native steps whi
     await configure(images, http.url, { autoMode: 'off' });
     await bridge.submit({ sessionId: f.view.session.id, expectedRevision: f.storage.getSession(f.view.session.id).revision, requestId: randomUUID(), action: 'normal', input: 'Continue', view: defaultView() }, async () => {}, signal());
     assert.equal(f.requests[2].tools?.some(tool => tool.name === 'generate_image' || tool.name === 'update_character_appearance'), false);
+    assert.doesNotMatch(JSON.stringify(f.requests[2].messages), /FOREGROUND=|\{\{isForeground\}\}/);
   } finally { finishStory.resolve(); http.release(); await images.close(); await bridge.close(); await f.close(); await http.close(); }
 });
 
@@ -473,8 +481,8 @@ test('global appearance toggles persist and filter planner, rewrite, foreground 
     assert.match(bodies[0], /active\.png/); assert.doesNotMatch(bodies[0], /disabled\.png/);
 
     await f.images.handle(validateRpcRequest({ op: 'image.saveAppearance', entry: { ...active, enabled: false } }) as Parameters<ImageService['handle']>[0], signal());
-    assert.equal((await f.images.foregroundDynamicMarkers(f.target.sessionId))!.imageAppearances, '');
-    assert.equal((await f.images.foregroundDynamicMarkers(randomUUID()))!.imageAppearances, '');
+    assert.equal((await f.images.foregroundPromptContext(f.target.sessionId))!.dynamicMarkers!.imageAppearances, '');
+    assert.equal((await f.images.foregroundPromptContext(randomUUID()))!.dynamicMarkers!.imageAppearances, '');
     await f.images.handle({ op: 'image.planMessage', ...f.target }, signal()); await f.images.idle();
     assert.equal(slots(f.storage, f.target)[0].status, 'ready');
     assert.doesNotMatch(JSON.stringify(captured[1].messages), /ACTIVE_GLOBAL_HAIR|DISABLED_GLOBAL_HAIR/);
@@ -488,11 +496,11 @@ test('global appearance toggles persist and filter planner, rewrite, foreground 
     assert.deepEqual(persisted.data.globalAppearances.Mira.referenceImageIds, [activeRef.id]);
 
     await f.images.handle({ op: 'image.saveAppearance', entry: active }, signal());
-    assert.match((await f.images.foregroundDynamicMarkers(f.target.sessionId))!.imageAppearances, /ACTIVE_GLOBAL_HAIR/);
+    assert.match((await f.images.foregroundPromptContext(f.target.sessionId))!.dynamicMarkers!.imageAppearances, /ACTIVE_GLOBAL_HAIR/);
     await f.images.handle({ op: 'image.saveAppearance', entry: { ...active, enabled: false } }, signal());
     await f.images.handle({ op: 'image.saveAppearance', sessionId: f.target.sessionId, entry: { name: 'Mira', fields: { hair: 'SESSION_HAIR' }, scope: 'session', updatedAt: 1 } }, signal());
     await f.images.admitForegroundAppearance(f.target, { op: 'set', name: 'Mira', fields: { outfit: 'SESSION_COAT' } });
-    const markers = (await f.images.foregroundDynamicMarkers(f.target.sessionId))!.imageAppearances;
+    const markers = (await f.images.foregroundPromptContext(f.target.sessionId))!.dynamicMarkers!.imageAppearances;
     assert.match(markers, /SESSION_HAIR.*SESSION_COAT/); assert.doesNotMatch(markers, /ACTIVE_GLOBAL_HAIR|DISABLED_GLOBAL_HAIR/);
     await f.images.handle({ op: 'image.promoteAppearance', sessionId: f.target.sessionId, name: 'Mira' }, signal());
     assert.equal((await f.images.settings.getRedactedSettings()).data.globalAppearances.Mira.enabled, true);
@@ -650,39 +658,39 @@ test('planner compiles the bound AIRP preset with dynamic markers, excludes card
     assert.match(text, /<角色形象档案>/); assert.match(text, /<目标剧情正文>/); assert.match(text, /<本次生图补充要求>/); assert.match(text, /<生图运行约束>/);
     assert.doesNotMatch(text, /Old floor outside window|Old intervening input|DO_NOT_SEND_CARD_SCRIPTS/);
 
-    const fgMarkers = await f.images.foregroundDynamicMarkers(sessionId);
-    assert.ok(fgMarkers);
-    assert.match(fgMarkers.imageAppearances, /Mira/); assert.equal(fgMarkers.imageTargetStory, ''); assert.equal(fgMarkers.imageInstruction, ''); assert.ok(fgMarkers.imageConstraints.length > 0);
-    assert.match(fgMarkers.imageConstraints, /本次最多生成 1 张图片/);
+    const fgContext = await f.images.foregroundPromptContext(sessionId);
+    assert.match(fgContext!.dynamicMarkers!.imageAppearances, /Mira/);
+    assert.equal(fgContext!.imageMacros!.story, '');
+    assert.equal(fgContext!.imageMacros!.instruction, '');
+    assert.equal(fgContext!.imageMacros!.maxImages, 1);
 
-    // Custom dynamicTemplates replace all default hardcoded formatting across all 4 markers.
+    const customPreset = await createImagePreset(f.storage, 'Custom Image Macros', [
+      { identifier: 'imageAppearances', name: '形象档案', role: 'user', marker: true },
+      { identifier: 'custom-story', name: '正文', role: 'user', content: '<story>{{story}}</story>' },
+      { identifier: 'custom-demand', name: '要求', role: 'user', content: '<demand>{{instruction}}</demand>' },
+      { identifier: 'custom-mode', name: '模式', role: 'system', content: 'MODE={{task}};LIMIT={{maxImages}};NEG={{#supportsNegative}}yes{{/supportsNegative}}{{^supportsNegative}}no{{/supportsNegative}}' },
+    ]);
     await configure(f.images, http.url, {
       autoMode: 'foreground',
       recentAiFloors: 1,
       dynamicTemplates: {
         appearancesWrapper: '<roster>\n{{items}}\n</roster>',
         appearanceItem: '[{{name}}|{{hair}}]',
-        targetStoryPlan: '<story>{{story}}</story>',
-        targetStoryRewrite: '<rewrite>{{story}}|{{prompt}}</rewrite>',
-        instruction: '<demand>{{instruction}}</demand>',
-        constraints: 'MODE={{task}};LIMIT={{maxImages}};NEG={{#supportsNegative}}yes{{/supportsNegative}}',
       },
-    }, dedicatedPreset.id);
+    }, customPreset.id);
     captured = undefined;
     await f.images.handle({ op: 'image.planMessage', ...target, instruction: 'Close up' }, signal()); await f.images.idle();
     const customText = JSON.stringify(captured!.messages);
     assert.match(customText, /<roster>\\n\[Mira\|silver\]\\n<\/roster>/);
     assert.match(customText, /<story>Current scene⟦P1⟧<\/story>/);
     assert.match(customText, /<demand>Close up<\/demand>/);
-    assert.match(customText, /MODE=background-plan;LIMIT=2;NEG=yes/);
+    assert.match(customText, /MODE=background-plan;LIMIT=2;NEG=no/);
     assert.doesNotMatch(customText, /任务模式：/);
-    const customForeground = await f.images.foregroundDynamicMarkers(sessionId);
-    assert.equal(customForeground!.imageConstraints, 'MODE=foreground;LIMIT=1;NEG=yes');
 
-    // Plain preset without imageTargetStory or imageAppearances must NOT be auto-padded.
+    // Ordinary presets without image macros or the appearance marker are not auto-padded.
     const minimalPreset = await createImagePreset(f.storage, 'Minimal Chat Preset', [{ identifier: 'rules', name: 'Rules', role: 'system', content: 'Only explicit rules' }]);
     await configure(f.images, http.url, { autoMode: 'off', recentAiFloors: 1 }, minimalPreset.id);
-    assert.equal(await f.images.foregroundDynamicMarkers(sessionId), undefined);
+    assert.equal(await f.images.foregroundPromptContext(sessionId), undefined);
     captured = undefined;
     await f.images.handle({ op: 'image.planMessage', ...target, instruction: 'Focus on eyes' }, signal()); await f.images.idle();
     assert.equal(captured!.system, undefined);
@@ -747,7 +755,7 @@ test('image planning loads only image-selected worldbooks, including when none a
       { identifier: 'worldInfoBefore', name: '世界书(前)', role: 'system', marker: true },
       { identifier: 'outlet', name: 'Tags', role: 'system', content: 'TAGS={{outlet::pose_tags}}' },
       { identifier: 'chatHistory', name: '聊天历史', role: 'system', marker: true },
-      { identifier: 'imageTargetStory', name: '目标剧情正文', role: 'user', marker: true },
+      { identifier: 'target-story', name: '目标剧情正文', role: 'user', content: '{{story}}' },
     ], [presetBook.id]);
     const session = f.storage.getSession(target.sessionId);
     assert.ok(session.characterId);
@@ -823,12 +831,12 @@ test('image planning applies global preset regexes rather than image preset rege
       prompts: [
         { identifier: 'worldInfoBefore', name: '世界书(前)', role: 'system', marker: true },
         { identifier: 'chatHistory', name: '聊天历史', role: 'system', marker: true },
-        { identifier: 'imageTargetStory', name: '目标剧情正文', role: 'user', marker: true },
+        { identifier: 'target-story', name: '目标剧情正文', role: 'user', content: '{{story}}' },
       ],
       prompt_order: [{ character_id: 100001, order: [
         { identifier: 'worldInfoBefore', enabled: true },
         { identifier: 'chatHistory', enabled: true },
-        { identifier: 'imageTargetStory', enabled: true },
+        { identifier: 'target-story', enabled: true },
       ] }],
       extensions: {
         regex_scripts: [

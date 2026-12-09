@@ -18,7 +18,7 @@ import type {
 import { DEFAULT_PRESET } from '../../shared/preset/preset-default.js';
 import { rawDisplayMessage } from '../../shared/core/compat.js';
 import { regexScripts, selectDisplayRegex } from '../../shared/core/regex-selection.js';
-import { formatImageTargetStory } from '../../shared/images/tool-schema.js';
+import { imageTaskMacros, imageStoryMacros } from '../../shared/images/tool-schema.js';
 import { commitEnvironment, evaluateMacros, forkEnvironment, unescapeMacroBraces } from './macros.js';
 import type { MacroContext } from './macros.js';
 import { applyRegex, applyRegexSelection } from './regex.js';
@@ -371,6 +371,7 @@ export async function compilePrompt(
   const context = macroContext(resources, messages, input.view, warnings, input);
   const card = characterData(input.character);
   context.values = { maxContextTokens: String(contextTokens), maxResponseTokens: String(outputTokens) };
+  context.templateValues = input.imageMacros ?? imageTaskMacros();
   const persona = input.persona?.data ?? {};
   const extensions = object(card.extensions);
   const scenario = String(card.scenario ?? '');
@@ -433,7 +434,6 @@ export async function compilePrompt(
   for (const entry of at(7))
     context.outlets[entry.outlet] = [context.outlets[entry.outlet], entry.content].filter(Boolean).join('\n');
   let imageStoryText: string | undefined;
-  let imageStoryMarker: string | undefined;
   if (input.imageTargetStory) {
     imageStoryText = applyRegexSelection(
       input.imageTargetStory.text,
@@ -441,10 +441,7 @@ export async function compilePrompt(
       () => forkEnvironment(env),
       { rules: regexScripts(resources), options: { target: 'prompt', placement: 2, depth: 0 } },
     );
-    imageStoryMarker = formatImageTargetStory({ ...input.imageTargetStory, text: imageStoryText }, {
-      targetStoryPlan: input.imageTargetStory.template,
-      targetStoryRewrite: input.imageTargetStory.template,
-    });
+    context.templateValues = { ...context.templateValues, ...imageStoryMacros({ ...input.imageTargetStory, text: imageStoryText }) };
   }
   const segments: PromptSegment[] = [];
   const injected: Injection[] = [];
@@ -494,8 +491,6 @@ export async function compilePrompt(
     return true;
   };
   const expandNode = (node: PromptNode, working: EvaluationEnv): ChatML[] => {
-    if (node.identifier === 'imageTargetStory' && imageStoryMarker !== undefined)
-      return [{ role: node.role, content: imageStoryMarker }];
     if (input.dynamicMarkers && Object.hasOwn(input.dynamicMarkers, node.identifier))
       return [{ role: node.role, content: input.dynamicMarkers[node.identifier] }];
     const local: MacroContext = {

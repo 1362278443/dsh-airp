@@ -83,8 +83,9 @@ const Tokens = Object.freeze({
          * - `~` = re-evaluate (TBD)
          * - `/` = closing block marker for scoped macros
          * - `#` = preserve whitespace (don't auto-trim scoped content), also legacy handlebars compatibility
+         * - `^` = inverted condition for invocation-bound template values
          */
-        Flags: createToken({ name: 'Macro.Flag', pattern: /[!?~#/]/ }),
+        Flags: createToken({ name: 'Macro.Flag', pattern: /[!?~#/^]/ }),
         /**
          * Filter flag (`>`) - separate token because it changes parsing behavior.
          * When present, `|` characters inside the macro are treated as filter/pipe operators.
