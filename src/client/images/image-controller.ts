@@ -4,7 +4,7 @@ import type { ApiError, ModelSelection } from '../../shared/core/model.js';
 import type { ImagePlanResult, ImageRuntimeStatus, ImageStreamEvent } from '../../shared/core/protocol.js';
 import type {
   CharacterAppearanceEntry, CharacterAppearanceFields, CharAppearanceFloorDelta, GalleryRenderRecord, GlobalCharacterAppearanceEntry,
-  GenerationMeta, GenerateImageArgs, IllustrationSlot, ImageJobStatus,
+  GenerationMeta, IllustrationSlot, ImageJobStatus,
   ImageSettingsData, ReferenceImageEntry, SessionCharAppearanceBaseline,
 } from '../../shared/images/index.js';
 
@@ -25,7 +25,7 @@ export interface ImageRpcOperations {
   'image.comfyCatalog': { request: Record<string, never>; result: { options: { checkpoints: string[]; vaes: string[]; clips: string[]; loras: string[]; samplers: string[]; schedulers: string[] } } };
   'image.planMessage': { request: ImageMessageTarget & { instruction?: string }; result: { jobs: ImageJobStatus[] } };
   'image.generateSlot': { request: ImageSlotTarget; result: { jobs: ImageJobStatus[] } };
-  'image.updateSlotPrompt': { request: ImageSlotTarget & GenerateImageArgs; result: { slot: IllustrationSlot } };
+  'image.updateSlotPrompt': { request: ImageSlotTarget & Pick<IllustrationSlot, 'prompt' | 'negative' | 'characters'>; result: { slot: IllustrationSlot } };
   'image.rewriteSlotPrompt': { request: ImageSlotTarget & { instruction?: string }; result: { slot: IllustrationSlot } };
   'image.selectSlotRender': { request: ImageSlotTarget & { renderId: string }; result: { slot: IllustrationSlot } };
   'image.deleteSlot': { request: ImageSlotTarget; result: { ok: boolean } };

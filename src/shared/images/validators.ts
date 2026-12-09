@@ -173,7 +173,6 @@ export function validateGenerateImageArgs(
 ): GenerateImageArgs {
   return objectOf<GenerateImageArgs>({
     prompt: backend === 'latent' ? (value, field) => nonemptyString(latentTextValue(value, field), field) : nonemptyString,
-    negative: backend === 'nai' ? forbidden : optional(backend === 'latent' ? latentTextValue : stringValue),
     characters: backend === 'nai' ? optional(arrayOf(validateCharacterPrompt)) : forbidden,
     paragraph: mode === 'background' ? paragraphValue : forbidden,
   })(value, path);

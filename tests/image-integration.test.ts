@@ -117,7 +117,7 @@ async function fixture(plan: (input: AuxiliaryCompletionInput) => Promise<string
 
 for (const mode of ['manual', 'background'] as const) for (const count of [0, 2]) test(`${mode} accepts ${count} streamed tool calls and permits bounded manual replan`, async () => {
   const http = await endpoint(); let calls = 0;
-  const f = await fixture(async input => { calls++; for (let index = 0; index < count; index++) await input.onToolCall?.('generate_image', { prompt: 'garden ' + calls + index, negative: 'blur', paragraph: 'P' + (index + 1) }); return ''; });
+  const f = await fixture(async input => { calls++; for (let index = 0; index < count; index++) await input.onToolCall?.('generate_image', { prompt: 'garden ' + calls + index, paragraph: 'P' + (index + 1) }); return ''; });
   try {
     await configure(f.images, http.url, { maxImagesPerFloor: 2, autoMode: mode === 'background' ? 'background' : 'off' });
     if (mode === 'background') await f.images.onCandidateSettled(f.target.sessionId, f.target.messageId, f.target.candidateId);
@@ -296,7 +296,7 @@ test('native foreground tools survive mode changes and multiple native steps whi
     assert.ok(f.requests.every(request => request.tools?.some(tool => tool.name === 'generate_image')));
     const generateTool = f.requests[0].tools!.find(tool => tool.name === 'generate_image')!;
     assert.doesNotMatch(generateTool.description, /Appearance library|Illustrate story scenes/);
-    assert.deepEqual(Object.keys(generateTool.parameters.properties as object).sort(), ['negative', 'prompt']);
+    assert.deepEqual(Object.keys(generateTool.parameters.properties as object).sort(), ['prompt']);
     assert.deepEqual(generateTool.parameters.required, ['prompt']);
     const candidate = selectedCandidate(f.storage.getLastMessage(f.view.session.id)!);
     assert.match(candidate.text, /continues/); assert.equal(validateIllustrationSlot((candidate.extra!.airpImages as unknown[])[0]).status, 'pending');
@@ -1120,10 +1120,10 @@ test('Latent key saves through client RPC, persists on reload, replaces and pres
   } finally { await f.close(); }
 });
 
-test('active global promptPrefixPreset applies to generated prompts regardless of backend', async () => {
+test('user negative prompts survive model rewrites and replanning alongside global prompt presets', async () => {
   const http = await endpoint();
   const f = await fixture(async input => {
-    await input.onToolCall?.('generate_image', { prompt: 'harbor at dusk', negative: 'fog', paragraph: 'P1' });
+    await input.onToolCall?.('generate_image', input.purpose === 'dsh-airp-image-rewrite' ? { prompt: 'harbor at dawn' } : { prompt: 'harbor at dusk', paragraph: 'P1' });
     return '';
   });
   try {
@@ -1139,8 +1139,33 @@ test('active global promptPrefixPreset applies to generated prompts regardless o
     assert.equal(http.requests.length, 1);
     const sentPrompt = String(http.requests[0].prompt ?? '');
     assert.ok(sentPrompt.includes('watercolor\nharbor at dusk\nmasterpiece, best quality'));
-    assert.ok(sentPrompt.includes('Avoid: lowres, watermark, fog'));
+    assert.ok(sentPrompt.includes('Avoid: lowres, watermark'));
+    assert.ok(!sentPrompt.includes('fog'));
     assert.ok(!sentPrompt.includes('wrong prefix'));
     assert.equal(f.images.gallery.listGallery()[0]?.meta.presetName, 'Active');
+    const image = slots(f.storage, f.target)[0];
+    assert.equal(image.negative, undefined);
+    const target = { ...f.target, slotId: image.id };
+    await f.images.handle(validateRpcRequest({ op: 'image.updateSlotPrompt', ...target, prompt: image.prompt, negative: 'fog' }) as ImageRpcRequest, signal());
+    await f.images.handle({ op: 'image.rewriteSlotPrompt', ...target }, signal());
+    assert.equal(slots(f.storage, f.target)[0].prompt, 'harbor at dawn');
+    assert.equal(slots(f.storage, f.target)[0].negative, 'fog');
+    await f.images.handle({ op: 'image.generateSlot', ...target }, signal());
+    await f.images.idle();
+    assert.equal(http.requests.length, 2);
+    assert.ok(String(http.requests[1].prompt).includes('watercolor\nharbor at dawn\nmasterpiece, best quality'));
+    assert.ok(String(http.requests[1].prompt).includes('Avoid: lowres, watermark, fog'));
+    await f.images.planMessage(f.target);
+    await f.images.idle();
+    assert.equal(slots(f.storage, f.target)[0].negative, 'fog');
+    assert.equal(http.requests.length, 3);
+    assert.ok(String(http.requests[2].prompt).includes('Avoid: lowres, watermark, fog'));
+    await f.images.handle({ op: 'image.updateSlotPrompt', ...target, prompt: image.prompt, negative: '' }, signal());
+    await f.images.handle({ op: 'image.rewriteSlotPrompt', ...target }, signal());
+    assert.equal(slots(f.storage, f.target)[0].negative, '');
+    await f.images.handle({ op: 'image.generateSlot', ...target }, signal());
+    await f.images.idle();
+    assert.equal(http.requests.length, 4);
+    assert.ok(!String(http.requests[3].prompt).includes('fog'));
   } finally { await f.close(); await http.close(); }
 });

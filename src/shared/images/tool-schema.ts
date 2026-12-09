@@ -123,8 +123,6 @@ export function buildGenerateImageToolSchema(backend: ImageBackendKind, mode: 'f
         additionalProperties: false,
       },
     };
-  } else {
-    properties.negative = { type: 'string', ...(backend === 'latent' ? { maxLength: 2000 } : {}), description: 'Optional negative image prompt in the format specified by the selected image prompt preset.' };
   }
   if (mode === 'background') {
     properties.paragraph = { type: 'string', pattern: '^P[1-9][0-9]*$', description: 'Paragraph identifier from the target story. For a paragraph ending in ⟦P1⟧, use P1. The illustration is placed after that paragraph.' };
@@ -132,7 +130,7 @@ export function buildGenerateImageToolSchema(backend: ImageBackendKind, mode: 'f
   }
   return {
     name: GENERATE_IMAGE_TOOL_NAME,
-    description: 'Submit the prompt for one illustration. Write the prompt according to the selected image prompt preset. The host manages placement and rendering.',
+    description: 'Submit the positive prompt for one illustration. Write the prompt according to the selected image prompt preset.',
     parameters: { type: 'object', properties, required, additionalProperties: false },
   };
 }
@@ -150,7 +148,7 @@ export function buildUpdateAppearanceToolSchema(): ImageToolSchema {
   };
   return {
     name: UPDATE_APPEARANCE_TOOL_NAME,
-    description: 'Create or update a session character appearance profile for later illustrations. Use new for a character first added to the profiles; use set for a lasting appearance change or a change of outfit. Per-image pose and expression belong in the image prompt. Global appearance profiles are maintained by the user.',
+    description: 'Create or update a session character appearance profile for later illustrations. Use new for a character first added to the profiles; use set for a lasting appearance change or a change of outfit. Per-image pose and expression belong in the image prompt.',
     parameters: {
       type: 'object',
       properties: {

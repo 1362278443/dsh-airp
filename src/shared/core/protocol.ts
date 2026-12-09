@@ -30,7 +30,7 @@ import {
 } from '../images/index.js';
 import type {
   CharacterAppearanceEntry, CharacterAppearanceFields, CharAppearanceFloorDelta, GalleryRenderRecord,
-  GenerationMeta, GenerateImageArgs, IllustrationSlot, ImageJobStatus, ImagePlanEvent,
+  GenerationMeta, IllustrationSlot, ImageJobStatus, ImagePlanEvent,
   GlobalCharacterAppearanceEntry, ImageSettingsData, ReferenceImageEntry, SessionCharAppearanceBaseline,
 } from '../images/index.js';
 import { validateMvuRuntimeMetadata } from './model.js';
@@ -298,7 +298,7 @@ export interface ImageRpcOperations {
   'image.comfyCatalog': { request: Record<string, never>; result: { options: { checkpoints: string[]; vaes: string[]; clips: string[]; loras: string[]; samplers: string[]; schedulers: string[] } } };
   'image.planMessage': { request: ImageMessageTarget & { instruction?: string }; result: { jobs: ImageJobStatus[] } };
   'image.generateSlot': { request: ImageSlotTarget; result: { jobs: ImageJobStatus[] } };
-  'image.updateSlotPrompt': { request: ImageSlotTarget & GenerateImageArgs; result: { slot: IllustrationSlot } };
+  'image.updateSlotPrompt': { request: ImageSlotTarget & Pick<IllustrationSlot, 'prompt' | 'negative' | 'characters'>; result: { slot: IllustrationSlot } };
   'image.rewriteSlotPrompt': { request: ImageSlotTarget & { instruction?: string }; result: { slot: IllustrationSlot } };
   'image.selectSlotRender': { request: ImageSlotTarget & { renderId: string }; result: { slot: IllustrationSlot } };
   'image.deleteSlot': { request: ImageSlotTarget; result: { ok: boolean } };
@@ -574,7 +574,7 @@ const rpcValidators: { [K in RpcOperation]: Validator<RpcInput<K>> } = {
   'image.comfyCatalog': objectOf({ op: literalValue('image.comfyCatalog') }),
   'image.planMessage': objectOf({ op: literalValue('image.planMessage'), ...imageMessageTarget, instruction: optional(stringValue) }),
   'image.generateSlot': objectOf({ op: literalValue('image.generateSlot'), ...imageSlotTarget }),
-  'image.updateSlotPrompt': objectOf({ op: literalValue('image.updateSlotPrompt'), ...imageSlotTarget, prompt: stringValue, negative: optional(stringValue), characters: optional(arrayOf(objectOf({ name: stringValue, prompt: stringValue }))), paragraph: optional(stringValue) }),
+  'image.updateSlotPrompt': objectOf({ op: literalValue('image.updateSlotPrompt'), ...imageSlotTarget, prompt: stringValue, negative: optional(stringValue), characters: optional(arrayOf(objectOf({ name: stringValue, prompt: stringValue }))) }),
   'image.rewriteSlotPrompt': objectOf({ op: literalValue('image.rewriteSlotPrompt'), ...imageSlotTarget, instruction: optional(stringValue) }),
   'image.selectSlotRender': objectOf({ op: literalValue('image.selectSlotRender'), ...imageSlotTarget, renderId: uuidValue }),
   'image.deleteSlot': objectOf({ op: literalValue('image.deleteSlot'), ...imageSlotTarget }),

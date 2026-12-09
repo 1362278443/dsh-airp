@@ -147,14 +147,14 @@ export interface IllustrationSlot {
 
 ### 4.4 动态 `generate_image` Tool 参数（按当前生图渠道裁剪）
 
-画幅尺寸 `size` 全部由用户在渠道/方案配置中指定，**不暴露给模型**。
+画幅尺寸 `size` 全部由用户在渠道/方案配置中指定，**不暴露给模型**。所有渠道的工具都只接收正面提示词，不接收 `negative`；额外负面词由用户通过全局负面前缀或单图提示词编辑提供，AI 重写与整楼重新规划保留已填写的单图负面词。
 
 | 目标渠道 | `generate_image` 暴露参数 | 说明 |
 | --- | --- | --- |
 | **NovelAI 4.5 / V5** | `prompt`, `characters?: [{ name, prompt }]` | 单条 `prompt` 字符串（由提示词预设决定写 tag 还是混合自然语言）；多角色进原生 `char_captions`；不暴露 `negative` |
-| **ComfyUI** | `prompt`, `negative?` | 不判断底层底模，统一暴露 `prompt`（含 tag/自然语言）与 `negative`；不暴露 `characters` |
-| **OpenAI Images / Gemini** | `prompt`, `negative?` | 自然语言画面描述 + 可选负面词；不暴露 `characters` |
-| **Latent 原生生图** | `prompt`, `negative?` | 仅文字生图；每项最多 2000 字符；不暴露 `characters` |
+| **ComfyUI** | `prompt` | 正面提示词（含 tag/自然语言）；不暴露 `characters` |
+| **OpenAI Images / Gemini** | `prompt` | 自然语言画面描述；不暴露 `characters` |
+| **Latent 原生生图** | `prompt` | 仅文字生图；最多 2000 字符；不暴露 `characters` |
 
 - **后台 / 手动模式**额外包含 `paragraph`（`"P1"`、`"P2"`…）；**前台模式**省略 `paragraph`。
 - 角色外貌自动维护拆分为独立可选工具 **`update_character_appearance`**（`{ op: 'new' | 'set', name, fields }`），本轮无画面时也可单独建档或记录换装。
@@ -215,7 +215,7 @@ export interface CharacterAppearanceFields {
 1. **NovelAI 4.5 / V5**
    - 方案库（`plans[]`）：接入点引用 + 模型 + 采样参数 + 勾选 Vibe + 固定尺寸 + 绑定提示词预设。
    - 多接入点库（`endpoints[]`）：内置只读官方入口 + 第三方兼容站，每接入点独立并发上限（1–4）与独立闸门冷却。
-   - 全局提示词前后缀预设（`promptPrefixPresets[]` + `activePromptPrefixPresetId`）：与全部后端共享，正向拼装顺序 `正面前缀 → 画面 prompt → 正面后缀（NAI 留空用模型默认 Quality Tags）`，负面拼装顺序 `负面提示词前缀 → 模型默认负面词 → input.negative`；V5 Full Medium 遵循官方锁参；4.5/V5 支持原生 `v4_prompt.char_captions`；V5 跳过 Vibe 但保留勾选。
+   - 全局提示词前后缀预设（`promptPrefixPresets[]` + `activePromptPrefixPresetId`）：与全部后端共享，正向拼装顺序 `正面前缀 → 画面 prompt → 正面后缀（NAI 留空用模型默认 Quality Tags）`，负面拼装顺序 `用户负面前缀 → 模型默认负面词 → 用户手动填写的单图负面词`；V5 Full Medium 遵循官方锁参；4.5/V5 支持原生 `v4_prompt.char_captions`；V5 跳过 Vibe 但保留勾选。
    - 模型、采样方式与噪声调度采用官方选项下拉框，尺寸、步数与描述贴合程度保留数值输入。
 2. **ComfyUI**
    - 工作流库（`workflows[]`）：每套独立 `mode: 'simple' | 'custom'`、固定尺寸与绑定提示词预设。

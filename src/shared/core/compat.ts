@@ -57,7 +57,7 @@ import type {
 } from './model.js';
 import type { FrozenVariableConfig } from './model.js';
 import { validateFrozenVariableConfig } from './message.js';
-import type { GenerateImageArgs } from '../images/types.js';
+import type { IllustrationSlot } from '../images/types.js';
 export interface ActiveMessage {
   id: string;
   role: MessageRole;
@@ -91,7 +91,7 @@ export interface CompileInput {
     task: 'background-plan' | 'rewrite-slot';
     text: string;
     template: string;
-    slot?: Pick<GenerateImageArgs, 'prompt' | 'negative' | 'characters'>;
+    slot?: Pick<IllustrationSlot, 'prompt' | 'negative' | 'characters'>;
   };
   worldInfoScanText?: string[];
   messages: ActiveMessage[];

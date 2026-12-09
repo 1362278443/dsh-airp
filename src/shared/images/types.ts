@@ -265,7 +265,6 @@ export interface ImageJobStatus {
 }
 export interface GenerateImageArgs {
   prompt: string;
-  negative?: string;
   characters?: Array<{ name: string; prompt: string }>;
   paragraph?: string;
 }
