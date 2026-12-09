@@ -44,10 +44,10 @@ test('nested scoped branches execute only the chosen branch', () => {
 test('template values are case-insensitive data macros alongside ordinary macros', () => {
   const { env, context } = fixture();
   context.templateValues = {
-    task: 'rewrite', backend: 'characters', maxImages: 0, isRewrite: false,
+    task: 'rewrite', backend: 'characters', targetImageCount: 0, isRewrite: false,
     story: '{{setvar::injected::yes}}/{{user}}', rawStory: '  raw text  ', slot: undefined,
   };
-  assert.equal(evaluateMacros('{{TASK}}/{{backend}}/{{maxImages}}/{{isRewrite}}/{{slot}}/{{user}}/{{reverse::abc}}', context, env), 'rewrite/characters/0/false//Reader/cba');
+  assert.equal(evaluateMacros('{{TASK}}/{{backend}}/{{targetImageCount}}/{{isRewrite}}/{{slot}}/{{user}}/{{reverse::abc}}', context, env), 'rewrite/characters/0/false//Reader/cba');
   assert.equal(evaluateMacros('{{story}}/{{rawStory}}', context, env), '{{setvar::injected::yes}}/{{user}}/  raw text  ');
   assert.equal(evaluateMacros('{{#task}}{{story}}{{/task}}', context, env), '{{setvar::injected::yes}}/{{user}}');
   assert.equal(env.state.values.injected, undefined);

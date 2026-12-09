@@ -72,13 +72,16 @@ export function ArtistPresetEditor({
               生图提示词预设统一使用 AIRP 预设库。目标剧情正文、单图重写、补充要求和运行约束都写在普通预设条目中；角色形象档案仍通过「添加提示词 → 剧情配图动态内容」添加。
             </p>
             <p>
-              {'普通条目可用：{{task}}、{{backend}}、{{maxImages}}、{{story}}、{{rawStory}}、{{instruction}}、{{slot}}、{{prompt}}、{{negative}}、{{characters}}。'}
+              {'普通条目可用：{{task}}、{{backend}}、{{targetImageCount}}、{{story}}、{{rawStory}}、{{instruction}}、{{slot}}、{{prompt}}、{{negative}}、{{characters}}。'}
             </p>
             <p>
               {'布尔条件：isBackgroundPlan、isRewrite、isForeground、supportsCharacters、supportsNegative；支持 {{#条件}}…{{/条件}}（为真）和 {{^条件}}…{{/条件}}（为假）。'}
             </p>
             <p>
-              story/rawStory 用于后台规划与重写；slot/prompt/negative/characters 仅单图重写可用，instruction 是本次补充要求。maxImages 表示最多张数；negative 是用户填写的单图负面词，不是 generate_image 参数。未引用的内容不会自动注入。
+              story/rawStory 用于后台规划与重写；slot/prompt/negative/characters 仅单图重写可用，instruction 是本次补充要求。targetImageCount 表示后台／手动整楼配图的目标张数；前台与单图重写的值固定为 1。negative 是用户填写的单图负面词，不是 generate_image 参数。未引用的内容不会自动注入。
+            </p>
+            <p>
+              后台／手动整楼规划会继续多轮请求，成功受理第 N 张后立即停止模型流，不等待成图；外貌更新不计入张数，外貌更新与配图的先后顺序由用户预设安排。
             </p>
           </div>
           {onOpenPresets && (

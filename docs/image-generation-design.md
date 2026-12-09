@@ -143,7 +143,12 @@ export interface IllustrationSlot {
 - **强制隔离 `sessionId`**：传入独立前缀（如 `dsh-airp-image-planner:${sessionId}`），防止被 `src/host/bridge/native-bridge.ts` 注册的全局前置 `ctx.on('llm/stream')` 拦截器误判为前台对话轮次。
 - **能力校验**：调用前通过 `ctx.llm.resolveModelInfo(provider, model)` 确认 `reasoningEffort` 受支持，不支持时静默回退默认。
 - **前台故障隔离**：原生会话初始化只发布剧情投影，直接跳过配图工具的配置读取；实际剧情轮次按需读取生图设置。设置 JSON 或字段校验失败时，本轮省略配图工具与动态内容，正文继续；配图管理和手动规划仍显示配置错误。工具可用性只读设置，不读取生图凭据。
-- **流式逐张提交**：规划模型每产出一个完整的 `generate_image` tool call，宿主校验通过后立刻挂载 `pending` 占位并派发给生图队列，首张图无需等待整份多图规划完成。
+- **流式逐张受理**：规划模型每产出一个完整的 `generate_image` tool call，宿主验证参数、创建 `pending` 槽位并成功投入生图队列后，才增加 `submittedImageCount`。进度与结果显示已受理／已提交 `X/N` 张，不把仅生成提示词或创建失败的槽位计入配额，也不等待成图。
+- **目标配额与多轮规划**：后台自动配图和手动整楼配图使用设置 `targetImageCount` 作为本楼目标。尚未达标时继续请求规划模型；普通文字、只有思考或仅更新角色外貌都不能正常完成规划。每轮请求阶段写入现有事件日志，记录轮次与已受理张数，不新增轮次设置。
+- **达标即停**：成功受理第 `N = targetImageCount` 张时立即停止模型流，不再处理后续工具调用；已排队图片继续生成，不因规划达标而取消。
+- **终止结果**：只有已受理张数达到目标才正常完成。用户取消、模型接口失败、输出截断及 8 轮耗尽仍未达标均作为非成功终止，保留实际已受理张数；不足目标不能显示“本楼无需配图”等空规划成功。空白目标正文仍不请求规划模型。
+- **真实工具反馈**：每轮将工具调用与真实工具结果回传模型上下文，保留 provider 的工具调用签名（包括思考签名）。图片排队成功返回 `{ ok: true, slotId, status: 'queued', submittedImageCount, targetImageCount }`；外貌更新返回 `{ ok: true, applied, name }`，不增加图片计数。JSON 参数错误和 `invalid-request` 可以回传工具失败结果，让模型纠正；存储、网络等运行错误与取消直接终止，不作为参数错误重试。
+- 多轮规划仅适用于后台／手动整楼任务；前台主会话、单图重写与参考图提取保持原有调用行为。
 
 ### 4.4 动态 `generate_image` Tool 参数（按当前生图渠道裁剪）
 
@@ -157,7 +162,7 @@ export interface IllustrationSlot {
 | **Latent 原生生图** | `prompt` | 仅文字生图；最多 2000 字符；不暴露 `characters` |
 
 - **后台 / 手动模式**额外包含 `paragraph`（`"P1"`、`"P2"`…）；**前台模式**省略 `paragraph`。
-- 角色外貌自动维护拆分为独立可选工具 **`update_character_appearance`**（`{ op: 'new' | 'set', name, fields }`），本轮无画面时也可单独建档或记录换装。
+- 角色外貌自动维护拆分为独立可选工具 **`update_character_appearance`**（`{ op: 'new' | 'set', name, fields }`），可独立建档或记录换装，但不计入图片受理数。外貌更新与配图的先后顺序由用户预设安排，不在工具说明中硬编码。
 
 ---
 
@@ -180,21 +185,24 @@ export interface IllustrationSlot {
 | --- | --- | --- | --- |
 | `task` | `background-plan` | `rewrite-slot` | `foreground` |
 | `backend` | 当前生图后端 | 当前生图后端 | 当前生图后端 |
-| `maxImages` | 本楼最多张数 | `1` | `1` |
+| `targetImageCount` | 本楼目标张数 | `1` | `1` |
 | `story` | 发送正则处理后的目标正文，带 `⟦P1⟧` 等段落编号 | 发送正则处理后的目标正文，不新增编号 | 空 |
 | `rawStory` | 同一份发送正则处理后的正文，不含新增段落编号 | 与 `story` 相同 | 空 |
 | `instruction` | 本次手动补充要求；未填为空 | 本次重写补充要求；未填为空 | 空 |
 | `slot` / `prompt` / `negative` / `characters` | 空 | 当前单图的提示词信息 JSON／正面词／用户单图负面词／角色提示词 JSON | 空 |
 
-`maxImages` 始终表示**最多**，不是强制生成的目标张数；后台与手动整楼配图仍是一轮规划，不会自动多轮补齐。`negative` 是用户已填写的单图负面词，供重写条目引用，不是模型的 `generate_image` 参数。`supportsCharacters`、`supportsNegative` 表示 `generate_image` 是否接受 `characters`、`negative` 参数，不表示用户能否设置负面词。
+`targetImageCount` 在后台／手动整楼任务中表示必须成功受理的目标张数；规划会多轮补齐，成功受理第 N 张即终止模型流，不等成图。前台每条回复仍最多受理 1 张，单图重写固定 1 张，这两类任务的变量值均为 `1`，不改为多轮。
+
+`negative` 是用户已填写的单图负面词，供重写条目引用，不是模型的 `generate_image` 参数。`supportsCharacters`、`supportsNegative` 表示 `generate_image` 是否接受 `characters`、`negative` 参数，不表示用户能否设置负面词。
 
 布尔条件 `isBackgroundPlan`、`isRewrite`、`isForeground` 按上表对应任务成立；`supportsCharacters` 在当前工具接受角色提示词时成立。当前所有后端的工具均不接收 `negative`，因此 `supportsNegative` 为 `false`。使用 `{{#条件}}…{{/条件}}` 在条件为真时保留内容，使用 `{{^条件}}…{{/条件}}` 在条件为假时保留内容；文本变量也可作为是否有内容的条件。
 
 例如，在一个普通系统提示词条目中按任务组织上下文：
 
 ```text
-当前任务：{{task}}；渠道：{{backend}}；本楼最多 {{maxImages}} 张。
+当前任务：{{task}}；渠道：{{backend}}。
 {{#isBackgroundPlan}}
+本楼目标：成功受理 {{targetImageCount}} 张配图。
 目标剧情正文（段落编号用于选择配图位置）：
 {{story}}
 {{/isBackgroundPlan}}

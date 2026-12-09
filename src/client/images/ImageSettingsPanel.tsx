@@ -593,20 +593,20 @@ export function ImageSettingsPanel({
 
           <div className="airp-setting">
             <div className="airp-setting-text">
-              <span className="airp-setting-title">后台／手动单条回复最多配图</span>
-              <span className="airp-setting-desc">后台自动配图和手动整楼配图使用此上限；边写回复边配图固定每条回复最多 1 张。</span>
+              <span className="airp-setting-title">每楼目标张数（后台／手动）</span>
+              <span className="airp-setting-desc">后台自动配图和手动整楼配图按目标张数提交，多轮补齐后结束规划，不等成图；边写回复边配图仍每条回复最多 1 张，单图重写固定 1 张。</span>
             </div>
             <div className="airp-setting-number-field">
               <Input
                 className="airp-setting-number-input"
                 type="number"
                 min={1}
-                aria-label="后台／手动单条回复最多配图"
+                aria-label="每楼目标张数（后台／手动）"
                 disabled={formDisabled}
-                value={draft.maxImagesPerFloor}
+                value={draft.targetImageCount}
                 onChange={event => {
                   const next = Number(event.target.value);
-                  if (next >= 1) updateDraft({ maxImagesPerFloor: next });
+                  if (next >= 1) updateDraft({ targetImageCount: next });
                 }}
               />
               <span className="airp-setting-unit">张</span>

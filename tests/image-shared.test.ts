@@ -126,9 +126,9 @@ test('generate_image schema has the exact backend matrix and mode-specific parag
 
 test('foreground and rewrite image limits stay at one even with a higher configured limit', () => {
   for (const backend of ['nai', 'comfyui', 'openai-images', 'gemini', 'latent'] satisfies ImageBackendKind[]) {
-    assert.equal(imageTaskMacros({ task: 'foreground', backend, maxImages: 8 }).maxImages, 1);
-    assert.equal(imageTaskMacros({ task: 'rewrite-slot', backend, maxImages: 8 }).maxImages, 1);
-    assert.equal(imageTaskMacros({ task: 'background-plan', backend, maxImages: 8 }).maxImages, 8);
+    assert.equal(imageTaskMacros({ task: 'foreground', backend, targetImageCount: 8 }).targetImageCount, 1);
+    assert.equal(imageTaskMacros({ task: 'rewrite-slot', backend, targetImageCount: 8 }).targetImageCount, 1);
+    assert.equal(imageTaskMacros({ task: 'background-plan', backend, targetImageCount: 8 }).targetImageCount, 8);
     assert.equal(imageTaskMacros({ task: 'background-plan', backend }).supportsNegative, false);
   }
 });

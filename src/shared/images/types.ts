@@ -167,7 +167,7 @@ export interface ImageSettingsData {
   recentAiFloors: number;
   includeVariables: boolean;
   worldbookIds: string[];
-  maxImagesPerFloor: number;
+  targetImageCount: number;
   referenceMode: ReferenceMode;
   activeBackend: ImageBackendKind;
   promptPrefixPresets: PromptPrefixPreset[];
@@ -234,8 +234,8 @@ export interface ImagePlanProgress {
   stage: ImagePlanStage;
   presetName?: string;
   modelLabel?: string;
-  plannedSlots: number;
-  maxSlots: number;
+  submittedImageCount: number;
+  targetImageCount: number;
   appearanceOps: number;
   activeTool?: string;
   reasoningChars: number;

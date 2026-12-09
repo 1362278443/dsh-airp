@@ -247,7 +247,7 @@ test('SSE stream drives live plan progress, auto-closes when idle, falls back to
     // Initial snapshot with an active planning job cancels idle auto-close.
     const planJob: ImageJobStatus = {
       key: 'plan-key', kind: 'plan', ...target, phase: 'analyzing', startedAt: 100,
-      plan: { stage: 'reasoning', presetName: 'V89', modelLabel: 'p/m', plannedSlots: 0, maxSlots: 2, appearanceOps: 0, reasoningChars: 12, textChars: 0, reasoningTail: 'Thinking...', events: [] },
+      plan: { stage: 'reasoning', presetName: 'V89', modelLabel: 'p/m', submittedImageCount: 0, targetImageCount: 2, appearanceOps: 0, reasoningChars: 12, textChars: 0, reasoningTail: 'Thinking...', events: [] },
     };
     pushEvent!({ type: 'snapshot', status: { jobs: [planJob], slots: [], planResults: [] } });
     assert.equal(controller.snapshot().jobs.length, 1);
@@ -255,12 +255,12 @@ test('SSE stream drives live plan progress, auto-closes when idle, falls back to
     assert.equal(timer.timers.size, 0);
 
     // Live incremental update + plan completion + job removal schedules idle auto-close.
-    pushEvent!({ type: 'job', job: { ...planJob, plan: { ...planJob.plan!, stage: 'tool-calling', plannedSlots: 1, activeTool: 'generate_image' } } });
-    assert.equal(controller.snapshot().jobs[0].plan?.plannedSlots, 1);
-    pushEvent!({ type: 'plan-result', result: { ...target, key: 'plan-key', slotIds: [], completedAt: 500, outcome: 'empty', elapsedMs: 400 } });
+    pushEvent!({ type: 'job', job: { ...planJob, plan: { ...planJob.plan!, stage: 'tool-calling', submittedImageCount: 1, activeTool: 'generate_image' } } });
+    assert.equal(controller.snapshot().jobs[0].plan?.submittedImageCount, 1);
+    pushEvent!({ type: 'plan-result', result: { ...target, key: 'plan-key', slotIds: ['submitted-slot'], targetImageCount: 2, completedAt: 500, outcome: 'error', error: '后台规划未完成：已受理 1/2 张图片', elapsedMs: 400 } });
     pushEvent!({ type: 'job-removed', key: 'plan-key', sessionId: target.sessionId });
     assert.equal(controller.snapshot().jobs.length, 0);
-    assert.equal(controller.snapshot().planResults[0].outcome, 'empty');
+    assert.equal(controller.snapshot().planResults[0].outcome, 'error');
     assert.equal(timer.timers.size, 1);
 
     // Idle timer fires -> closes stream (zero open connections while idle).

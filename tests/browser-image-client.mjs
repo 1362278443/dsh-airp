@@ -142,14 +142,16 @@ async function assertImageMacroEditor(page) {
     await macros.scrollIntoViewIfNeeded();
     assert.ok(await macros.isVisible(), `ordinary-entry macro guidance is visible at width ${width}`);
     const text = await guidance.innerText();
-    for (const variable of ['task', 'backend', 'maxImages', 'story', 'rawStory', 'instruction', 'slot', 'prompt', 'negative', 'characters']) {
+    for (const variable of ['task', 'backend', 'targetImageCount', 'story', 'rawStory', 'instruction', 'slot', 'prompt', 'negative', 'characters']) {
       assert.ok(text.includes(`{{${variable}}}`), `${variable} is documented at width ${width}`);
     }
     for (const condition of ['isBackgroundPlan', 'isRewrite', 'isForeground', 'supportsCharacters', 'supportsNegative']) {
       assert.ok(text.includes(condition), `${condition} is documented at width ${width}`);
     }
     assert.ok(text.includes('{{#条件}}…{{/条件}}') && text.includes('{{^条件}}…{{/条件}}'), 'both conditional forms are documented');
-    assert.ok(text.includes('maxImages 表示最多张数') && text.includes('negative 是用户填写的单图负面词，不是 generate_image 参数'), 'image limits and user negatives retain their meaning');
+    assert.ok(text.includes('targetImageCount 表示后台／手动整楼配图的目标张数') && text.includes('前台与单图重写的值固定为 1'), 'background targets and single-image tasks retain their meaning');
+    assert.ok(text.includes('成功受理第 N 张后立即停止模型流，不等待成图'), 'background planning stops on quota acceptance rather than image completion');
+    assert.ok(text.includes('negative 是用户填写的单图负面词，不是 generate_image 参数'), 'user negatives remain separate from tool parameters');
     for (const title of ['目标剧情正文', '生图补充要求', '生图运行约束']) {
       assert.equal(await templates.getByText(title, { exact: true }).count(), 0, `${title} no longer has a dedicated editor`);
     }
@@ -170,9 +172,92 @@ async function assertImageMacroEditor(page) {
   await page.setViewportSize({ width: 1180, height: 920 });
 }
 
+async function assertImageQuotaSettings(page) {
+  const studio = page.locator('#studio');
+  await studio.getByRole('tab', { name: '生图设置', exact: true }).click();
+  const target = studio.getByRole('spinbutton', { name: '每楼目标张数（后台／手动）', exact: true });
+  const setting = studio.locator('.airp-setting').filter({ has: page.getByRole('spinbutton', { name: '每楼目标张数（后台／手动）', exact: true }) });
+  for (const width of [1180, 390]) {
+    await page.setViewportSize({ width, height: 920 });
+    await target.scrollIntoViewIfNeeded();
+    assert.ok(await target.isVisible(), `image target control is visible at width ${width}`);
+    const text = await setting.innerText();
+    assert.ok(text.includes('每楼目标张数（后台／手动）') && text.includes('按目标张数提交，多轮补齐后结束规划，不等成图'), 'settings describe a submission target');
+    assert.ok(text.includes('每条回复最多 1 张') && text.includes('单图重写固定 1 张'), 'foreground and rewrite limits stay separate');
+    assert.ok(await setting.evaluate(node => node.scrollWidth <= node.clientWidth + 1), `image target setting fits width ${width}`);
+  }
+  await target.fill('3');
+  await studio.getByRole('button', { name: '保存设置', exact: true }).click();
+  await page.waitForFunction(() => window.imageFixture.settings().targetImageCount === 3);
+  await page.reload();
+  assert.equal(await target.inputValue(), '3', 'the changed target count persists after saving');
+}
+
+async function assertImageQuotaPlanning(page) {
+  sseEnabled = true;
+  const planTarget = { sessionId: 'session', messageId: 'message', candidateId: 'candidate' };
+  await page.evaluate(() => window.imageFixture.watchSession());
+  for (let i = 0; i < 40 && sseClients.size === 0; i++) await new Promise(resolve => setTimeout(resolve, 25));
+  assert.ok(sseClients.size >= 1, 'browser connected to /api/airp/image-events SSE');
+  const planKey = JSON.stringify([planTarget.sessionId, planTarget.messageId, planTarget.candidateId, 'plan']);
+  const startedAt = Date.now() - 2500;
+  const nextRound = '正在请求规划模型（第 2/8 轮，已受理 1/2 张）';
+  const plan = {
+    stage: 'requesting', presetName: 'V89 生图预设', modelLabel: 'deepseek/reasoner',
+    submittedImageCount: 1, targetImageCount: 2, appearanceOps: 1, reasoningChars: 312, textChars: 0,
+    reasoningTail: '选择 P2 窗边对峙场景作为特写构图…',
+    events: [
+      { at: startedAt, kind: 'stage', summary: '正在请求规划模型（第 1/8 轮，已受理 0/2 张）' },
+      { at: startedAt + 1200, kind: 'slot', summary: '已受理 P2 配图并提交生图队列（1/2 张）' },
+      { at: startedAt + 2000, kind: 'stage', summary: nextRound },
+    ],
+  };
+  pushSse({ type: 'job', job: { ...planTarget, key: planKey, kind: 'plan', phase: 'analyzing', startedAt, plan } });
+  const planCard = page.locator('#message [data-airp-image-plan]');
+  await planCard.waitFor({ state: 'visible' });
+  await planCard.getByRole('button', { name: '详情', exact: true }).click();
+  for (const width of [1180, 390]) {
+    await page.setViewportSize({ width, height: 920 });
+    await planCard.scrollIntoViewIfNeeded();
+    await planCard.getByText('等待规划模型响应…', { exact: true }).waitFor();
+    await planCard.getByText('已受理 1/2 张', { exact: true }).waitFor();
+    await planCard.getByText(nextRound, { exact: true }).waitFor();
+    await planCard.getByText('V89 生图预设', { exact: true }).waitFor();
+    await planCard.getByText('deepseek/reasoner', { exact: true }).waitFor();
+    await planCard.getByText('选择 P2 窗边对峙场景作为特写构图…', { exact: true }).waitFor();
+    assert.ok(await planCard.evaluate(node => node.scrollWidth <= node.clientWidth + 1), `planning progress fits width ${width}`);
+    await assertUnifiedFontsAndNoClipping(page, '#message');
+  }
+  const result = { ...planTarget, key: planKey, startedAt, targetImageCount: 2, presetName: plan.presetName, events: plan.events };
+  pushSse({ type: 'plan-result', result: { ...result, slotIds: ['slot', 'slot-2'], completedAt: startedAt + 3200, elapsedMs: 3200, outcome: 'planned' } });
+  pushSse({ type: 'job-removed', key: planKey, sessionId: planTarget.sessionId });
+  for (const width of [1180, 390]) {
+    await page.setViewportSize({ width, height: 920 });
+    await planCard.getByText('配图规划完成：已提交 2/2 张（3.2s）', { exact: true }).waitFor();
+  }
+  for (const submittedImageCount of [1, 0]) {
+    const error = '8 轮规划后仍未完成目标张数';
+    pushSse({ type: 'plan-result', result: { ...result, slotIds: submittedImageCount ? ['slot'] : [], completedAt: startedAt + 4000 + (1 - submittedImageCount), outcome: 'error', error } });
+    for (const width of [1180, 390]) {
+      await page.setViewportSize({ width, height: 920 });
+      await planCard.scrollIntoViewIfNeeded();
+      await planCard.getByRole('alert').filter({ hasText: `配图规划失败：${error}（已受理 ${submittedImageCount}/2 张）` }).waitFor();
+      assert.equal(await planCard.getAttribute('data-outcome'), 'error', 'an incomplete quota remains a failed outcome');
+      assert.equal(await planCard.getByText(/^配图规划完成/).count(), 0, 'partial and zero submissions never display successful planning');
+      assert.ok(await planCard.evaluate(node => node.scrollWidth <= node.clientWidth + 1), `planning failure fits width ${width}`);
+    }
+  }
+  await planCard.getByRole('button', { name: '重试', exact: true }).click();
+  await page.waitForFunction(() => window.imageFixture.planRetryCount() === 1);
+  await planCard.getByRole('button', { name: '关闭', exact: true }).click();
+  await planCard.waitFor({ state: 'hidden' });
+  await page.setViewportSize({ width: 1180, height: 920 });
+}
+
 const placementOnly = process.argv.includes('--placement-only');
 const appearanceDeltasOnly = process.argv.includes('--appearance-deltas-only');
 const imageMacrosOnly = process.argv.includes('--image-macros-only');
+const imageQuotaOnly = process.argv.includes('--image-quota-only');
 const browser = await chromium.launch({ headless: true });
 try {
   const page = await browser.newPage({ viewport: { width: 1180, height: 920 } });
@@ -180,7 +265,14 @@ try {
   page.on('pageerror', error => errors.push(error.message));
   await page.goto(`http://127.0.0.1:${server.address().port}${imageMacrosOnly ? '/?image-macros' : appearanceDeltasOnly ? '/?appearance-deltas=empty' : ''}`);
 
-  if (imageMacrosOnly) {
+  if (imageQuotaOnly) {
+    await assertImageQuotaSettings(page);
+    await assertImageQuotaPlanning(page);
+    assert.deepEqual(errors, []);
+    await page.evaluate(() => window.imageFixture.dispose());
+    for (const client of sseClients) client.end();
+    console.log('Image target settings and accepted/submitted quota progress, success, and incomplete failures pass at desktop/mobile widths');
+  } else if (imageMacrosOnly) {
     await assertImageMacroEditor(page);
     const studio = page.locator('#studio');
     const wrapper = '[角色形象]\n{{items}}\n[/角色形象]';
@@ -695,48 +787,8 @@ try {
   await card.getByRole('button', { name: '生成图片', exact: true }).click();
   await page.waitForFunction(() => window.imageFixture.redrawCount() === 1);
   await page.locator('#message [data-image-status="pending"]').waitFor();
-  // Live SSE background planning card: running -> expandable live drawer -> empty -> error + retry + dismiss
-  sseEnabled = true;
-  const planTarget = { sessionId: 'session', messageId: 'message', candidateId: 'candidate' };
-  await page.evaluate(() => window.imageFixture.watchSession());
-  for (let i = 0; i < 40 && sseClients.size === 0; i++) await new Promise(resolve => setTimeout(resolve, 25));
-  assert.ok(sseClients.size >= 1, 'browser connected to /api/airp/image-events SSE');
-  const planKey = JSON.stringify([planTarget.sessionId, planTarget.messageId, planTarget.candidateId, 'plan']);
-  pushSse({
-    type: 'job',
-    job: {
-      ...planTarget, key: planKey, kind: 'plan', phase: 'analyzing', startedAt: Date.now() - 2500,
-      plan: {
-        stage: 'reasoning', presetName: 'V89 生图预设', modelLabel: 'deepseek/reasoner',
-        plannedSlots: 1, maxSlots: 2, appearanceOps: 1, reasoningChars: 312, textChars: 0,
-        reasoningTail: '选择 P2 窗边对峙场景作为特写构图…',
-        events: [
-          { at: Date.now() - 2500, kind: 'stage', summary: '正在编译预设「V89 生图预设」与世界书' },
-          { at: Date.now() - 1200, kind: 'slot', summary: '已规划 P2 配图并提交生图队列' },
-        ],
-      },
-    },
-  });
-  const planCard = page.locator('#message [data-airp-image-plan]');
-  await planCard.waitFor({ state: 'visible' });
-  await planCard.getByText('正在思考构思 · 312 字', { exact: true }).waitFor();
-  await planCard.getByText('已规划 1/2 张', { exact: true }).waitFor();
-  await planCard.getByRole('button', { name: '详情', exact: true }).click();
-  await planCard.getByText('V89 生图预设', { exact: true }).waitFor();
-  await planCard.getByText('deepseek/reasoner', { exact: true }).waitFor();
-  await planCard.getByText('选择 P2 窗边对峙场景作为特写构图…', { exact: true }).waitFor();
-  await assertUnifiedFontsAndNoClipping(page, '#message');
-
-  // Transition to empty outcome, then error + retry + dismiss
-  pushSse({ type: 'plan-result', result: { ...planTarget, key: planKey, slotIds: [], completedAt: 1001, elapsedMs: 3200, outcome: 'empty', presetName: 'V89 生图预设', events: [] } });
-  pushSse({ type: 'job-removed', key: planKey, sessionId: planTarget.sessionId });
-  await planCard.getByText('后台规划完成：本楼无需配图（3.2s）', { exact: true }).waitFor();
-  pushSse({ type: 'plan-result', result: { ...planTarget, key: planKey, slotIds: [], completedAt: 2002, outcome: 'error', error: '模型返回超时' } });
-  await planCard.getByText('配图规划失败：模型返回超时', { exact: true }).waitFor();
-  await planCard.getByRole('button', { name: '重试', exact: true }).click();
-  await page.waitForFunction(() => window.imageFixture.planRetryCount() === 1);
-  await planCard.getByRole('button', { name: '关闭', exact: true }).click();
-  await planCard.waitFor({ state: 'hidden' });
+  // Live SSE background planning: accepted quota progress, completion, and incomplete failures.
+  await assertImageQuotaPlanning(page);
 
   await page.reload();
   assert.equal(await page.evaluate(() => window.imageFixture.settings().activeOnlineChannelId), finalOnlineId);

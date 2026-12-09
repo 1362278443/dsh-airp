@@ -38,18 +38,18 @@ export function renderImageTemplate(
     .trim();
 }
 const emptyImageMacros: Record<string, string | number | boolean> = Object.freeze({
-  task: '', backend: '', maxImages: '',
+  task: '', backend: '', targetImageCount: '',
   isBackgroundPlan: false, isRewrite: false, isForeground: false,
   supportsCharacters: false, supportsNegative: false,
   story: '', rawStory: '', slot: '', prompt: '', negative: '', characters: '', instruction: '',
 });
-export function imageTaskMacros(input?: { task: ImageTaskKind; backend: ImageBackendKind; maxImages?: number; instruction?: string }): Record<string, string | number | boolean> {
+export function imageTaskMacros(input?: { task: ImageTaskKind; backend: ImageBackendKind; targetImageCount?: number; instruction?: string }): Record<string, string | number | boolean> {
   if (!input) return emptyImageMacros;
   return {
     ...emptyImageMacros,
     task: input.task,
     backend: input.backend,
-    maxImages: input.task === 'background-plan' ? input.maxImages ?? '' : 1,
+    targetImageCount: input.task === 'background-plan' ? input.targetImageCount ?? '' : 1,
     isBackgroundPlan: input.task === 'background-plan',
     isRewrite: input.task === 'rewrite-slot',
     isForeground: input.task === 'foreground',
@@ -149,7 +149,7 @@ export const DEFAULT_IMAGE_SETTINGS: ImageSettingsData = {
   recentAiFloors: 2,
   includeVariables: false,
   worldbookIds: [],
-  maxImagesPerFloor: 2,
+  targetImageCount: 2,
   referenceMode: 'auto',
   activeBackend: 'nai',
   nai: {

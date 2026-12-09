@@ -10,7 +10,7 @@ function stageLabel(plan?: ImagePlanProgress): string {
     case 'reasoning': return `正在思考构思${plan.reasoningChars ? ` · ${plan.reasoningChars} 字` : ''}`;
     case 'writing': return `正在输出构思${plan.textChars ? ` · ${plan.textChars} 字` : ''}`;
     case 'tool-calling':
-      return `正在生成${plan.activeTool === 'update_character_appearance' ? '角色外貌' : '画面提示词'}参数${plan.plannedSlots < plan.maxSlots ? `（第 ${plan.plannedSlots + 1}/${plan.maxSlots} 张）` : ''}…`;
+      return `正在生成${plan.activeTool === 'update_character_appearance' ? '角色外貌' : '画面提示词'}参数${plan.activeTool !== 'update_character_appearance' && plan.submittedImageCount < plan.targetImageCount ? `（第 ${plan.submittedImageCount + 1}/${plan.targetImageCount} 张）` : ''}…`;
     default: return '正在构思画面…';
   }
 }
@@ -34,10 +34,12 @@ export function ImagePlanCard({ controller, target, persistedError }: {
   const followStream = useRef({ reasoning: true, text: true });
   const plan = job?.plan;
   const trace = plan ?? result;
+  const submittedImageCount = plan?.submittedImageCount ?? result?.slotIds.length ?? 0;
+  const quotaLabel = trace?.targetImageCount !== undefined ? `已受理 ${submittedImageCount}/${trace.targetImageCount} 张` : '';
   const startedAt = job?.startedAt ?? result?.startedAt ?? trace?.events?.[0]?.at;
   const elapsedMs = job ? Math.max(0, now - job.startedAt) : result?.elapsedMs ??
     (result?.startedAt !== undefined ? Math.max(0, result.completedAt - result.startedAt) : undefined);
-  const outcome = result?.outcome ?? (result?.error ? 'error' : result?.slotIds.length ? 'planned' : result ? 'empty' : 'error');
+  const outcome = result?.outcome ?? 'error';
   const hasDetails = Boolean(trace?.events?.length || trace?.reasoningTail || trace?.textTail);
 
   useEffect(() => {
@@ -69,12 +71,10 @@ export function ImagePlanCard({ controller, target, persistedError }: {
 
   const elapsedLabel = result?.elapsedMs !== undefined ? `（${(result.elapsedMs / 1000).toFixed(1)}s）` : '';
   const summary = job ? stageLabel(plan) : result ?
-    outcome === 'error' ? `配图规划失败：${result.error ?? '未知错误'}` :
-    outcome === 'empty' ? `后台规划完成：本楼无需配图${elapsedLabel}` :
-    outcome === 'cancelled' ? '已取消配图规划' :
-    `配图规划完成：已提交 ${result.slotIds.length} 张${elapsedLabel}` : `配图规划失败：${persistedError}`;
-  const showDetails = Boolean(job || (result && (outcome === 'empty' || outcome === 'planned' || hasDetails || expanded)));
-  const slotCount = plan?.plannedSlots ?? result?.slotIds.length ?? 0;
+    outcome === 'error' ? `配图规划失败：${result.error ?? '未完成目标张数'}${quotaLabel ? `（${quotaLabel}）` : ''}` :
+    outcome === 'cancelled' ? `已取消配图规划${quotaLabel ? `（${quotaLabel}）` : ''}` :
+    `配图规划完成：已提交 ${result.slotIds.length}${result.targetImageCount !== undefined ? `/${result.targetImageCount}` : ''} 张${elapsedLabel}` : `配图规划失败：${persistedError}`;
+  const showDetails = Boolean(job || (result && (outcome === 'planned' || hasDetails || expanded)));
 
   return (
     <div
@@ -91,7 +91,7 @@ export function ImagePlanCard({ controller, target, persistedError }: {
             <>{outcome === 'error' && <StateDot state="error" size={8} />}<span>{summary}</span></>}
         </div>
         {job && <div className="airp-img-plan-meta">
-          {plan && plan.plannedSlots > 0 && <span>已规划 {plan.plannedSlots}/{plan.maxSlots} 张</span>}
+          {plan && <span>{quotaLabel}</span>}
           {plan && plan.appearanceOps > 0 && <span>外貌 +{plan.appearanceOps}</span>}
           <span>{Math.floor((elapsedMs ?? 0) / 1000)}s</span>
         </div>}
@@ -101,14 +101,14 @@ export function ImagePlanCard({ controller, target, persistedError }: {
           </Button>}
           {job ? <Button size="sm" variant="ghost" disabled={busy} onClick={() => void action(() => controller.cancelJob(job.key))}>取消</Button> : <>
             {outcome !== 'planned' && <Button size="sm" variant="outline" disabled={busy} onClick={() => void action(() => controller.planMessage(target))}>
-              {outcome === 'empty' ? '重新规划' : '重试'}
+              重试
             </Button>}
             <Button size="sm" variant="ghost" onClick={() => controller.dismissPlan(target, stamp)}>关闭</Button>
           </>}
         </div>
         {job && <div className="airp-img-status-track" aria-hidden="true">
-          {plan && plan.plannedSlots > 0 && plan.maxSlots > 0 ?
-            <div className="airp-img-status-fill" style={{ width: `${Math.min(100, plan.plannedSlots / plan.maxSlots * 100)}%` }} /> :
+          {plan && plan.submittedImageCount > 0 && plan.targetImageCount > 0 ?
+            <div className="airp-img-status-fill" style={{ width: `${Math.min(100, plan.submittedImageCount / plan.targetImageCount * 100)}%` }} /> :
             <div className="airp-img-status-fill airp-img-status-fill-indeterminate" />}
         </div>}
       </div>
@@ -118,7 +118,7 @@ export function ImagePlanCard({ controller, target, persistedError }: {
           <div><dt>预设名</dt><dd>{trace.presetName || '—'}</dd></div>
           <div><dt>模型</dt><dd>{trace.modelLabel || '—'}</dd></div>
           <div><dt>耗时</dt><dd>{elapsedMs !== undefined ? `${(elapsedMs / 1000).toFixed(1)}s` : '—'}</dd></div>
-          <div><dt>槽位计数</dt><dd>{slotCount}{plan?.maxSlots ? `/${plan.maxSlots}` : ''} 张</dd></div>
+          {trace.targetImageCount !== undefined && <div><dt>已受理张数</dt><dd>{submittedImageCount}/{trace.targetImageCount} 张</dd></div>}
           <div><dt>外貌变更计数</dt><dd>{trace.appearanceOps ?? 0}</dd></div>
         </dl>
         {!!trace.events?.length && <ol className="airp-img-plan-events" aria-label="规划事件">

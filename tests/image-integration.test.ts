@@ -70,7 +70,7 @@ const imagePresetPrompts = [
   { identifier: 'chatHistory', name: '聊天历史', role: 'system', marker: true },
   { identifier: 'target-story', name: '目标剧情正文', role: 'user', content: '{{#isBackgroundPlan}}<目标剧情正文>\n{{story}}\n</目标剧情正文>{{/isBackgroundPlan}}{{#isRewrite}}<目标剧情正文>\n{{story}}\n</目标剧情正文>\n<当前配图提示词>\n{{slot}}\n</当前配图提示词>{{/isRewrite}}' },
   { identifier: 'image-instruction', name: '生图补充要求', role: 'user', content: '{{#instruction}}<本次生图补充要求>\n{{instruction}}\n</本次生图补充要求>{{/instruction}}' },
-  { identifier: 'image-constraints', name: '生图运行约束', role: 'system', content: '<生图运行约束>\n本次最多生成 {{maxImages}} 张图片。\n</生图运行约束>' },
+  { identifier: 'image-constraints', name: '生图运行约束', role: 'system', content: '<生图运行约束>\n{{#isBackgroundPlan}}本次需要成功提交 {{targetImageCount}} 次 generate_image 调用。{{/isBackgroundPlan}}{{#isForeground}}本次最多生成 {{targetImageCount}} 张图片。{{/isForeground}}{{#isRewrite}}本次只重写 {{targetImageCount}} 张配图提示词。{{/isRewrite}}\n</生图运行约束>' },
 ];
 async function createImagePreset(
   storage: Storage,
@@ -115,16 +115,69 @@ async function fixture(plan: (input: AuxiliaryCompletionInput) => Promise<string
   return { ...f, images, target: { sessionId, messageId, candidateId }, close: async () => { await images.close(); await f.close(); } };
 }
 
+test('background quota continues after reasoning and appearance then stops the model before queued images finish', { timeout: 10_000 }, async testContext => {
+  const http = await endpoint(); http.delay();
+  let readPastTarget = false, stoppedRequest = false, planningSignal: AbortSignal | undefined;
+  const f = await nativeGeneration(async function* (options, round) {
+    if (round === 1) {
+      yield { type: 'reasoning-delta', index: 0, text: 'Choose illustrations after updating appearance.' };
+      yield { type: 'finish', reason: { kind: 'stop' } };
+    } else if (round === 2) {
+      yield { type: 'block-end', index: 0, block: { type: 'tool-call', id: ToolCallId('quota-appearance'), name: 'update_character_appearance', arguments: JSON.stringify({ op: 'new', name: 'Mira', fields: { hair: 'silver' } }) } };
+      yield { type: 'finish', reason: { kind: 'tool-calls' } };
+    } else if (round === 3) {
+      yield { type: 'block-end', index: 0, block: { type: 'tool-call', id: ToolCallId('quota-first'), name: 'generate_image', arguments: JSON.stringify({ prompt: 'silver hair at the door', paragraph: 'P1' }) } };
+      yield { type: 'finish', reason: { kind: 'tool-calls' } };
+    } else if (round === 4) {
+      try {
+        yield { type: 'block-end', index: 0, block: { type: 'tool-call', id: ToolCallId('quota-second'), name: 'generate_image', arguments: JSON.stringify({ prompt: 'silver hair in the garden', paragraph: 'P2' }) } };
+        readPastTarget = true;
+        yield { type: 'block-end', index: 1, block: { type: 'tool-call', id: ToolCallId('quota-too-late'), name: 'update_character_appearance', arguments: JSON.stringify({ op: 'set', name: 'Mira', fields: { eyes: 'late update' } }) } };
+        yield { type: 'finish', reason: { kind: 'tool-calls' } };
+      } finally { stoppedRequest = options.signal!.aborted; }
+    } else yield { type: 'finish', reason: { kind: 'stop' } };
+  }, undefined, { registerBridge: false });
+  const models = new ModelBridge(f.ctx);
+  const images = createImageService(f.storage, f.runner, { completeAuxiliary: input => { planningSignal = input.signal; return models.completeAuxiliary(input); }, listAvailableModels: async () => [], defaultSelection: () => f.view.session.model, onSessionMutated: () => {} });
+  const target = { sessionId: f.view.session.id, messageId: randomUUID(), candidateId: randomUUID() };
+  f.storage.insertMessage(target.sessionId, { id: target.messageId, sessionId: target.sessionId, position: 0, revision: 1, role: 'assistant', speaker: 'Mira', selectedCandidateId: target.candidateId, candidates: [{ id: target.candidateId, text: 'Mira opens the door.\n\nMira walks into the garden.', stateAfter: { values: { affinity: 20, nullable: null } }, worldInfoTiming: {}, source: 'model', createdAt: 1 }] });
+  const completed = Promise.withResolvers<RpcOperations['image.runtimeStatus']['result']['planResults'][number]>();
+  const unsubscribe = images.subscribe(target.sessionId, event => { if (event.type === 'plan-result' && event.result.messageId === target.messageId) completed.resolve(event.result); });
+  const onAbort = () => { http.release(); completed.reject(testContext.signal.reason); };
+  testContext.signal.addEventListener('abort', onAbort, { once: true });
+  try {
+    await configure(images, http.url, { targetImageCount: 2 });
+    await images.handle({ op: 'image.planMessage', ...target }, signal());
+    const result = await completed.promise;
+    assert.equal(result.outcome, 'planned');
+    assert.equal(result.slotIds.length, 2); assert.equal(result.targetImageCount, 2);
+    assert.equal(f.requests.length, 4); assert.equal(readPastTarget, false); assert.equal(stoppedRequest, true);
+    assert.equal(planningSignal!.aborted, false);
+    assert.deepEqual(slots(f.storage, target).map(slot => slot.status), ['pending', 'pending']);
+    const layers = await images.handle({ op: 'image.listAppearances', sessionId: target.sessionId }, signal()) as AppearanceLayers;
+    const appearance = deriveAppearances(layers.global, layers.baseline, layers.deltas.map(value => value.delta)).Mira;
+    assert.equal(appearance.fields.hair, 'silver'); assert.equal(appearance.fields.eyes, undefined);
+    await http.waitForRequests(1, images);
+    http.release(); await images.idle();
+    assert.deepEqual(slots(f.storage, target).map(slot => slot.status), ['ready', 'ready']);
+    assert.equal(http.requests.length, 2);
+  } finally { testContext.signal.removeEventListener('abort', onAbort); unsubscribe(); http.release(); await images.close(); await f.close(); await http.close(); }
+});
+
 for (const mode of ['manual', 'background'] as const) for (const count of [0, 2]) test(`${mode} accepts ${count} streamed tool calls and permits bounded manual replan`, async () => {
   const http = await endpoint(); let calls = 0;
   const f = await fixture(async input => { calls++; for (let index = 0; index < count; index++) await input.onToolCall?.('generate_image', { prompt: 'garden ' + calls + index, paragraph: 'P' + (index + 1) }); return ''; });
   try {
-    await configure(f.images, http.url, { maxImagesPerFloor: 2, autoMode: mode === 'background' ? 'background' : 'off' });
+    await configure(f.images, http.url, { targetImageCount: 2, autoMode: mode === 'background' ? 'background' : 'off' });
     if (mode === 'background') await f.images.onCandidateSettled(f.target.sessionId, f.target.messageId, f.target.candidateId);
     else await f.images.handle({ op: 'image.planMessage', ...f.target }, signal());
     await f.images.idle();
     assert.equal(slots(f.storage, f.target).length, count);
     assert.equal(http.requests.length, count);
+    const runtime = await f.images.handle({ op: 'image.runtimeStatus', sessionId: f.target.sessionId }, signal()) as ImageRuntimeStatus;
+    const result = runtime.planResults.find(value => value.messageId === f.target.messageId)!;
+    assert.equal(result.outcome, count === 2 ? 'planned' : 'error');
+    assert.equal(result.targetImageCount, 2);
     if (count) {
       const old = slots(f.storage, f.target).map(slot => slot.currentRenderId);
       http.delay(); await f.images.handle({ op: 'image.planMessage', ...f.target, instruction: 'Reselect scenes' }, signal());
@@ -171,7 +224,7 @@ test('foreground admission is queued immediately; late completion cannot replace
 test('foreground accepts one image per reply and rejects a concurrent second call before charging', async () => {
   const http = await endpoint(), f = await fixture();
   try {
-    await configure(f.images, http.url, { autoMode: 'foreground', maxImagesPerFloor: 8 });
+    await configure(f.images, http.url, { autoMode: 'foreground', targetImageCount: 8 });
     http.delay();
     const results = await Promise.allSettled([
       f.images.admitForegroundGenerateImage(f.target.sessionId, f.target.messageId, f.target.candidateId, 0, 'Mira opens the door.', { prompt: 'door' }),
@@ -333,7 +386,7 @@ test('native foreground tools survive mode changes and multiple native steps whi
   bridge = new HostNativeBridge(f.ctx, f.storage, f.sessions, generation, images);
   try {
     const mainPreset = await createImagePreset(f.storage, 'Ordinary Foreground Macros', [
-      { identifier: 'my-image-rules', name: 'Image rules', role: 'system', content: '{{#isForeground}}FOREGROUND={{task}};LIMIT={{maxImages}};NEG={{supportsNegative}};STORY={{story}}{{/isForeground}}' },
+      { identifier: 'my-image-rules', name: 'Image rules', role: 'system', content: '{{#isForeground}}FOREGROUND={{task}};LIMIT={{targetImageCount}};NEG={{supportsNegative}};STORY={{story}}{{/isForeground}}' },
       { identifier: 'chatHistory', name: 'History', role: 'system', marker: true },
     ]);
     const coreSettings = f.storage.getSettings();
@@ -662,13 +715,13 @@ test('planner compiles the bound AIRP preset with dynamic markers, excludes card
     assert.match(fgContext!.dynamicMarkers!.imageAppearances, /Mira/);
     assert.equal(fgContext!.imageMacros!.story, '');
     assert.equal(fgContext!.imageMacros!.instruction, '');
-    assert.equal(fgContext!.imageMacros!.maxImages, 1);
+    assert.equal(fgContext!.imageMacros!.targetImageCount, 1);
 
     const customPreset = await createImagePreset(f.storage, 'Custom Image Macros', [
       { identifier: 'imageAppearances', name: '形象档案', role: 'user', marker: true },
       { identifier: 'custom-story', name: '正文', role: 'user', content: '<story>{{story}}</story>' },
       { identifier: 'custom-demand', name: '要求', role: 'user', content: '<demand>{{instruction}}</demand>' },
-      { identifier: 'custom-mode', name: '模式', role: 'system', content: 'MODE={{task}};LIMIT={{maxImages}};NEG={{#supportsNegative}}yes{{/supportsNegative}}{{^supportsNegative}}no{{/supportsNegative}}' },
+      { identifier: 'custom-mode', name: '模式', role: 'system', content: 'MODE={{task}};LIMIT={{targetImageCount}};NEG={{#supportsNegative}}yes{{/supportsNegative}}{{^supportsNegative}}no{{/supportsNegative}}' },
     ]);
     await configure(f.images, http.url, {
       autoMode: 'foreground',
@@ -943,10 +996,10 @@ test('image paragraphs are numbered and anchored after prompt regexes remove hid
 
 test('background planner emits real-time stage telemetry, bounded tails, cancellation results, and serves SSE snapshot+deltas', async () => {
   const http = await endpoint();
-  let mode: 'planned' | 'empty' | 'cancel' = 'planned';
+  let mode: 'planned' | 'incomplete' | 'cancel' = 'planned';
   let cancelGate: PromiseWithResolvers<void> | undefined;
   const f = await fixture(async input => {
-    input.onProgress?.({ type: 'requesting' });
+    input.onProgress?.({ type: 'requesting', round: 1, maxRounds: 8 });
     if (mode === 'cancel') {
       input.onProgress?.({ type: 'reasoning-delta', text: 'Working before cancel...' });
       cancelGate = Promise.withResolvers<void>();
@@ -969,7 +1022,7 @@ test('background planner emits real-time stage telemetry, bounded tails, cancell
     return 'Drafting scene summary';
   });
   try {
-    await configure(f.images, http.url);
+    await configure(f.images, http.url, { targetImageCount: 1 });
     const events: ImageStreamEvent[] = [];
     const unsubscribe = f.images.subscribe(f.target.sessionId, event => events.push(event));
     try {
@@ -993,15 +1046,17 @@ test('background planner emits real-time stage telemetry, bounded tails, cancell
       assert.ok(planned.result.presetName);
       assert.ok(planned.result.modelLabel);
 
-      // 2. Empty outcome when planner chooses 0 images.
+      // A response without submissions cannot complete the target.
       events.length = 0;
-      mode = 'empty';
+      mode = 'incomplete';
       await f.images.handle({ op: 'image.planMessage', ...f.target }, signal());
       await f.images.idle();
-      const emptyResult = events.find(event => event.type === 'plan-result');
-      assert.ok(emptyResult && emptyResult.type === 'plan-result');
-      assert.equal(emptyResult.result.outcome, 'empty');
-      assert.equal(emptyResult.result.slotIds.length, 0);
+      const incomplete = events.find(event => event.type === 'plan-result');
+      assert.ok(incomplete && incomplete.type === 'plan-result');
+      assert.equal(incomplete.result.outcome, 'error');
+      assert.equal(incomplete.result.slotIds.length, 0);
+      assert.equal(incomplete.result.targetImageCount, 1);
+      assert.match(incomplete.result.error!, /未完成/);
 
       // 3. Real SSE route (/api/airp/image-events) sends snapshot first, streams live cancel + plan-result, and cleans up on abort.
       const registered = new Map<string, (request: Request) => Promise<Response>>();

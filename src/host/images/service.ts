@@ -283,7 +283,7 @@ export class ImageService {
       budget: this.options.resolveBudget ? await this.options.resolveBudget(selection, signal) : { contextTokens: 128_000, outputTokens: 0 },
       view: defaultView(),
       dynamicMarkers: { imageAppearances },
-      imageMacros: imageTaskMacros({ task: options.task, backend: settings.activeBackend, maxImages: settings.maxImagesPerFloor, instruction: imageInstruction }),
+      imageMacros: imageTaskMacros({ task: options.task, backend: settings.activeBackend, targetImageCount: settings.targetImageCount, instruction: imageInstruction }),
       imageTargetStory: {
         task: options.task,
         text: candidate.text,
@@ -299,7 +299,7 @@ export class ImageService {
       content: [{ type: 'text' as const, text: message.content }],
       ...(message.role === 'assistant' ? { source: { kind: 'model' as const, provider: selection.provider, model: selection.model } } : {}),
     })) as GenerateOptions['messages'];
-    return { sessionId: target.sessionId, selection, backend: settings.activeBackend, messages, text: compiled.imageTargetStory, maxImages: settings.maxImagesPerFloor, signal };
+    return { sessionId: target.sessionId, selection, backend: settings.activeBackend, messages, text: compiled.imageTargetStory, targetImageCount: settings.targetImageCount, signal };
   }
   private appearanceLayers(sessionId: string, target?: ImageMessageTarget): AppearanceLayers {
     const session = this.storage.getSession(sessionId);
@@ -318,17 +318,18 @@ export class ImageService {
     }
     return { global: {}, baseline, deltas };
   }
-  private async appendAppearance(target: ImageMessageTarget, op: CharAppearanceOp, settings: ImageSettingsData): Promise<void> {
+  private async appendAppearance(target: ImageMessageTarget, op: CharAppearanceOp, settings: ImageSettingsData): Promise<boolean> {
     const layers = this.appearanceLayers(target.sessionId, target);
     const entries = deriveAppearances(settings.globalAppearances, layers.baseline, layers.deltas.map(value => value.delta));
     const previous = Object.values(entries).find(entry => entry.name === op.name || entry.aliases?.includes(op.name));
-    if (previous?.locked) return;
+    if (previous?.locked) return false;
     if (op.op === 'new' && previous) throw new ContractError('角色外貌已经存在，请使用 set');
     if (op.op === 'set' && !previous) throw new ContractError('角色外貌不存在，请先使用 new');
     this.mutate(target, extra => {
       const delta = extra.airpCharChanges ? validateCharAppearanceFloorDelta(extra.airpCharChanges) : { v: 1 as const, ops: [] };
       return writeAppearanceDelta(extra, { ...delta, ops: [...delta.ops, op] });
     });
+    return true;
   }
   private referencesFor(target: ImageMessageTarget, slot: IllustrationSlot, settings: ImageSettingsData, sceneText?: string): ImageGenerateInput['referenceImages'] {
     if (settings.referenceMode === 'text') return [];
@@ -445,7 +446,7 @@ export class ImageService {
   private addSlot(target: ImageMessageTarget, args: GenerateImageArgs, anchor: ImageAnchor, settings: ImageSettingsData, replaceSlotId?: string): string {
     const { paragraph: _paragraph, ...prompt } = args, { sceneText, ...position } = anchor;
     const slots = this.slots(target), existing = slots.find(slot => slot.id === replaceSlotId);
-    if (!existing && slots.length >= settings.maxImagesPerFloor) throw new ContractError('本楼插图数量已达上限');
+    if (!existing && slots.length >= settings.targetImageCount) throw new ContractError('本楼插图数量已达上限');
     const slot: IllustrationSlot = { ...prompt, ...position, ...(existing?.negative !== undefined ? { negative: existing.negative } : {}), id: existing?.id ?? randomUUID(), status: 'pending', currentRenderId: existing?.currentRenderId ?? null, renders: existing?.renders ?? [] };
     const referenceImages = this.referencesFor(target, slot, settings, sceneText);
     if (existing) this.cancelJob(JSON.stringify([target.sessionId, target.messageId, target.candidateId, existing.id]));
@@ -467,7 +468,7 @@ export class ImageService {
     try { preset = this.activePreset(data); }
     catch (error) {
       const message = redactSecrets(error instanceof Error ? error.message : String(error), []);
-      this.recordPlanResult({ ...target, key, slotIds: [], completedAt: Date.now(), outcome: 'error', error: message });
+      this.recordPlanResult({ ...target, key, slotIds: [], targetImageCount: data.targetImageCount, completedAt: Date.now(), outcome: 'error', error: message });
       this.mutate(target, extra => ({ ...extra, airpImagePlan: { version, status: 'error', error: message } }));
       throw error;
     }
@@ -476,7 +477,7 @@ export class ImageService {
     const presetName = preset.name, modelLabel = selection ? selection.provider + '/' + selection.model : undefined;
     const startedAt = Date.now();
     const plan: ImagePlanProgress = {
-      stage: 'compiling', presetName, modelLabel, plannedSlots: 0, maxSlots: data.maxImagesPerFloor,
+      stage: 'compiling', presetName, modelLabel, submittedImageCount: 0, targetImageCount: data.targetImageCount,
       appearanceOps: 0, reasoningChars: 0, textChars: 0,
       events: [{ at: startedAt, kind: 'stage', summary: '正在编译预设「' + preset.name + '」与世界书' }],
     };
@@ -509,7 +510,7 @@ export class ImageService {
       if (!this.jobs.isCurrent(key, token)) return;
       if (event.type === 'requesting') {
         plan.stage = 'requesting'; delete plan.activeTool;
-        addEvent('stage', '已发送规划请求，等待模型响应');
+        addEvent('stage', `已发送第 ${event.round}/${event.maxRounds} 轮规划请求，等待模型响应`);
         publish(true);
       } else if (event.type === 'reasoning-delta' || event.type === 'text-delta') {
         const stage: ImagePlanStage = event.type === 'reasoning-delta' ? 'reasoning' : 'writing';
@@ -541,17 +542,22 @@ export class ImageService {
       let failure: string | undefined;
       try {
         await this.planner.planMessage(await this.context(target, data, signal, { task: 'background-plan', instruction }), (args, anchor) => {
-          if (!this.jobs.isCurrent(key, token)) return;
-          slotIds.push(this.addSlot(target, args, anchor, data, oldSlots[slotIds.length]?.id));
-          plan.plannedSlots = slotIds.length;
-          addEvent('slot', '已规划 P' + (anchor.paragraphIndex + 1) + ' 配图并提交生图队列');
+          if (!this.jobs.isCurrent(key, token)) throw new ContractError('规划任务已取消', 'cancelled');
+          const slotId = this.addSlot(target, args, anchor, data, oldSlots[slotIds.length]?.id);
+          slotIds.push(slotId);
+          plan.submittedImageCount = slotIds.length;
+          addEvent('slot', '已受理 P' + (anchor.paragraphIndex + 1) + ' 配图并提交生图队列');
           publish(true);
+          return { ok: true, slotId, status: 'queued' };
         }, async op => {
-          if (!this.jobs.isCurrent(key, token)) return;
-          await this.appendAppearance(target, op, data);
-          plan.appearanceOps++;
-          addEvent('appearance', (op.op === 'new' ? '新增' : '更新') + '角色外貌：' + op.name);
-          publish(true);
+          if (!this.jobs.isCurrent(key, token)) throw new ContractError('规划任务已取消', 'cancelled');
+          const applied = await this.appendAppearance(target, op, data);
+          if (applied) {
+            plan.appearanceOps++;
+            addEvent('appearance', (op.op === 'new' ? '新增' : '更新') + '角色外貌：' + op.name);
+            publish(true);
+          }
+          return { ok: true, applied, name: op.name };
         }, onProgress);
       } catch (error) { if (!signal.aborted) failure = redactSecrets(error instanceof Error ? error.message : String(error), []); }
       finally {
@@ -561,8 +567,8 @@ export class ImageService {
         if (this.jobs.isCurrent(key, token)) {
           try {
             this.recordPlanResult({
-              ...target, key, slotIds, startedAt, completedAt, elapsedMs,
-              outcome: failure ? 'error' : slotIds.length > 0 ? 'planned' : 'empty', presetName, modelLabel,
+              ...target, key, slotIds, targetImageCount: plan.targetImageCount, startedAt, completedAt, elapsedMs,
+              outcome: failure ? 'error' : 'planned', presetName, modelLabel,
               appearanceOps: plan.appearanceOps, reasoningChars: plan.reasoningChars, textChars: plan.textChars,
               ...(plan.reasoningTail ? { reasoningTail: plan.reasoningTail } : {}),
               ...(plan.textTail ? { textTail: plan.textTail } : {}), events: [...plan.events],
@@ -717,11 +723,11 @@ export class ImageService {
         if (ok && job?.kind === 'plan') {
           const completedAt = Date.now(), plan = job.plan;
           let slotIds: string[] = [];
-          try { slotIds = this.slots(job).slice(0, plan?.plannedSlots ?? 0).map(slot => slot.id); }
+          try { slotIds = this.slots(job).slice(0, plan?.submittedImageCount ?? 0).map(slot => slot.id); }
           catch (missing) { if (!(missing instanceof ContractError) || missing.code !== 'not-found') throw missing; }
           this.recordPlanResult({
             sessionId: job.sessionId, messageId: job.messageId, candidateId: job.candidateId,
-            key: job.key, slotIds, startedAt: job.startedAt, completedAt, elapsedMs: Math.max(0, completedAt - job.startedAt), outcome: 'cancelled',
+            key: job.key, slotIds, targetImageCount: plan!.targetImageCount, startedAt: job.startedAt, completedAt, elapsedMs: Math.max(0, completedAt - job.startedAt), outcome: 'cancelled',
             presetName: plan?.presetName, modelLabel: plan?.modelLabel, appearanceOps: plan?.appearanceOps,
             reasoningChars: plan?.reasoningChars, textChars: plan?.textChars,
             ...(plan?.reasoningTail ? { reasoningTail: plan.reasoningTail } : {}),

@@ -256,10 +256,11 @@ export interface CharacterVariablePreview {
 }
 export interface ImageMessageTarget { sessionId: string; messageId: string; candidateId: string }
 export interface ImageSlotTarget extends ImageMessageTarget { slotId: string }
-export type ImagePlanOutcome = 'planned' | 'empty' | 'error' | 'cancelled';
+export type ImagePlanOutcome = 'planned' | 'error' | 'cancelled';
 export interface ImagePlanResult extends ImageMessageTarget {
   key: string;
   slotIds: string[];
+  targetImageCount?: number;
   completedAt: number;
   startedAt?: number;
   elapsedMs?: number;

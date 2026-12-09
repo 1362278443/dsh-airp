@@ -339,7 +339,7 @@ function App() {
   ];
   const activePlanJob = state.jobs.find(item => item.kind === 'plan' && item.sessionId === target.sessionId && item.messageId === target.messageId && item.candidateId === target.candidateId);
   const activePlanResult = state.planResults.find(item => item.sessionId === target.sessionId && item.messageId === target.messageId && item.candidateId === target.candidateId);
-  const planOutcome = activePlanResult?.outcome ?? (activePlanResult?.error ? 'error' : activePlanResult?.slotIds.length ? 'planned' : 'empty');
+  const planOutcome = activePlanResult?.outcome;
   if (activePlanJob || (activePlanResult && !imageController.isPlanDismissed(target, activePlanResult.completedAt) &&
     (planOutcome !== 'planned' || state.expandedPlans.has(imageTargetKey(target))))) {
     blocks.push(planStatusBlock(target));

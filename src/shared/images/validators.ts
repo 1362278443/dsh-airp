@@ -133,7 +133,7 @@ export const validateImageSettingsData = objectOf<ImageSettingsData>({
   recentAiFloors: nonnegativeInteger,
   includeVariables: booleanValue,
   worldbookIds: arrayOf(nonemptyString),
-  maxImagesPerFloor: positiveInteger,
+  targetImageCount: positiveInteger,
   referenceMode: enumValue(['auto', 'text', 'reference']),
   activeBackend: imageBackendKindValue,
   promptPrefixPresets: arrayOf(validatePromptPrefixPreset),

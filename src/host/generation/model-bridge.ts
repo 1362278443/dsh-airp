@@ -225,39 +225,118 @@ export class ModelBridge {
     return groups.flat();
   }
   async completeAuxiliary(input: AuxiliaryCompletionInput): Promise<string> {
+    const planning = input.planning;
+    if (planning) input.signal.throwIfAborted();
     const info = await this.ctx.llm.resolveModelInfo(input.selection.provider, input.selection.model, input.signal);
     const effort = input.selection.reasoningEffort;
     const supportsEffort = effort !== undefined && info.reasoning?.efforts.some(value => value.id === effort);
+    const maxRounds = planning ? 8 : 1;
+    let messages = input.messages;
     let text = '';
-    const completedCalls = new Set<string>();
-    const toolNames = new Map<number, string>();
-    input.onProgress?.({ type: 'requesting' });
-    for await (const chunk of this.ctx.llm.stream({
-      provider: input.selection.provider, model: input.selection.model,
-      sessionId: SessionId('dsh-airp-image-planner:' + input.sessionId), purpose: input.purpose ?? 'dsh-airp-image-plan',
-      ...(input.system ? { system: input.system } : {}), messages: input.messages, tools: input.tools, signal: input.signal,
-      ...(supportsEffort ? { reasoningEffort: ReasoningEffortId(effort!) } : {}),
-    })) {
-      if (chunk.type === 'reasoning-delta') input.onProgress?.({ type: 'reasoning-delta', text: chunk.text });
-      else if (chunk.type === 'text-delta') {
-        text += chunk.text;
-        input.onProgress?.({ type: 'text-delta', text: chunk.text });
-      } else if (chunk.type === 'block-start' && chunk.blockType === 'tool-call') {
-        toolNames.delete(chunk.index);
-        input.onProgress?.({ type: 'tool-call-start' });
-      } else if (chunk.type === 'tool-call-delta') {
-        if (chunk.name) toolNames.set(chunk.index, chunk.name);
-        input.onProgress?.({ type: 'tool-call-delta', name: chunk.name ?? toolNames.get(chunk.index), text: chunk.argumentsDelta });
-      } else if (chunk.type === 'block-end' && chunk.block.type === 'tool-call' && !completedCalls.has(chunk.block.id)) {
-        completedCalls.add(chunk.block.id);
-        toolNames.delete(chunk.index);
-        input.onProgress?.({ type: 'tool-call-end', name: chunk.block.name });
-        await input.onToolCall?.(chunk.block.name, JSON.parse(chunk.block.arguments));
+    for (let round = 1; round <= maxRounds; round++) {
+      const assembler = planning ? new BlockAssembler() : undefined;
+      const completedCalls = new Set<string>();
+      const closedBlocks = planning ? new Set<number>() : undefined;
+      const openToolCalls = planning ? new Set<number>() : undefined;
+      const toolNames = new Map<number, string>();
+      const toolResults: DshMessage[] = [];
+      const requestController = planning ? new AbortController() : undefined;
+      const signal = requestController ? AbortSignal.any([input.signal, requestController.signal]) : input.signal;
+      let quotaStop: DOMException | undefined;
+      let finished = false;
+      input.onProgress?.({ type: 'requesting', round, maxRounds });
+      try {
+        if (planning) input.signal.throwIfAborted();
+        for await (const chunk of this.ctx.llm.stream({
+          provider: input.selection.provider, model: input.selection.model,
+          sessionId: SessionId('dsh-airp-image-planner:' + input.sessionId), purpose: input.purpose ?? 'dsh-airp-image-plan',
+          ...(input.system ? { system: input.system } : {}), messages, tools: input.tools, signal,
+          ...(supportsEffort ? { reasoningEffort: ReasoningEffortId(effort!) } : {}),
+        })) {
+          if (planning) input.signal.throwIfAborted();
+          if (chunk.type === 'block-end' && closedBlocks?.has(chunk.index)) continue;
+          assembler?.push(chunk);
+          if (chunk.type === 'block-end') {
+            closedBlocks?.add(chunk.index);
+            openToolCalls?.delete(chunk.index);
+          }
+          if (chunk.type === 'reasoning-delta') input.onProgress?.({ type: 'reasoning-delta', text: chunk.text });
+          else if (chunk.type === 'text-delta') {
+            text += chunk.text;
+            input.onProgress?.({ type: 'text-delta', text: chunk.text });
+          } else if (chunk.type === 'block-start' && chunk.blockType === 'tool-call') {
+            if (!closedBlocks?.has(chunk.index)) openToolCalls?.add(chunk.index);
+            toolNames.delete(chunk.index);
+            input.onProgress?.({ type: 'tool-call-start' });
+          } else if (chunk.type === 'tool-call-delta') {
+            if (!closedBlocks?.has(chunk.index)) openToolCalls?.add(chunk.index);
+            if (chunk.name) toolNames.set(chunk.index, chunk.name);
+            input.onProgress?.({ type: 'tool-call-delta', name: chunk.name ?? toolNames.get(chunk.index), text: chunk.argumentsDelta });
+          } else if (chunk.type === 'block-end' && chunk.block.type === 'tool-call' && !completedCalls.has(chunk.block.id)) {
+            completedCalls.add(chunk.block.id);
+            toolNames.delete(chunk.index);
+            input.onProgress?.({ type: 'tool-call-end', name: chunk.block.name });
+            if (!planning) {
+              await input.onToolCall?.(chunk.block.name, JSON.parse(chunk.block.arguments));
+              continue;
+            }
+            let args: unknown;
+            let result: JsonObject | undefined;
+            try {
+              args = JSON.parse(chunk.block.arguments);
+            } catch (error) {
+              if (!(error instanceof SyntaxError)) throw error;
+              result = { ok: false, error: { code: 'invalid-request', message: error.message } };
+            }
+            if (result === undefined) {
+              if (!input.onToolCall) throw new ContractError('规划工具处理器不可用', 'model-error');
+              try {
+                result = await input.onToolCall(chunk.block.name, args);
+              } catch (error) {
+                if (!(error instanceof ContractError) || error.code !== 'invalid-request') throw error;
+                result = { ok: false, error: { code: error.code, message: error.message } };
+              }
+            }
+            input.signal.throwIfAborted();
+            if (planning.submittedImageCount() >= planning.targetImageCount) {
+              quotaStop = new DOMException('图片提交目标已完成', 'AbortError');
+              requestController!.abort(quotaStop);
+              break;
+            }
+            toolResults.push(createToolResultMessage({
+              callId: chunk.block.id,
+              content: [{ type: 'text', text: JSON.stringify(result) }],
+              isError: result.ok === false,
+            }));
+          } else if (chunk.type === 'finish') {
+            finished = true;
+            if (chunk.reason.kind === 'error' || chunk.reason.kind === 'aborted')
+              throw new ContractError(chunk.reason.failure.message, chunk.reason.kind === 'aborted' ? 'cancelled' : 'model-error');
+            if (planning && chunk.reason.kind === 'max-tokens')
+              throw new ContractError(`图片规划输出被截断：已受理 ${planning.submittedImageCount()}/${planning.targetImageCount} 张图片`, 'model-error');
+          }
+        }
+      } catch (error) {
+        if (planning) input.signal.throwIfAborted();
+        // Closing the iterator may reject after our request-only abort. Other cleanup failures remain failures.
+        if (!(quotaStop && (error === quotaStop || (error instanceof Error && error.name === 'AbortError')))) throw error;
       }
-      else if (chunk.type === 'finish' && (chunk.reason.kind === 'error' || chunk.reason.kind === 'aborted'))
-        throw new ContractError(chunk.reason.failure.message, chunk.reason.kind === 'aborted' ? 'cancelled' : 'model-error');
+      if (planning) input.signal.throwIfAborted();
+      if (quotaStop || !planning) return text;
+      if (!finished || openToolCalls!.size)
+        throw new ContractError(`图片规划流未完整结束：已受理 ${planning.submittedImageCount()}/${planning.targetImageCount} 张图片`, 'model-error');
+      if (round === maxRounds) break;
+      messages = [
+        ...messages,
+        assembler!.message({ provider: input.selection.provider, model: input.selection.model, replayState: assembler!.replayState }),
+        ...toolResults,
+      ];
+      if (!completedCalls.size) messages.push(createUserMessage({
+        content: [{ type: 'text', text: `已受理 ${planning.submittedImageCount()}/${planning.targetImageCount} 张图片，请按预设完成剩余配图。` }],
+        source: { kind: 'user' },
+      }));
     }
-    return text;
+    throw new ContractError(`图片规划未完成：${maxRounds} 轮后已受理 ${planning!.submittedImageCount()}/${planning!.targetImageCount} 张图片`, 'model-error');
   }
   defaultSelection(): ModelSelection {
     try {

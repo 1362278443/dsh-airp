@@ -46,12 +46,12 @@ function rule(changes: Partial<RegexRule>): RegexRule {
 
 for (const task of ['background-plan', 'rewrite-slot', 'foreground'] as const) test(`ordinary image macros expose ${task} data without evaluating injected text`, async () => {
   const value = input();
-  value.imageMacros = imageTaskMacros({ task, backend: 'nai', maxImages: 5, instruction: '  Focus {{setvar::instructionLeak::yes}}  ' });
+  value.imageMacros = imageTaskMacros({ task, backend: 'nai', targetImageCount: 5, instruction: '  Focus {{setvar::instructionLeak::yes}}  ' });
   const existingSlot = { prompt: 'silver hair', negative: 'fog', characters: [{ name: 'Mira', prompt: 'silver hair' }] };
   if (task !== 'foreground') value.imageTargetStory = { task, text: 'DROP\n\nblue harbor {{setvar::storyLeak::yes}}', ...(task === 'rewrite-slot' ? { slot: existingSlot } : {}) };
   value.settings.data.globalRegex = [rule({ findRegex: 'DROP', replaceString: '', placement: [2], promptOnly: true }), rule({ promptOnly: true })];
   setPrompts(value, [
-    { identifier: 'my-mode', role: 'system', content: '{{char}}: {{task}}/{{backend}}/{{maxImages}}/{{supportsCharacters}}/{{supportsNegative}}' },
+    { identifier: 'my-mode', role: 'system', content: '{{char}}: {{task}}/{{backend}}/{{targetImageCount}}/{{supportsCharacters}}/{{supportsNegative}}' },
     { identifier: 'my-story', role: 'user', content: 'STORY={{story}};RAW={{rawStory}}' },
     { identifier: 'my-edit', role: 'user', content: '{{#isRewrite}}PROMPT={{prompt}};NEG={{negative}};CHARS={{characters}};SLOT={{slot}}{{/isRewrite}}{{^isRewrite}}not-rewriting{{/isRewrite}}' },
     { identifier: 'my-instruction', role: 'system', content: '{{#instruction}}{{instruction}}{{/instruction}}{{#supportsNegative}}{{setvar::wrongBranch::yes}}{{/supportsNegative}}' },
@@ -72,7 +72,7 @@ for (const task of ['background-plan', 'rewrite-slot', 'foreground'] as const) t
 test('ordinary image macro conditions stay silent when image generation is disabled', async () => {
   const value = input();
   setPrompts(value, [
-    { identifier: 'plain', role: 'system', content: '{{char}} {{#task}}image {{maxImages}}{{/task}}{{#isForeground}}{{setvar::disabledLeak::yes}}{{/isForeground}}{{^isForeground}}ordinary chat{{/isForeground}}' },
+    { identifier: 'plain', role: 'system', content: '{{char}} {{#task}}image {{targetImageCount}}{{/task}}{{#isForeground}}{{setvar::disabledLeak::yes}}{{/isForeground}}{{^isForeground}}ordinary chat{{/isForeground}}' },
   ]);
   const result = await compile(value);
   assert.deepEqual(result.chatml, [{ role: 'system', content: 'Mira ordinary chat' }]);
