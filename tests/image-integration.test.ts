@@ -18,12 +18,12 @@ import { HostNativeBridge } from '../src/host/bridge/native-bridge.js';
 import { ModelBridge } from '../src/host/generation/model-bridge.js';
 import { selectedCandidate } from '../src/shared/core/message.js';
 import { defaultView } from '../src/host/runtime/sessions.js';
-import { validateIllustrationSlot } from '../src/shared/images/index.js';
+import { validateIllustrationSlot, validateCharAppearanceFloorDelta } from '../src/shared/images/index.js';
 import type { IllustrationSlot, ImageSettingsData } from '../src/shared/images/index.js';
 import { deriveAppearances } from '../src/shared/images/index.js';
 import { CompatRunner } from '../src/host/runtime/compat-runner.js';
 import type { CompatOperation, CompileInput, CompileResult } from '../src/shared/core/compat.js';
-import type { EvaluationStamp } from '../src/shared/core/model.js';
+import { jsonObject, type EvaluationStamp } from '../src/shared/core/model.js';
 import { Generation } from '../src/host/generation/generation.js';
 import { fixture as spresetFixture, toolCode } from './helpers/spreset-fixture.js';
 import type { AuxiliaryCompletionInput } from '../src/host/images/planner.js';
@@ -230,11 +230,62 @@ test('manual baseline edits and promotion remove obsolete floor deltas while pre
     f.storage.updateCandidateImageExtra(f.target.sessionId, f.target.messageId, f.target.candidateId, extra => ({ ...extra, airpCharChanges: { v: 1, ops: [{ op: 'new', name: 'Mira', fields: { hair: 'black' }, createdAt: 1 }, { op: 'set', name: 'Mira', fields: { hair: 'red' }, createdAt: 2 }] } }));
     await f.images.handle({ op: 'image.saveAppearance', sessionId: f.target.sessionId, entry: { name: 'Mira', fields: { hair: 'blue' }, scope: 'session', updatedAt: 1 } }, signal());
     let layers = await f.images.handle({ op: 'image.listAppearances', sessionId: f.target.sessionId }, signal()) as AppearanceLayers;
-    assert.equal(layers.baseline.entries.Mira.fields.hair, 'blue'); assert.equal(layers.deltas.flatMap(value => value.delta.ops).length, 0);
+    assert.equal(layers.baseline.entries.Mira.fields.hair, 'blue'); assert.deepEqual(layers.deltas, []);
+    assert.equal(Object.hasOwn(selectedCandidate(f.storage.getMessage(f.target.sessionId, f.target.messageId)).extra!, 'airpCharChanges'), false);
     await f.images.handle({ op: 'image.promoteAppearance', sessionId: f.target.sessionId, name: 'Mira' }, signal());
     layers = await f.images.handle({ op: 'image.listAppearances', sessionId: f.target.sessionId }, signal()) as AppearanceLayers;
     assert.equal(layers.global.Mira.locked, true); assert.equal(layers.baseline.entries.Mira, undefined);
   } finally { await f.close(); }
+});
+
+for (const kind of ['persisted', 'live'] as const) for (const action of ['rollback', 'save', 'promote'] as const) test(`appearance ${action} removes empty ${kind} records while retaining other metadata and operations`, async () => {
+  const f = await settlementFixture();
+  const images = createImageService(f.storage, f.runner, { completeAuxiliary: async () => '', listAvailableModels: async () => [], defaultSelection: () => f.view.session.model, onSessionMutated: () => {} });
+  try {
+    const sessionId = f.view.session.id;
+    const target = { sessionId, messageId: kind === 'live' ? randomUUID() : f.priorId, candidateId: kind === 'live' ? randomUUID() : f.priorCandidateId };
+    const current = await images.settings.getRedactedSettings();
+    await images.settings.saveSettings({ ...current, data: { ...current.data, enabled: true, autoMode: 'foreground' } });
+    f.storage.updateSessionCharTags(sessionId, { v: 1, entries: {
+      Mira: { name: 'Mira', fields: { hair: 'black' }, scope: 'session', locked: false, updatedAt: 1 },
+      Bob: { name: 'Bob', fields: { outfit: 'blue coat' }, scope: 'session', locked: false, updatedAt: 1 },
+    } });
+    f.run.working.save(() => {
+      f.run.working.checkpoint.body.text = 'accepted';
+      f.run.working.checkpoint.body.finalized = true;
+      if (kind === 'live') f.run.working.checkpoint.settlement = { messageId: target.messageId, candidateId: target.candidateId, status: 'completed', committed: false };
+    });
+    const preserved = { airpImages: [], otherMetadata: { value: 'keep' } };
+    if (kind === 'live') {
+      const attempt = f.storage.getAttempt(sessionId)!;
+      attempt.execution!.foregroundImageExtra = preserved;
+      f.storage.saveAttempt(attempt);
+    } else f.storage.updateCandidateImageExtra(sessionId, target.messageId, target.candidateId, () => preserved);
+    const readExtra = () => jsonObject(kind === 'live' ? f.storage.getAttempt(sessionId)!.execution!.foregroundImageExtra : selectedCandidate(f.storage.getMessage(sessionId, target.messageId)).extra);
+    await images.admitForegroundAppearance(target, { op: 'set', name: 'Mira', fields: { hair: 'red' } });
+    await images.admitForegroundAppearance(target, { op: 'set', name: 'Bob', fields: { outfit: 'white coat' } });
+    const remove = async (name: string) => {
+      if (action === 'rollback') await images.handle({ op: 'image.rollbackAppearance', ...target, opIndex: 0 }, signal());
+      else if (action === 'save') await images.handle({ op: 'image.saveAppearance', sessionId, entry: { name, fields: { hair: 'manual' }, scope: 'session', updatedAt: 2 } }, signal());
+      else await images.handle({ op: 'image.promoteAppearance', sessionId, name }, signal());
+    };
+    await remove('Mira');
+    const partial = readExtra();
+    assert.deepEqual(validateCharAppearanceFloorDelta(partial.airpCharChanges).ops.map(op => ({ name: op.name, fields: op.fields })), [{ name: 'Bob', fields: { outfit: 'white coat' } }]);
+    assert.deepEqual(partial.airpImages, preserved.airpImages);
+    assert.deepEqual(partial.otherMetadata, preserved.otherMetadata);
+    await remove('Bob');
+    assert.equal(Object.hasOwn(readExtra(), 'airpCharChanges'), false);
+    assert.deepEqual(readExtra(), preserved);
+    await f.generation.settle(f.run.attempt, f.event(), 'completed');
+    if (kind === 'live') assert.deepEqual(selectedCandidate(f.storage.getLastMessage(sessionId)!).extra, preserved);
+    if (action === 'save') {
+      const layers = await images.handle({ op: 'image.listAppearances', sessionId }, signal()) as AppearanceLayers;
+      assert.equal(layers.baseline.entries.Mira.fields.hair, 'manual');
+      assert.equal(layers.baseline.entries.Bob.fields.hair, 'manual');
+    }
+    if (action === 'promote') assert.equal((await images.settings.getRedactedSettings()).data.globalAppearances.Bob.locked, true);
+  } finally { await images.close(); await f.close(); }
 });
 
 test('reference extraction uses genuine attachment and returns only declared draft fields', async () => {

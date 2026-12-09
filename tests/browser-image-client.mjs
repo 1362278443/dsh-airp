@@ -129,14 +129,45 @@ async function assertMixedPlacement(page) {
 }
 
 const placementOnly = process.argv.includes('--placement-only');
+const appearanceDeltasOnly = process.argv.includes('--appearance-deltas-only');
 const browser = await chromium.launch({ headless: true });
 try {
   const page = await browser.newPage({ viewport: { width: 1180, height: 920 } });
   const errors = [];
   page.on('pageerror', error => errors.push(error.message));
-  await page.goto(`http://127.0.0.1:${server.address().port}`);
+  await page.goto(`http://127.0.0.1:${server.address().port}${appearanceDeltasOnly ? '/?appearance-deltas=empty' : ''}`);
 
-  if (placementOnly) {
+  if (appearanceDeltasOnly) {
+    const panel = page.locator('#appearance-sidebar');
+    await panel.getByText('剧情换装与外观变化（0）', { exact: true }).waitFor();
+    assert.equal(await panel.getByText('第 1 处剧情变化', { exact: true }).count(), 0);
+    await panel.getByText('对话推进过程中发生的新角色登场或换装记录会显示在这里。', { exact: true }).waitFor();
+    for (const mode of ['changed', 'mixed']) {
+      await page.goto(`http://127.0.0.1:${server.address().port}/?appearance-deltas=${mode}`);
+      await panel.getByText('剧情换装与外观变化（1）', { exact: true }).waitFor();
+      const items = panel.locator('.airp-studio-delta-item');
+      assert.equal(await items.count(), 2);
+      assert.equal(await panel.getByText('第 2 处剧情变化', { exact: true }).count(), 0);
+      await items.first().getByText('剧情变化角色', { exact: true }).waitFor();
+      await items.first().getByText('首次登场', { exact: true }).waitFor();
+      await items.first().getByText('银色长发', { exact: true }).waitFor();
+      await items.first().getByText('蓝色外套', { exact: true }).waitFor();
+      await items.last().getByText('外观更新', { exact: true }).waitFor();
+      await items.last().getByText('红色短发', { exact: true }).waitFor();
+      await items.last().getByText('白色长裙', { exact: true }).waitFor();
+      const changes = panel.locator('.airp-studio-collapsible-group').filter({ has: page.getByText('剧情换装与外观变化（1）', { exact: true }) });
+      for (const width of [1180, 390]) {
+        await page.setViewportSize({ width, height: 920 });
+        await changes.scrollIntoViewIfNeeded();
+        assert.ok(await changes.evaluate(node => node.scrollWidth <= node.clientWidth + 1), `appearance details fit width ${width}`);
+      }
+      await page.setViewportSize({ width: 1180, height: 920 });
+      if (process.env.AIRP_IMAGE_SCREENSHOT) await changes.screenshot({ path: process.env.AIRP_IMAGE_SCREENSHOT });
+    }
+    assert.deepEqual(errors, []);
+    await page.evaluate(() => window.imageFixture.dispose());
+    console.log('Empty appearance deltas are hidden; character creation and changed hair/outfit details remain visible');
+  } else if (placementOnly) {
     await page.locator('#message [data-image-slot="slot"] [role="status"]').filter({ hasText: '正在生成' }).waitFor();
     await page.evaluate(() => window.imageFixture.complete());
     await page.waitForFunction(() => document.querySelector('#message [data-image-status="ready"] img')?.naturalWidth === 832);

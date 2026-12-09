@@ -13,7 +13,7 @@ import {
   validateGenerateImageArgs, validateIllustrationSlot, validateCharAppearanceFloorDelta,
   validateSessionCharAppearanceBaseline, validateUpdateAppearanceArgs, validateImageSettingsData, validateGlobalCharacterAppearanceEntry,
 } from '../../shared/images/index.js';
-import type { CharacterAppearanceEntry, CharAppearanceOp, GenerateImageArgs, IllustrationSlot, ImageBackendKind, ImageJobStatus, ImagePlanEvent, ImagePlanProgress, ImagePlanStage, ImageSettingsData } from '../../shared/images/index.js';
+import type { CharacterAppearanceEntry, CharAppearanceFloorDelta, CharAppearanceOp, GenerateImageArgs, IllustrationSlot, ImageBackendKind, ImageJobStatus, ImagePlanEvent, ImagePlanProgress, ImagePlanStage, ImageSettingsData } from '../../shared/images/index.js';
 import { Storage } from '../storage/storage.js';
 import { defaultView, evaluationStamp, projectMessages } from '../runtime/sessions.js';
 import { contentHash, RevisionConflict } from '../storage/file-json.js';
@@ -46,6 +46,12 @@ export interface ImageServiceOptions {
 }
 export interface ForegroundImageConfiguration { backend: ImageBackendKind }
 interface PersistedImageTask { target: ImageSlotTarget; settings: ImageSettingsData; promptHash: string; remoteTaskId?: string }
+function writeAppearanceDelta(extra: JsonObject, delta: CharAppearanceFloorDelta): JsonObject {
+  if (delta.ops.length) extra.airpCharChanges = jsonObject(delta);
+  else delete extra.airpCharChanges;
+  return extra;
+}
+
 export class ImageService {
   readonly credentials: CredentialStore;
   readonly settings: ImageSettingsStore;
@@ -322,7 +328,7 @@ export class ImageService {
     if (op.op === 'set' && !previous) throw new ContractError('角色外貌不存在，请先使用 new');
     this.mutate(target, extra => {
       const delta = extra.airpCharChanges ? validateCharAppearanceFloorDelta(extra.airpCharChanges) : { v: 1 as const, ops: [] };
-      return { ...extra, airpCharChanges: jsonObject({ ...delta, ops: [...delta.ops, op] }) };
+      return writeAppearanceDelta(extra, { ...delta, ops: [...delta.ops, op] });
     });
   }
   private referencesFor(target: ImageMessageTarget, slot: IllustrationSlot, settings: ImageSettingsData, sceneText?: string): ImageGenerateInput['referenceImages'] {
@@ -616,13 +622,13 @@ export class ImageService {
         if (!candidate.extra?.airpCharChanges) continue;
         const delta = validateCharAppearanceFloorDelta(candidate.extra.airpCharChanges);
         if (!delta.ops.some(op => names.has(op.name))) continue;
-        this.mutate({ sessionId, messageId: message.id, candidateId: candidate.id }, extra => ({ ...extra, airpCharChanges: jsonObject({ ...delta, ops: delta.ops.filter(op => !names.has(op.name)) }) }));
+        this.mutate({ sessionId, messageId: message.id, candidateId: candidate.id }, extra => writeAppearanceDelta(extra, { ...delta, ops: delta.ops.filter(op => !names.has(op.name)) }));
       }
     }
     const attempt = this.storage.getAttempt(sessionId), identity = attempt?.execution?.settlement;
     if (attempt?.status === 'running' && identity && typeof identity === 'object' && !Array.isArray(identity) && typeof identity.messageId === 'string' && typeof identity.candidateId === 'string') {
       const target = { sessionId, messageId: identity.messageId, candidateId: identity.candidateId }, extra = this.extra(target);
-      if (extra.airpCharChanges) this.mutate(target, value => { const delta = validateCharAppearanceFloorDelta(value.airpCharChanges); return { ...value, airpCharChanges: jsonObject({ ...delta, ops: delta.ops.filter(op => !names.has(op.name)) }) }; });
+      if (extra.airpCharChanges) this.mutate(target, value => { const delta = validateCharAppearanceFloorDelta(value.airpCharChanges); return writeAppearanceDelta(value, { ...delta, ops: delta.ops.filter(op => !names.has(op.name)) }); });
     }
   }
   private runtimeStatus(sessionId?: string): ImageRuntimeStatus {
@@ -753,7 +759,7 @@ export class ImageService {
         else { const current = await this.settings.getRedactedSettings(); delete current.data.globalAppearances[rpc.name]; await this.settings.saveSettings(current); }
         return { ok: true };
       }
-      case 'image.rollbackAppearance': { this.mutate(rpc, extra => { const delta = validateCharAppearanceFloorDelta(extra.airpCharChanges); if (!delta.ops[rpc.opIndex]) throw new ContractError('外貌操作不存在', 'not-found'); delta.ops.splice(rpc.opIndex, 1); return { ...extra, airpCharChanges: jsonObject(delta) }; }); return { ok: true }; }
+      case 'image.rollbackAppearance': { this.mutate(rpc, extra => { const delta = validateCharAppearanceFloorDelta(extra.airpCharChanges); if (!delta.ops[rpc.opIndex]) throw new ContractError('外貌操作不存在', 'not-found'); delta.ops.splice(rpc.opIndex, 1); return writeAppearanceDelta(extra, delta); }); return { ok: true }; }
       case 'image.promoteAppearance': {
         const current = await this.settings.getRedactedSettings(), layers = this.appearanceLayers(rpc.sessionId);
         const entries = Object.values(deriveAppearances(current.data.globalAppearances, layers.baseline, layers.deltas.map(value => value.delta)));

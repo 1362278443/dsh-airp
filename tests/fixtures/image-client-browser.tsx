@@ -10,7 +10,7 @@ import { NativeMessageContent } from '../../src/client/chat/NativeMessageContent
 import { NativeMessageImages } from '../../src/client/images/NativeMessageImages.js';
 import { ImageStudioPage } from '../../src/client/images/ImageStudioPage.js';
 import { AppearancePanel } from '../../src/client/images/AppearancePanel.js';
-import { ImageController, imageTargetKey, useImageState, type ImageRpc } from '../../src/client/images/image-controller.js';
+import { ImageController, imageTargetKey, useImageState, type AppearanceDelta, type ImageRpc } from '../../src/client/images/image-controller.js';
 import { planStatusBlock, projectIllustrations } from '../../src/client/images/image-projection.js';
 import { DEFAULT_IMAGE_SETTINGS, IMAGE_MARKER_GROUP } from '../../src/shared/images/tool-schema.js';
 import type {
@@ -72,6 +72,17 @@ const fixtureReference: ReferenceImageEntry = {
   id: 'fixture-reference', name: '参考图角色', group: '', tags: [], mediaType: 'image/png', bytes: 68, createdAt: 1,
 };
 const latentSettingsOnly = new URLSearchParams(window.location.search).has('latent-settings');
+const appearanceDeltaMode = new URLSearchParams(window.location.search).get('appearance-deltas');
+const appearanceDeltas: AppearanceDelta[] = [];
+if (appearanceDeltaMode === 'empty' || appearanceDeltaMode === 'mixed') {
+  appearanceDeltas.push({ messageId: 'cleared-floor', candidateId: 'cleared-candidate', delta: { v: 1, ops: [] } });
+}
+if (appearanceDeltaMode === 'changed' || appearanceDeltaMode === 'mixed') {
+  appearanceDeltas.push({ messageId: 'changed-floor', candidateId: 'changed-candidate', delta: { v: 1, ops: [
+    { op: 'new', name: '剧情变化角色', fields: { hair: '银色长发', outfit: '蓝色外套' }, createdAt: 1 },
+    { op: 'set', name: '剧情变化角色', fields: { hair: '红色短发', outfit: '白色长裙' }, createdAt: 2 },
+  ] } });
+}
 let latentKey = localStorage.getItem('image-client-latent-key') ?? '';
 const savedSettings = localStorage.getItem('image-client-settings');
 let settings: ImageSettingsData = savedSettings ? JSON.parse(savedSettings) : {
@@ -185,7 +196,7 @@ const rpc: ImageRpc = async (op, input) => {
       galleryDeleted = true;
       return { deleted: [renderId] } as never;
     case 'image.listAppearances':
-      return { global: structuredClone(settings.globalAppearances), baseline: structuredClone(appearanceBaseline), deltas: [] } as never;
+      return { global: structuredClone(settings.globalAppearances), baseline: structuredClone(appearanceBaseline), deltas: structuredClone(appearanceDeltas) } as never;
     case 'image.listReferences':
       return { references: [fixtureReference] } as never;
     case 'image.extractAppearanceFromReference':

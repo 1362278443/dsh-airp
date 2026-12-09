@@ -727,7 +727,7 @@ export function AppearancePanel({
         : {},
     [layers],
   );
-  const deltas = layers?.deltas ?? [];
+  const deltas = useMemo(() => layers?.deltas.filter(floor => floor.delta.ops.length > 0) ?? [], [layers]);
 
   const toggleGlobal = (entry: GlobalCharacterAppearanceEntry, enabled: boolean) => {
     void runAction(async () => {
