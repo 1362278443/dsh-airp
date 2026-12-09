@@ -205,8 +205,8 @@ test('Latent accepts boundary values, omits random seed and legacy fields, and u
   } finally { await http.dispose(); }
 });
 
-test('Latent quota and queue errors preserve retry details, redact keys and do not resubmit', async () => {
-  for (const [status, code] of [[429, 'quota_exhausted'], [503, 'queue_full']] as const) {
+test('Latent quota, queue and unrelated conflict errors preserve retry details, redact keys and do not resubmit', async () => {
+  for (const [status, code] of [[429, 'quota_exhausted'], [503, 'queue_full'], [409, 'unexpected_conflict']] as const) {
     let submissions = 0;
     const variants = [secret, encodeURIComponent(secret), Buffer.from(secret).toString('base64')];
     const http = await httpFixture((req, res) => {
@@ -215,7 +215,7 @@ test('Latent quota and queue errors preserve retry details, redact keys and do n
     });
     try {
       await assert.rejects(new LatentBackend(config, secret, http.url, 1).generate({ prompt: 'harbor', signal: signal() }), error => {
-        assert.ok(error instanceof ImageBackendError); assert.equal(error.code, 'rate_limited'); assert.equal(error.retryAfterMs, 3000); assert.match(error.message, new RegExp(code));
+        assert.ok(error instanceof ImageBackendError); assert.equal(error.code, status === 409 ? 'backend_error' : 'rate_limited'); assert.equal(error.retryAfterMs, 3000); assert.match(error.message, new RegExp(code));
         for (const value of variants) assert.ok(!error.message.includes(value));
         return true;
       });
@@ -272,4 +272,252 @@ test('Latent rejects media redirects without forwarding its bearer key or resubm
     await assert.rejects(new LatentBackend(config, secret, http.url, 1).generate({ prompt: 'harbor', signal: signal() }), { code: 'uncertain' });
     assert.equal(redirectedRequests, 0); assert.equal(submissions, 1);
   } finally { await http.dispose(); }
+});
+
+test('Latent instances sharing an account submit FIFO only after the previous remote job finishes', { timeout: 3000 }, async t => {
+  const finishFirst = Promise.withResolvers<void>(), acceptedFirst = Promise.withResolvers<void>(), queuedSecond = Promise.withResolvers<void>();
+  const submissions: string[] = [], progress: ImageProgress[] = [];
+  let active: string | null = null, overlappingSubmission = false;
+  t.after(() => finishFirst.resolve());
+  const http = await httpFixture(async (req, res) => {
+    if (req.url === '/api/generate/status') json(res, { workersOnline: 1, queued: 0 });
+    else if (req.url === '/api/generate') {
+      const prompt = String((await body(req)).prompt);
+      submissions.push(prompt);
+      if (active !== null) { overlappingSubmission = true; json(res, { error: 'too_many_active' }, 409); return; }
+      active = prompt;
+      json(res, job('queued', { id: prompt, prompt }), 202);
+      if (prompt === 'first') acceptedFirst.resolve();
+    } else if (req.url === '/api/generate/first' || req.url === '/api/generate/second') {
+      const prompt = req.url.endsWith('/first') ? 'first' : 'second';
+      if (prompt === 'first') await finishFirst.promise;
+      active = null;
+      json(res, job('succeeded', { id: prompt, prompt }));
+    } else if (req.url === '/api/media/native-artwork?size=preview') res.end(png);
+    else assert.fail('Unexpected request');
+  });
+  try {
+    const first = new LatentBackend(config, secret, http.url, 1).generate({ prompt: 'first', signal: t.signal });
+    const second = new LatentBackend(config, secret, http.url + '/', 1).generate({ prompt: 'second', signal: t.signal, onProgress: value => { progress.push(value); if (value.phase === 'queued') queuedSecond.resolve(); } });
+    const outputs = Promise.all([first, second]);
+    await Promise.race([Promise.all([acceptedFirst.promise, queuedSecond.promise]), outputs]);
+    assert.deepEqual(submissions, ['first']);
+    assert.deepEqual(progress[0], { phase: 'queued', ahead: 1 });
+    finishFirst.resolve();
+    assert.deepEqual((await outputs).map(output => output.meta.prompt), ['first', 'second']);
+    assert.deepEqual(submissions, ['first', 'second']);
+    assert.equal(overlappingSubmission, false);
+  } finally { finishFirst.resolve(); await http.dispose(); }
+});
+
+test('Latent different accounts and backend endpoints can process remote jobs in parallel', { timeout: 3000 }, async t => {
+  for (const partition of ['account', 'endpoint']) {
+    const bothAccepted = Promise.withResolvers<void>(), active = new Set<string>();
+    let submissions = 0, maximumActive = 0;
+    t.after(() => bothAccepted.resolve());
+    const handler = async (req: IncomingMessage, res: ServerResponse) => {
+      if (req.url === '/api/generate/status') json(res, { workersOnline: 2, queued: 0 });
+      else if (req.url === '/api/generate') {
+        const prompt = String((await body(req)).prompt);
+        active.add(prompt); maximumActive = Math.max(maximumActive, active.size);
+        if (++submissions === 2) bothAccepted.resolve();
+        json(res, job('queued', { id: prompt, prompt }), 202);
+      } else if (req.url === '/api/generate/first' || req.url === '/api/generate/second') {
+        await bothAccepted.promise;
+        const prompt = req.url.endsWith('/first') ? 'first' : 'second';
+        active.delete(prompt); json(res, job('succeeded', { id: prompt, prompt }));
+      } else if (req.url === '/api/media/native-artwork?size=preview') res.end(png);
+      else assert.fail('Unexpected request');
+    };
+    const firstHttp = await httpFixture(handler), secondHttp = partition === 'endpoint' ? await httpFixture(handler) : firstHttp;
+    try {
+      const outputs = await Promise.all([
+        new LatentBackend(config, secret, firstHttp.url, 1).generate({ prompt: 'first', signal: t.signal }),
+        new LatentBackend(config, partition === 'account' ? secret + '-other' : secret, secondHttp.url, 1).generate({ prompt: 'second', signal: t.signal }),
+      ]);
+      assert.deepEqual(outputs.map(output => output.meta.prompt), ['first', 'second']);
+      assert.equal(submissions, 2); assert.equal(maximumActive, 2);
+    } finally { bothAccepted.resolve(); await firstHttp.dispose(); if (secondHttp !== firstHttp) await secondHttp.dispose(); }
+  }
+});
+
+test('Latent cancels a FIFO waiter without posting and lets the next waiter finish', { timeout: 3000 }, async t => {
+  const finishFirst = Promise.withResolvers<void>(), acceptedFirst = Promise.withResolvers<void>();
+  const waiter = new AbortController(), submissions: string[] = [];
+  const tailProgress: ImageProgress[] = [];
+  t.after(() => finishFirst.resolve());
+  const http = await httpFixture(async (req, res) => {
+    if (req.url === '/api/generate/status') json(res, { workersOnline: 1, queued: 0 });
+    else if (req.url === '/api/generate') {
+      const prompt = String((await body(req)).prompt); submissions.push(prompt);
+      json(res, job('queued', { id: prompt, prompt }), 202);
+      if (prompt === 'first') acceptedFirst.resolve();
+    } else if (req.url === '/api/generate/first') { await finishFirst.promise; json(res, job('succeeded', { prompt: 'first' })); }
+    else if (req.url === '/api/generate/tail') json(res, job('succeeded', { prompt: 'tail' }));
+    else if (req.url === '/api/media/native-artwork?size=preview') res.end(png);
+    else assert.fail('Cancelled waiter must not access the backend');
+  });
+  try {
+    const first = new LatentBackend(config, secret, http.url, 1).generate({ prompt: 'first', signal: t.signal });
+    const waiting = new LatentBackend(config, secret, http.url, 1).generate({ prompt: 'cancelled', signal: AbortSignal.any([waiter.signal, t.signal]) });
+    const cancelled = assert.rejects(waiting, { code: 'aborted' });
+    const tail = new LatentBackend(config, secret, http.url, 1).generate({ prompt: 'tail', signal: t.signal, onProgress: value => tailProgress.push(value) });
+    const outputs = Promise.all([first, tail]);
+    await Promise.race([acceptedFirst.promise, outputs]);
+    assert.deepEqual(tailProgress[0], { phase: 'queued', ahead: 2 });
+    waiter.abort(); await cancelled;
+    assert.deepEqual(submissions, ['first']);
+    finishFirst.resolve();
+    assert.deepEqual((await outputs).map(output => output.meta.prompt), ['first', 'tail']);
+    assert.deepEqual(submissions, ['first', 'tail']);
+  } finally { waiter.abort(); finishFirst.resolve(); await http.dispose(); }
+});
+
+test('Latent waits after explicit too_many_active rejection without losing FIFO order', { timeout: 3000 }, async t => {
+  const submissions: string[] = [], progress: ImageProgress[] = [];
+  let externallyActive = true;
+  const http = await httpFixture(async (req, res) => {
+    if (req.url === '/api/generate/status') json(res, { workersOnline: 1, queued: 1 });
+    else if (req.url === '/api/generate') {
+      const prompt = String((await body(req)).prompt); submissions.push(prompt);
+      if (externallyActive) json(res, { error: 'too_many_active' }, 409);
+      else json(res, job('succeeded', { prompt }), 202);
+    } else if (req.url === '/api/media/native-artwork?size=preview') res.end(png);
+    else assert.fail('Unexpected request');
+  });
+  try {
+    const outputs = await Promise.all([
+      new LatentBackend(config, secret, http.url, 1).generate({ prompt: 'first', signal: t.signal, onProgress: value => { progress.push(value); if (value.phase === 'queued') externallyActive = false; } }),
+      new LatentBackend(config, secret, http.url, 1).generate({ prompt: 'second', signal: t.signal }),
+    ]);
+    assert.deepEqual(outputs.map(output => output.meta.prompt), ['first', 'second']);
+    assert.deepEqual(submissions, ['first', 'first', 'second']);
+    assert.deepEqual(progress[0], { phase: 'queued', ahead: 1 });
+  } finally { await http.dispose(); }
+});
+
+test('Latent cancellation during too_many_active waiting releases the account without another POST', { timeout: 3000 }, async t => {
+  const controller = new AbortController(); let externallyActive = true, submissions = 0;
+  const http = await httpFixture((req, res) => {
+    if (req.url === '/api/generate/status') json(res, { workersOnline: 1, queued: 1 });
+    else if (req.url === '/api/generate') { submissions++; json(res, externallyActive ? { error: 'too_many_active' } : job('succeeded'), externallyActive ? 409 : 202); }
+    else if (req.url === '/api/media/native-artwork?size=preview') res.end(png);
+    else assert.fail('Unexpected request');
+  });
+  try {
+    await assert.rejects(new LatentBackend(config, secret, http.url, 1).generate({ prompt: 'cancelled', signal: AbortSignal.any([controller.signal, t.signal]), onProgress: value => { if (value.phase === 'queued') controller.abort(); } }), { code: 'aborted' });
+    assert.equal(submissions, 1);
+    externallyActive = false;
+    const output = await new LatentBackend(config, secret, http.url, 1).generate({ prompt: 'next', signal: t.signal });
+    assert.deepEqual(Buffer.from(output.bytes), png); assert.equal(submissions, 2);
+  } finally { controller.abort(); await http.dispose(); }
+});
+
+test('Latent queued work survives accepted or ambiguous disconnects without reposting the failed task', { timeout: 3000 }, async t => {
+  for (const disconnectAt of ['submit', 'poll', 'conflict-body']) {
+    const submissions: string[] = [];
+    const http = await httpFixture(async (req, res) => {
+      if (req.url === '/api/generate/status') json(res, { workersOnline: 1, queued: 0 });
+      else if (req.url === '/api/generate') {
+        const prompt = String((await body(req)).prompt); submissions.push(prompt);
+        if (prompt === 'next') json(res, job('succeeded', { prompt }), 202);
+        else if (disconnectAt === 'poll') json(res, job('queued'), 202);
+        else {
+          if (disconnectAt === 'conflict-body') { res.writeHead(409, { 'content-type': 'application/json' }); res.write('{"error":"too_many_active"'); }
+          req.socket.destroy();
+        }
+      } else if (req.url === '/api/generate/remote-job') req.socket.destroy();
+      else if (req.url === '/api/media/native-artwork?size=preview') res.end(png);
+      else assert.fail('Disconnect must not cancel or resubmit the failed task');
+    });
+    try {
+      const failed = new LatentBackend(config, secret, http.url, 1).generate({ prompt: 'failed', signal: t.signal });
+      const next = new LatentBackend(config, secret, http.url, 1).generate({ prompt: 'next', signal: t.signal });
+      const [failure, output] = await Promise.allSettled([failed, next]);
+      assert.equal(failure.status, 'rejected');
+      if (failure.status === 'rejected') { assert.ok(failure.reason instanceof ImageBackendError); assert.equal(failure.reason.code, 'uncertain'); }
+      assert.equal(output.status, 'fulfilled');
+      if (output.status === 'fulfilled') assert.deepEqual(Buffer.from(output.value.bytes), png);
+      assert.deepEqual(submissions, ['failed', 'next']);
+    } finally { await http.dispose(); }
+  }
+});
+
+test('Latent resumed remote work holds the account queue without resubmitting', { timeout: 3000 }, async t => {
+  const finishResume = Promise.withResolvers<void>(), resumed = Promise.withResolvers<void>(), queuedNext = Promise.withResolvers<void>();
+  let polls = 0, submissions = 0;
+  t.after(() => finishResume.resolve());
+  const http = await httpFixture(async (req, res) => {
+    if (req.url === '/api/generate/original-job') {
+      if (++polls === 1) json(res, job('running', { id: 'original-job' }));
+      else { await finishResume.promise; json(res, job('succeeded', { id: 'original-job', prompt: 'resumed' })); }
+    } else if (req.url === '/api/generate/status') json(res, { workersOnline: 1, queued: 0 });
+    else if (req.url === '/api/generate') { submissions++; json(res, job('succeeded', { prompt: 'next' }), 202); }
+    else if (req.url === '/api/media/native-artwork?size=preview') res.end(png);
+    else assert.fail('Unexpected request');
+  });
+  try {
+    const original = new LatentBackend(config, secret, http.url, 1).resume({ prompt: '', signal: t.signal, onProgress: value => { if (value.phase === 'generating') resumed.resolve(); } }, 'original-job');
+    const next = new LatentBackend(config, secret, http.url, 1).generate({ prompt: 'next', signal: t.signal, onProgress: value => { if (value.phase === 'queued') queuedNext.resolve(); } });
+    const outputs = Promise.all([original, next]);
+    await Promise.race([Promise.all([resumed.promise, queuedNext.promise]), outputs]);
+    assert.equal(submissions, 0);
+    finishResume.resolve();
+    assert.deepEqual((await outputs).map(output => output.meta.prompt), ['resumed', 'next']);
+    assert.equal(submissions, 1);
+  } finally { finishResume.resolve(); await http.dispose(); }
+});
+
+test('Latent remote cancellation is not blocked by the active account queue', { timeout: 3000 }, async t => {
+  const finishCancellation = Promise.withResolvers<void>(), accepted = Promise.withResolvers<void>();
+  let submissions = 0, cancellations = 0;
+  t.after(() => finishCancellation.resolve());
+  const http = await httpFixture(async (req, res) => {
+    if (req.url === '/api/generate/status') json(res, { workersOnline: 1, queued: 0 });
+    else if (req.url === '/api/generate') {
+      if (++submissions === 1) json(res, job('queued'), 202);
+      else json(res, job('succeeded', { prompt: 'next' }), 202);
+    } else if (req.url === '/api/generate/remote-job') { await finishCancellation.promise; json(res, job('cancelled')); }
+    else if (req.url === '/api/generate/remote-job/cancel') { cancellations++; finishCancellation.resolve(); json(res, { ok: true }); }
+    else if (req.url === '/api/media/native-artwork?size=preview') res.end(png);
+    else assert.fail('Unexpected request');
+  });
+  try {
+    const first = new LatentBackend(config, secret, http.url, 1).generate({ prompt: 'first', signal: t.signal, onProgress: value => { if (value.remoteTaskId) accepted.resolve(); } });
+    const cancelled = assert.rejects(first, { code: 'aborted' });
+    const next = new LatentBackend(config, secret, http.url, 1).generate({ prompt: 'next', signal: t.signal });
+    await Promise.race([accepted.promise, next]);
+    assert.equal(submissions, 1);
+    await cancelLatentGeneration('remote-job', secret, t.signal, http.url);
+    await cancelled;
+    assert.equal((await next).meta.prompt, 'next');
+    assert.equal(cancellations, 1); assert.equal(submissions, 2);
+  } finally { finishCancellation.resolve(); await http.dispose(); }
+});
+
+test('Latent locally aborted active work releases FIFO while the next task waits for remote completion', { timeout: 3000 }, async t => {
+  const controller = new AbortController(), rejectedNext = Promise.withResolvers<void>();
+  const submissions: string[] = []; let remotelyActive = false, busyRejections = 0, cancellations = 0;
+  const http = await httpFixture(async (req, res) => {
+    if (req.url === '/api/generate/status') json(res, { workersOnline: 1, queued: 0 });
+    else if (req.url === '/api/generate') {
+      const prompt = String((await body(req)).prompt); submissions.push(prompt);
+      if (prompt === 'first') { remotelyActive = true; json(res, job('queued'), 202); }
+      else if (remotelyActive) { busyRejections++; json(res, { error: 'too_many_active' }, 409); }
+      else json(res, job('succeeded', { prompt }), 202);
+    } else if (req.url?.endsWith('/cancel')) { cancellations++; json(res, { ok: true }); }
+    else if (req.url === '/api/media/native-artwork?size=preview') res.end(png);
+    else assert.fail('Local abort must stop polling without cancelling or resubmitting');
+  });
+  try {
+    const first = new LatentBackend(config, secret, http.url, 1).generate({ prompt: 'first', signal: AbortSignal.any([controller.signal, t.signal]), onProgress: value => { if (value.remoteTaskId) controller.abort(); } });
+    const aborted = assert.rejects(first, { code: 'aborted' });
+    const next = new LatentBackend(config, secret, http.url, 1).generate({ prompt: 'next', signal: t.signal, onProgress: value => { if (value.phase === 'queued' && busyRejections > 0) rejectedNext.resolve(); } });
+    await Promise.all([aborted, Promise.race([rejectedNext.promise, next])]);
+    assert.deepEqual(submissions, ['first', 'next']);
+    remotelyActive = false;
+    assert.equal((await next).meta.prompt, 'next');
+    assert.deepEqual(submissions, ['first', 'next', 'next']);
+    assert.equal(cancellations, 0);
+  } finally { controller.abort(); await http.dispose(); }
 });

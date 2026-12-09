@@ -103,9 +103,9 @@ export interface IllustrationSlot {
 
 ### 3.2 段落锚点定位规则
 
-- **后台规划 / 手动整楼配图**：宿主读取已完成正文，在发送给规划模型前临时给每个非空物理段落末尾附加短编号 `⟦P1⟧`、`⟦P2⟧`…（不写库）。模型调用 `generate_image` 时传 `paragraph: "P2"`，宿主本地映射出 `paragraphIndex` 与该段末尾片段 `anchorText`。
+- **后台规划 / 手动整楼配图**：宿主先对目标正文应用主会话的发送正则，再临时给每个非空物理段落末尾附加短编号 `⟦P1⟧`、`⟦P2⟧`…（不写库）。模型调用 `generate_image` 时传 `paragraph: "P2"`，宿主使用同一份处理后的正文映射 `paragraphIndex` 与该段末尾片段 `anchorText`，被正则移除的内容不参与编号。
 - **前台模型调用 `generate_image`**：工具调用发生的瞬间，宿主自动取当前流式正文已写到的最新非空段落作为 `paragraphIndex` 与 `anchorText`，模型无需填写位置参数。
-- **渲染匹配回退**：`NativeProjection.tsx` 投影时优先用 `anchorText` 匹配段落；若用户大改正文导致匹配不到，则回退 `paragraphIndex`；越界或遇到整段 HTML（`HtmlFragment`）/ 完整交互页（`MessageFrame`）时，不强拆 DOM，统一把 `{ kind: 'image' }` 块追加在消息末尾。
+- **渲染匹配回退**：显示正文优先用 `anchorText` 匹配段落，支持内联 HTML 的可见文本；匹配不到时回退 `paragraphIndex`，越界才追加到消息末尾。混合 Markdown/HTML 与自定义正文包装仍按段落插图；锚点落在完整 HTML 容器、脚本或交互页内部时，在该完整块之后插图，不强拆 DOM，也不把其他段落的图片统一挪到全文末尾。
 
 ### 3.3 复用并增强 DSH `ImageBlock`
 
@@ -225,7 +225,7 @@ export interface CharacterAppearanceFields {
    - 支持 OpenAI Images（含 `quality` 档位）、Google Gemini 原生 `generateContent`、Gemini Chat 兼容中转；自定义渠道可自选上述任一协议 + Base URL / 模型 / 鉴权方式。
 4. **Latent 原生生图**
    - 使用固定官方地址与手动创建的 designer API Key，独立配置画幅、8–12 步、采样器、调度器及提示词预设；`auto` 使用文字外貌，强制参考图模式明确报错。
-   - 提交前检查在线工作节点，异步排队、每两秒续查进度，取消只操作对应任务；宿主关闭保留任务号，重启只读续查，不重复提交。
+   - 同一账号的多张图跨会话串行排队；提交前检查在线工作节点，远端任务每两秒续查进度。收到明确未受理的 `409 too_many_active` 时等待当前任务结束再提交；断网、超时或结果不明确时仍不自动重发。取消只操作对应任务；宿主关闭保留任务号，重启只读续查，不重复提交。
    - 生成作品保持私有；宿主使用相同密钥下载文档约定的 preview 图片，保存实际尺寸和采样配方，不把远端私有地址或密钥交给浏览器。
 
 ### 6.2 凭据与付费安全纪律

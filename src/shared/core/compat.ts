@@ -57,6 +57,7 @@ import type {
 } from './model.js';
 import type { FrozenVariableConfig } from './model.js';
 import { validateFrozenVariableConfig } from './message.js';
+import type { GenerateImageArgs } from '../images/types.js';
 export interface ActiveMessage {
   id: string;
   role: MessageRole;
@@ -85,8 +86,13 @@ export interface CompileInput {
   targetMessageId?: string;
   targetCandidateId?: string;
   dynamicMarkers?: Record<string, string>;
-  /** Apply prompt regexes using the source role, independently of the marker's output role. */
-  dynamicMarkerRoles?: Record<string, MessageRole>;
+  /** Process the raw image story with prompt regexes before formatting paragraph identifiers. */
+  imageTargetStory?: {
+    task: 'background-plan' | 'rewrite-slot';
+    text: string;
+    template: string;
+    slot?: Pick<GenerateImageArgs, 'prompt' | 'negative' | 'characters'>;
+  };
   worldInfoScanText?: string[];
   messages: ActiveMessage[];
   metadata: SessionMetadata;
@@ -105,6 +111,7 @@ export interface CompileInput {
 }
 export interface CompileResult {
   spreset?: SPresetPrepared;
+  imageTargetStory?: string;
   chatml: ChatML[];
   nextState: LocalState;
   nextGlobals: JsonObject;
@@ -265,7 +272,16 @@ export const validateCompileInput = objectOf<CompileInput>({
   targetMessageId: optional(uuidValue),
   targetCandidateId: optional(uuidValue),
   dynamicMarkers: optional(recordOf(stringValue)),
-  dynamicMarkerRoles: optional(recordOf(roleValue)),
+  imageTargetStory: optional(objectOf({
+    task: enumValue(['background-plan', 'rewrite-slot']),
+    text: stringValue,
+    template: stringValue,
+    slot: optional(objectOf({
+      prompt: stringValue,
+      negative: optional(stringValue),
+      characters: optional(arrayOf(objectOf({ name: stringValue, prompt: stringValue }))),
+    })),
+  })),
   worldInfoScanText: optional(arrayOf(stringValue)),
   messages: arrayOf(validateActiveMessage),
   metadata: validateSessionMetadata,
@@ -283,6 +299,7 @@ export const validateCompileInput = objectOf<CompileInput>({
 });
 export const validateCompileResult = objectOf<CompileResult>({
   spreset: optional(validateSPresetPrepared),
+  imageTargetStory: optional(stringValue),
   chatml: arrayOf(validateChatML),
   nextState: validateLocalState,
   nextGlobals: jsonObject,

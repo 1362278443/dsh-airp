@@ -2,10 +2,45 @@ import { randomUUID } from 'node:crypto';
 import { convertWeights } from '../../../shared/images/index.js';
 import type { LatentConfig } from '../../../shared/images/index.js';
 import { redactSecrets } from '../credential-store.js';
-import { abortableDelay, assertBackendResponse, imageOutput, ImageBackendError, readBackendBytes, requestBackend } from './types.js';
+import { abortableDelay, assertBackendResponse, imageOutput, ImageBackendError, readBackendBytes, requestBackend, retryAfterMs } from './types.js';
 import type { ImageBackendAdapter, ImageGenerateInput, ImageGenerateOutput } from './types.js';
 
 const officialUrl = 'https://latent.moe';
+interface LatentQueueEntry { notify(ahead: number): void }
+const accountQueues = new Map<string, Map<string, LatentQueueEntry[]>>();
+async function withLatentQueue<T>(baseUrl: string, secret: string, input: ImageGenerateInput, action: () => Promise<T>, remoteTaskId?: string): Promise<T> {
+  if (input.signal.aborted) throw new ImageBackendError('aborted', 'Image generation cancelled');
+  const endpoint = baseUrl.replace(/\/$/, '');
+  let accounts = accountQueues.get(endpoint);
+  if (!accounts) { accounts = new Map(); accountQueues.set(endpoint, accounts); }
+  let queue = accounts.get(secret);
+  if (!queue) { queue = []; accounts.set(secret, queue); }
+  const ready = Promise.withResolvers<void>();
+  let previousAhead = -1;
+  const entry: LatentQueueEntry = { notify(ahead) {
+    if (ahead === 0) { ready.resolve(); return; }
+    if (ahead === previousAhead) return;
+    previousAhead = ahead;
+    try { input.onProgress?.({ phase: 'queued', ahead, ...(remoteTaskId ? { remoteTaskId } : {}) }); }
+    catch (error) { ready.reject(error); }
+  } };
+  const abort = () => ready.reject(new ImageBackendError('aborted', 'Image generation cancelled'));
+  queue.push(entry);
+  input.signal.addEventListener('abort', abort, { once: true });
+  try {
+    entry.notify(queue.length - 1);
+    await ready.promise;
+    if (input.signal.aborted) throw new ImageBackendError('aborted', 'Image generation cancelled');
+    return await action();
+  } finally {
+    input.signal.removeEventListener('abort', abort);
+    queue.splice(queue.indexOf(entry), 1);
+    if (queue.length === 0) {
+      accounts.delete(secret);
+      if (accounts.size === 0) accountQueues.delete(endpoint);
+    } else queue.forEach((waiting, ahead) => waiting.notify(ahead));
+  }
+}
 interface LatentJob {
   id: string;
   status: 'queued' | 'leased' | 'running' | 'succeeded' | 'failed' | 'cancelled';
@@ -30,11 +65,8 @@ async function readLatentJson<T>(response: Response, signal: AbortSignal): Promi
   try { return JSON.parse(Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).toString('utf8')) as T; }
   catch { throw new ImageBackendError('backend_error', 'Invalid Latent response'); }
 }
-async function latentJson<T>(baseUrl: string, path: string, secret: string, signal: AbortSignal, body?: unknown, idempotencyKey?: string): Promise<T> {
-  const response = await requestBackend(baseUrl.replace(/\/$/, '') + path, {
-    headers: { ...authHeaders(secret), ...(body === undefined ? {} : { 'content-type': 'application/json' }), ...(idempotencyKey ? { 'idempotency-key': idempotencyKey } : {}) },
-    ...(body === undefined ? {} : { method: 'POST', body: JSON.stringify(body) }),
-  }, signal, [secret]);
+async function latentJson<T>(baseUrl: string, path: string, secret: string, signal: AbortSignal): Promise<T> {
+  const response = await requestBackend(baseUrl.replace(/\/$/, '') + path, { headers: authHeaders(secret) }, signal, [secret]);
   await assertBackendResponse(response, [secret]);
   return readLatentJson<T>(response, signal);
 }
@@ -106,16 +138,38 @@ export class LatentBackend implements ImageBackendAdapter {
   async resume(input: ImageGenerateInput, remoteTaskId: string): Promise<ImageGenerateOutput> {
     authHeaders(this.secret);
     if (!remoteTaskId.trim()) throw new ImageBackendError('invalid_args', 'Missing Latent task identifier');
-    const job = await latentJson<LatentJob>(this.baseUrl, '/api/generate/' + encodeURIComponent(remoteTaskId), this.secret, input.signal);
-    return this.awaitResult(input, remoteTaskId, job);
+    return withLatentQueue(this.baseUrl, this.secret, input, async () => {
+      const job = await latentJson<LatentJob>(this.baseUrl, '/api/generate/' + encodeURIComponent(remoteTaskId), this.secret, input.signal);
+      return this.awaitResult(input, remoteTaskId, job);
+    }, remoteTaskId);
   }
   async generate(input: ImageGenerateInput): Promise<ImageGenerateOutput> {
     authHeaders(this.secret);
     const body = generationBody(this.config, input);
-    const status = await getLatentCapacity(this.secret, input.signal, this.baseUrl);
-    if (status.workersOnline === 0) throw new ImageBackendError('backend_error', 'No Latent GPU workers are online; generation was not submitted');
-    const job = await latentJson<LatentJob>(this.baseUrl, '/api/generate', this.secret, input.signal, body, randomUUID());
-    if (!job || typeof job.id !== 'string' || !job.id) throw new ImageBackendError('backend_error', 'Latent accepted no task identifier');
-    return this.awaitResult(input, job.id, job);
+    return withLatentQueue(this.baseUrl, this.secret, input, async () => {
+      const status = await getLatentCapacity(this.secret, input.signal, this.baseUrl);
+      if (status.workersOnline === 0) throw new ImageBackendError('backend_error', 'No Latent GPU workers are online; generation was not submitted');
+      const init: RequestInit = {
+        method: 'POST',
+        headers: { ...authHeaders(this.secret), 'content-type': 'application/json', 'idempotency-key': randomUUID() },
+        body: JSON.stringify(body),
+      };
+      for (;;) {
+        const response = await requestBackend(this.baseUrl.replace(/\/$/, '') + '/api/generate', init, input.signal, [this.secret]);
+        if (response.status === 409) {
+          const result = await readLatentJson<{ error?: string }>(response, input.signal);
+          if (result?.error === 'too_many_active') {
+            input.onProgress?.({ phase: 'queued', ahead: 1 });
+            await abortableDelay(this.pollIntervalMs, input.signal);
+            continue;
+          }
+          throw new ImageBackendError('backend_error', redactSecrets('Latent generation HTTP 409: ' + JSON.stringify(result), [this.secret]).slice(0, 2000), retryAfterMs(response.headers.get('retry-after')));
+        }
+        await assertBackendResponse(response, [this.secret]);
+        const job = await readLatentJson<LatentJob>(response, input.signal);
+        if (!job || typeof job.id !== 'string' || !job.id) throw new ImageBackendError('backend_error', 'Latent accepted no task identifier');
+        return this.awaitResult(input, job.id, job);
+      }
+    });
   }
 }

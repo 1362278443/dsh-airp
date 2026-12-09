@@ -18,6 +18,7 @@ import type {
 import { DEFAULT_PRESET } from '../../shared/preset/preset-default.js';
 import { rawDisplayMessage } from '../../shared/core/compat.js';
 import { regexScripts, selectDisplayRegex } from '../../shared/core/regex-selection.js';
+import { formatImageTargetStory } from '../../shared/images/tool-schema.js';
 import { commitEnvironment, evaluateMacros, forkEnvironment, unescapeMacroBraces } from './macros.js';
 import type { MacroContext } from './macros.js';
 import { applyRegex, applyRegexSelection } from './regex.js';
@@ -431,6 +432,20 @@ export async function compilePrompt(
   context.outlets = {};
   for (const entry of at(7))
     context.outlets[entry.outlet] = [context.outlets[entry.outlet], entry.content].filter(Boolean).join('\n');
+  let imageStoryText: string | undefined;
+  let imageStoryMarker: string | undefined;
+  if (input.imageTargetStory) {
+    imageStoryText = applyRegexSelection(
+      input.imageTargetStory.text,
+      { ...context, depth: 0, messageId: input.targetMessageId },
+      () => forkEnvironment(env),
+      { rules: regexScripts(resources), options: { target: 'prompt', placement: 2, depth: 0 } },
+    );
+    imageStoryMarker = formatImageTargetStory({ ...input.imageTargetStory, text: imageStoryText }, {
+      targetStoryPlan: input.imageTargetStory.template,
+      targetStoryRewrite: input.imageTargetStory.template,
+    });
+  }
   const segments: PromptSegment[] = [];
   const injected: Injection[] = [];
   const attach: Injection[] = [];
@@ -479,17 +494,10 @@ export async function compilePrompt(
     return true;
   };
   const expandNode = (node: PromptNode, working: EvaluationEnv): ChatML[] => {
-    if (input.dynamicMarkers && Object.hasOwn(input.dynamicMarkers, node.identifier)) {
-      const text = input.dynamicMarkers[node.identifier];
-      const sourceRole = input.dynamicMarkerRoles?.[node.identifier];
-      const content = sourceRole === undefined ? text : applyRegexSelection(
-        text,
-        { ...context, depth: 0, messageId: input.targetMessageId },
-        () => forkEnvironment(env),
-        { rules: regexScripts(resources), options: { target: 'prompt', placement: sourceRole === 'user' ? 1 : 2, depth: 0 } },
-      );
-      return [{ role: node.role, content }];
-    }
+    if (node.identifier === 'imageTargetStory' && imageStoryMarker !== undefined)
+      return [{ role: node.role, content: imageStoryMarker }];
+    if (input.dynamicMarkers && Object.hasOwn(input.dynamicMarkers, node.identifier))
+      return [{ role: node.role, content: input.dynamicMarkers[node.identifier] }];
     const local: MacroContext = {
       ...context,
       original: node.original === undefined ? undefined : () => expand(node.original!, context, working),
@@ -778,6 +786,7 @@ export async function compilePrompt(
   if (actual + outputTokens > contextTokens) throw new ContractError('固定提示词超过上下文预算', 'context-overflow');
   return {
     chatml,
+    ...(imageStoryText === undefined ? {} : { imageTargetStory: imageStoryText }),
     nextState: structuredClone(env.state),
     nextGlobals: structuredClone(env.globals),
     ...(env.templateContext

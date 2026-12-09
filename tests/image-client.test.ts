@@ -43,10 +43,15 @@ test('pending, missing, and old refs without raster metadata use local cards rat
 
 test('repeated anchors choose the specified physical paragraph and preserve exact prose', () => {
   const text = 'Same ending.\n\nMiddle.\n\nSame ending.\n\nAfter.';
-  const blocks = projectIllustrations(text, [slot({ anchorText: 'Same ending.', paragraphIndex: 2 })], target);
+  const blocks = projectIllustrations(text, [
+    slot({ anchorText: 'Same ending.', paragraphIndex: 2 }),
+    slot({ id: 'second-slot', anchorText: 'Same ending.', paragraphIndex: 2 }),
+  ], target);
   assert.equal(blocks[0].kind, 'text');
   if (blocks[0].kind === 'text') assert.equal(blocks[0].text.trimEnd(), 'Same ending.\n\nMiddle.\n\nSame ending.');
   assert.equal(blocks[1].kind, 'other');
+  assert.equal(blocks[2].kind, 'other');
+  assert.deepEqual(blocks.flatMap(block => block.kind === 'other' ? [localIllustrationBlock(block.block)?.slot.id] : []), ['slot', 'second-slot']);
   assert.equal(prose(blocks), text);
 });
 
@@ -66,20 +71,82 @@ test('Markdown fences, loose lists, quotes, and tables are never split inside th
   }
 });
 
-test('wrapped HTML and interactive documents stay whole, while invalid anchors append at the end', () => {
-  for (const text of [
-    'Before\n\n<div><details><summary>anchor</summary>\n\nbody</details></div>\n\nAfter',
-    'Before\n\n````html\n<html><body><button>anchor</button></body></html>\n````\n\nAfter',
-  ]) {
+test('native HTML containers and interactive frames move internal anchors only after their own block', () => {
+  const atomicBlocks = [
+    '<div><details><summary>anchor</summary>\n\nbody</details></div>',
+    '<section data-label="a > b">\n\n<div>anchor</div>\n\ncontinuation\n\n</section>',
+    '<div>\n\nanchor\n\n<div>nested</div>\n\n</div>',
+    '<summary>anchor\n\nsummary body</summary>',
+    '<iframe src="about:blank">anchor\n\nfallback</iframe>',
+    '<!doctype html><html>\n<head><title>Example</title></head>\n\n<body><button>anchor</button></body></html>',
+    '````html\n<html><body><button>anchor</button></body></html>\n````',
+    '~~~html\n<html><body><button>anchor</button></body></html>\n~~~',
+    '<script>const text = "<div>anchor";\n\nwindow.example = text;</script>',
+    '<style>.example{color:red}</style>\n\n<script>window.example="anchor";</script>\n\n<div class="example">ready</div>',
+  ];
+  for (const atomic of atomicBlocks) {
+    const before = `Before\n\n${atomic}`;
+    const text = `${before}\n\nAfter`;
     const blocks = projectIllustrations(text, [slot({ anchorText: 'anchor', paragraphIndex: 1 })], target);
-    assert.deepEqual(blocks[0], { kind: 'text', text });
+    assert.equal(blocks[0].kind, 'text');
+    if (blocks[0].kind === 'text') assert.equal(blocks[0].text.trimEnd(), before);
     assert.equal(blocks[1].kind, 'other');
+    assert.equal(blocks[2].kind, 'text');
+    if (blocks[2].kind === 'text') assert.equal(blocks[2].text.trimStart(), 'After');
+    assert.equal(prose(blocks), text);
   }
-  const text = 'First\r\n\r\nSecond';
+});
+
+test('mixed HTML before and after prose does not displace a prose anchor to the message tail', () => {
+  const before = '<div>Before panel.</div>\n\nAnchor.';
+  const after = '<details><summary>Later panel</summary>Body.</details>\n\nAfter.';
+  const text = `${before}\n\n${after}`;
+  const blocks = projectIllustrations(text, [slot({ anchorText: 'Anchor.', paragraphIndex: 1 })], target);
+  assert.equal(blocks[0].kind, 'text');
+  if (blocks[0].kind === 'text') assert.equal(blocks[0].text.trimEnd(), before);
+  assert.equal(blocks[1].kind, 'other');
+  assert.equal(blocks[2].kind, 'text');
+  if (blocks[2].kind === 'text') assert.equal(blocks[2].text.trimStart(), after);
+  assert.equal(prose(blocks), text);
+});
+
+test('custom wrappers allow paragraph placement and plain anchors match visible inline HTML text', () => {
+  const before = '<think_nya>Thoughts.</think_nya>\n\n<game>\n\nFirst.\n\nAnchor with <em data-note="a > b">inline detail</em>.';
+  const after = 'After.\n\n</game>\n\n<summary>Summary.</summary>';
+  const text = `${before}\n\n${after}`;
+  const blocks = projectIllustrations(text, [slot({ anchorText: 'Anchor with inline detail.', paragraphIndex: 0 })], target);
+  assert.equal(blocks[0].kind, 'text');
+  if (blocks[0].kind === 'text') assert.equal(blocks[0].text.trimEnd(), before);
+  assert.equal(blocks[1].kind, 'other');
+  assert.equal(blocks[2].kind, 'text');
+  if (blocks[2].kind === 'text') assert.equal(blocks[2].text.trimStart(), after);
+  assert.equal(prose(blocks), text);
+});
+
+test('appending a summary does not change the insertion point of the same prose anchor', () => {
+  const text = '<game>\n\nBefore.\n\nAnchor.\n\nAfter.\n\n</game>';
+  const slots = [slot({ anchorText: 'Anchor.', paragraphIndex: 2 })];
+  const original = projectIllustrations(text, slots, target);
+  const extended = projectIllustrations(`${text}\n\n<summary>Later summary.</summary>`, slots, target);
+  assert.equal(original[0].kind, 'text');
+  if (original[0].kind === 'text') assert.equal(original[0].text.trimEnd(), '<game>\n\nBefore.\n\nAnchor.');
+  assert.deepEqual(extended[0], original[0]);
+  assert.equal(extended[1].kind, 'other');
+  assert.equal(prose(extended), `${text}\n\n<summary>Later summary.</summary>`);
+});
+
+test('CRLF anchors preserve source offsets and absent paragraphs append at the end', () => {
+  const text = 'First\r\n\r\nSecond\r\n\r\nAfter';
+  const anchored = projectIllustrations(text, [slot({ anchorText: 'Second', paragraphIndex: 1 })], target);
+  assert.equal(anchored[0].kind, 'text');
+  if (anchored[0].kind === 'text') assert.equal(anchored[0].text.trimEnd(), 'First\r\n\r\nSecond');
+  assert.equal(anchored[1].kind, 'other');
+  assert.equal(prose(anchored), text);
   const blocks = projectIllustrations(text, [slot({ anchorText: 'removed', paragraphIndex: 90 })], target);
   assert.deepEqual(blocks[0], { kind: 'text', text });
   assert.equal(blocks[1].kind, 'other');
 });
+
 
 test('equal-revision live checkpoints are usable, but stale persisted snapshots cannot replace newer canonical slots', () => {
   const slots = [slot()];

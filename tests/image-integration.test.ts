@@ -849,6 +849,39 @@ test('image planning applies global preset regexes rather than image preset rege
   } finally { await images.close(); await f.close(); }
 });
 
+test('image paragraphs are numbered and anchored after prompt regexes remove hidden sections', async () => {
+  const http = await endpoint();
+  const f = await fixture(async input => {
+    const text = JSON.stringify(input.messages);
+    assert.match(text, /Mira opens the door\.⟦P1⟧/);
+    assert.match(text, /She walks into the garden\.⟦P2⟧/);
+    assert.doesNotMatch(text, /hidden thought|hidden status|⟦P3⟧|<game>/);
+    await input.onToolCall?.('generate_image', { prompt: 'garden scene', paragraph: 'P2' });
+    return '';
+  });
+  try {
+    await configure(f.images, http.url);
+    const core = f.storage.getSettings();
+    const rule = { scriptName: 'story filter', trimStrings: [], placement: [2], disabled: false, markdownOnly: false, promptOnly: true, runOnEdit: false, substituteRegex: 0, minDepth: 0, maxDepth: 0, pluginOnly: false, extensions: {} };
+    await f.storage.saveSettings(core.revision, core.contentHash, { ...core.data, globalRegex: [
+      { ...rule, id: 'remove-thoughts', findRegex: '/<think>[\\s\\S]*?<\\/think>/g', replaceString: '' },
+      { ...rule, id: 'remove-status', findRegex: '/<summary>[\\s\\S]*?<\\/summary>/g', replaceString: '' },
+      { ...rule, id: 'unwrap-story', findRegex: '/<game>([\\s\\S]*?)<\\/game>/g', replaceString: '$1' },
+    ] });
+    const message = f.storage.getMessage(f.target.sessionId, f.target.messageId);
+    assert.equal(message.role, 'assistant');
+    message.candidates[0].text = '<think>hidden thought\n\nsecond hidden thought</think>\n\n<game>Mira opens the door.\n\nShe walks into the garden.</game>\n\n<summary>hidden status</summary>';
+    f.storage.saveMessage(message.sessionId, message.revision, message);
+    await f.images.handle({ op: 'image.planMessage', ...f.target }, signal());
+    await f.images.idle();
+    const [image] = slots(f.storage, f.target);
+    assert.equal(image.status, 'ready');
+    assert.equal(image.paragraphIndex, 1);
+    assert.equal(image.anchorText, 'She walks into the garden.');
+    assert.equal(http.requests.length, 1);
+  } finally { await f.close(); await http.close(); }
+});
+
 test('background planner emits real-time stage telemetry, bounded tails, cancellation results, and serves SSE snapshot+deltas', async () => {
   const http = await endpoint();
   let mode: 'planned' | 'empty' | 'cancel' = 'planned';

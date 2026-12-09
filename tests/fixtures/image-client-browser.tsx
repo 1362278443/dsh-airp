@@ -318,7 +318,7 @@ function App() {
   const current = state.slots[0]?.slots[0] ?? slot;
   const blocks = [
     ...projectIllustrations(
-      'First paragraph.\n\nSecond paragraph.\n\nAfter paragraph.',
+      '<think_nya>Fixture reasoning.</think_nya>\n\n<game>\n\nFirst paragraph.\n\nSecond <em>paragraph.</em>\n\nAfter paragraph.\n\n</game>\n\n<summary>Fixture summary.</summary>',
       [current],
       target,
       state.missingRenders,

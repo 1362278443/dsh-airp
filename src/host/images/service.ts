@@ -9,7 +9,7 @@ import type { CompileInput, CompileResult } from '../../shared/core/compat.js';
 import type { AppearanceLayers, ImageMessageTarget, ImageSlotTarget, ImagePlanResult, ImageRuntimeStatus, ImageStreamEvent, RpcRequest } from '../../shared/core/protocol.js';
 import { selectedCandidate } from '../../shared/core/message.js';
 import {
-  deriveAppearances, formatAppearancesForPrompt, formatImageConstraints, formatImageInstruction, formatImageTargetStory,
+  deriveAppearances, formatAppearancesForPrompt, formatImageConstraints, formatImageInstruction,
   validateGenerateImageArgs, validateIllustrationSlot, validateCharAppearanceFloorDelta,
   validateSessionCharAppearanceBaseline, validateUpdateAppearanceArgs, validateImageSettingsData, validateGlobalCharacterAppearanceEntry,
 } from '../../shared/images/index.js';
@@ -253,7 +253,6 @@ export class ImageService {
     const layers = this.appearanceLayers(target.sessionId, target);
     const appearances = deriveAppearances(settings.globalAppearances, layers.baseline, layers.deltas.map(value => value.delta));
     const imageAppearances = formatAppearancesForPrompt(Object.values(appearances), settings.dynamicTemplates);
-    const imageTargetStory = formatImageTargetStory({ task: options.task, text: candidate.text, slot: options.slot }, settings.dynamicTemplates);
     const imageInstruction = formatImageInstruction(options.instruction, settings.dynamicTemplates.instruction);
     const imageConstraints = formatImageConstraints({ task: options.task, backend: settings.activeBackend, maxImages: options.task === 'background-plan' ? settings.maxImagesPerFloor : 1 }, settings.dynamicTemplates.constraints);
     const selection = settings.plannerModel ?? session.model ?? this.options.defaultSelection();
@@ -278,18 +277,24 @@ export class ImageService {
       model: selection,
       budget: this.options.resolveBudget ? await this.options.resolveBudget(selection, signal) : { contextTokens: 128_000, outputTokens: 0 },
       view: defaultView(),
-      dynamicMarkers: { imageAppearances, imageTargetStory, imageInstruction, imageConstraints },
-      dynamicMarkerRoles: { imageTargetStory: 'assistant' },
+      dynamicMarkers: { imageAppearances, imageInstruction, imageConstraints },
+      imageTargetStory: {
+        task: options.task,
+        text: candidate.text,
+        template: options.task === 'background-plan' ? settings.dynamicTemplates.targetStoryPlan : settings.dynamicTemplates.targetStoryRewrite,
+        ...(options.slot ? { slot: { prompt: options.slot.prompt, negative: options.slot.negative, characters: options.slot.characters } } : {}),
+      },
       targetMessageId: target.messageId,
       targetCandidateId: target.candidateId,
     };
     const compiled = await this.options.compilePrompt(compileInput, evaluationStamp(), signal);
+    if (compiled.imageTargetStory === undefined) throw new ContractError('生图编译缺少处理后的目标正文', 'storage-error');
     const messages = compiled.chatml.map(message => ({
       role: message.role,
       content: [{ type: 'text' as const, text: message.content }],
       ...(message.role === 'assistant' ? { source: { kind: 'model' as const, provider: selection.provider, model: selection.model } } : {}),
     })) as GenerateOptions['messages'];
-    return { sessionId: target.sessionId, selection, backend: settings.activeBackend, messages, text: candidate.text, maxImages: settings.maxImagesPerFloor, signal };
+    return { sessionId: target.sessionId, selection, backend: settings.activeBackend, messages, text: compiled.imageTargetStory, maxImages: settings.maxImagesPerFloor, signal };
   }
   private appearanceLayers(sessionId: string, target?: ImageMessageTarget): AppearanceLayers {
     const session = this.storage.getSession(sessionId);

@@ -110,6 +110,25 @@ async function assertUnifiedFontsAndNoClipping(page, selector) {
   assert.deepEqual(issues, []);
 }
 
+async function assertMixedPlacement(page) {
+  const message = page.locator('#message');
+  const second = message.getByText('Second paragraph.', { exact: true });
+  const after = message.getByText('After paragraph.', { exact: true });
+  const summary = message.getByText('Fixture summary.', { exact: true });
+  await second.waitFor();
+  await after.waitFor();
+  await summary.waitFor();
+  const [anchorBox, imageBox, afterBox, summaryBox] = await Promise.all([
+    second.boundingBox(), message.locator('[data-image-slot="slot"]').boundingBox(),
+    after.boundingBox(), summary.boundingBox(),
+  ]);
+  assert.ok(anchorBox && imageBox && afterBox && summaryBox, 'mixed prose, image, and summary are visible');
+  assert.ok(anchorBox.y + anchorBox.height <= imageBox.y + 1, 'image follows its visible inline-HTML anchor');
+  assert.ok(imageBox.y + imageBox.height <= afterBox.y + 1, 'image remains before the next prose paragraph');
+  assert.ok(afterBox.y + afterBox.height <= summaryBox.y + 1, 'summary remains after the following prose');
+}
+
+const placementOnly = process.argv.includes('--placement-only');
 const browser = await chromium.launch({ headless: true });
 try {
   const page = await browser.newPage({ viewport: { width: 1180, height: 920 } });
@@ -117,6 +136,16 @@ try {
   page.on('pageerror', error => errors.push(error.message));
   await page.goto(`http://127.0.0.1:${server.address().port}`);
 
+  if (placementOnly) {
+    await page.locator('#message [data-image-slot="slot"] [role="status"]').filter({ hasText: '正在生成' }).waitFor();
+    await page.evaluate(() => window.imageFixture.complete());
+    await page.waitForFunction(() => document.querySelector('#message [data-image-status="ready"] img')?.naturalWidth === 832);
+    await assertMixedPlacement(page);
+    if (process.env.AIRP_IMAGE_SCREENSHOT) await page.locator('#message').screenshot({ path: process.env.AIRP_IMAGE_SCREENSHOT });
+    assert.deepEqual(errors, []);
+    await page.evaluate(() => window.imageFixture.dispose());
+    console.log('Mixed HTML paragraph illustration placement passed');
+  } else {
   // 1. Plugin Settings: ONLY the module toggle switch is present (no backend/preset clutter)
   const pluginSettings = page.locator('#plugin-settings');
   await pluginSettings.getByRole('switch', { name: '剧情配图', exact: true }).waitFor();
@@ -162,6 +191,7 @@ try {
   assert.equal((await card.innerText()).trim(), '');
   assert.equal(await card.evaluate(el => getComputedStyle(el.querySelector('.airp-img-hover-bar')).opacity), '0');
 
+  await assertMixedPlacement(page);
   // Real portrait, landscape and square rasters fit both chat width and viewport height.
   for (const viewport of [{ width: 1180, height: 920 }, { width: 390, height: 844 }]) {
     await page.setViewportSize(viewport);
@@ -630,6 +660,7 @@ try {
   await page.evaluate(() => window.imageFixture.dispose());
   for (const client of sseClients) client.end();
   console.log('Image studio, live SSE plan card, global appearance enable persistence, plugin switch, pure-image chat view, and zero-clipping typography passed');
+  }
 } finally {
   await browser.close();
   await new Promise(resolve => server.close(resolve));
