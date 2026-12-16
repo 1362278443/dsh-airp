@@ -8,6 +8,7 @@ import { createRequire } from 'node:module';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
+import { Context } from '@deepseek-ai/cordis';
 import { Controller } from '../src/client/core/controller.js';
 import { ImageController } from '../src/client/images/image-controller.js';
 import type { SessionEventLikeEntry, SessionEventSource, SessionEventWindow } from '@deepseek-ai/dsh-api-session-controller/client';
@@ -252,7 +253,7 @@ test('AirpChatView drives native TurnNavigator from canonical turnOutline across
         spec: () => true,
         inject: (_name: string, install: () => () => void) => { disposers.push(install()); },
       },
-      root: { get: () => undefined },
+      [Context.root]: { get: () => undefined },
     };
 
     installNativeProjection(ctx, controller, new ImageController(async () => ({ jobs: [], slots: [] }) as never));
@@ -435,7 +436,7 @@ test('AirpChatFlow renders canonical rows with data-chat-turn/anchor keys, assis
         spec: () => true,
         inject: (_name: string, install: () => () => void) => { disposers.push(install()); },
       },
-      root: { get: () => undefined },
+      [Context.root]: { get: () => undefined },
     };
 
     const rollbackRequests: unknown[] = [];

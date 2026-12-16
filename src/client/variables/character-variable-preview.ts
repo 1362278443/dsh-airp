@@ -65,9 +65,9 @@ export function useCharacterVariablePreview(request: PreviewRequest, active: boo
   const activated = latest.current.active;
   const [snapshot, setSnapshot] = useState<PreviewSnapshot>({ key: '', loading: false, error: '' });
   const cache = useRef(snapshot);
-  const dependencies = useRef<string>();
-  const previewFlight = useRef<PreviewFlight>();
-  const dependencyFlight = useRef<DependencyFlight>();
+  const dependencies = useRef<string | undefined>(undefined);
+  const previewFlight = useRef<PreviewFlight | undefined>(undefined);
+  const dependencyFlight = useRef<DependencyFlight | undefined>(undefined);
   const mounted = useRef(true);
   const publish = useCallback((next: PreviewSnapshot) => {
     cache.current = next;

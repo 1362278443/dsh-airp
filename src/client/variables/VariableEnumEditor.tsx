@@ -60,7 +60,7 @@ export function EnumEditor({
   if (keysRef.current.length > listLen) keysRef.current.length = listLen;
   const itemKeys = keysRef.current;
   const container = useRef<HTMLDivElement>(null),
-    pendingFocus = useRef<number>();
+    pendingFocus = useRef<number | undefined>(undefined);
   const dirty = Object.keys(drafts).length > 0;
   useEffect(() => {
     onEditState?.({ dirty, busy: false });

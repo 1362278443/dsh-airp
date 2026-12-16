@@ -1,34 +1,14 @@
 import { build } from 'esbuild';
 import { chromium } from '@playwright/test';
-import { readFile, mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { createServer } from 'node:http';
 import assert from 'node:assert/strict';
+import { primitivesFixture, primitivesLoaders } from './helpers/primitives-browser.mjs';
 
 const root = process.cwd();
 const output = await mkdtemp(join(tmpdir(), 'airp-org-quote-browser-'));
-
-const nativePath = `${root}/node_modules/@deepseek-ai/dsh-client-ui-primitives/lib/index.js`;
-const native = await readFile(nativePath, 'utf8');
-const before =
-  native.split('//#region lib/types/RiskConfirmation.js')[0] +
-  native.match(/\/\/#region lib\/types\/Toast.js[\s\S]*?\/\/#endregion/)[0];
-const controls = before
-  .split('\n')
-  .filter(
-    line =>
-      !line.startsWith('import ') ||
-      /from ["'](react(?:\/jsx-runtime)?|react-dom|clsx|@deepseek-ai\/dsh-util-workspace-path)["']|from ["']\.\/.*\.module\.css["']/.test(
-        line,
-      ),
-  )
-  .join('\n');
-const allExports = native
-  .match(/export \{([^}]+)\};/s)[1]
-  .split(',')
-  .map(s => s.trim())
-  .filter(name => new RegExp('^(?:var|function|class|const) ' + name + '[ (={]', 'm').test(controls));
 
 const entrySource = `
 import React, { useSyncExternalStore } from 'react';
@@ -93,16 +73,10 @@ const bundle = await build({
   platform: 'browser',
   jsx: 'automatic',
   nodePaths: [`${root}/node_modules`],
-  loader: { '.css': 'local-css' },
+  loader: primitivesLoaders,
   define: { 'process.env.NODE_ENV': '"production"', '__AIRP_FRAME_LIBRARIES__': '""' },
   plugins: [
-    {
-      name: 'installed-native-controls',
-      setup(b) {
-        b.onLoad({ filter: /dsh-client-ui-primitives\/lib\/index\.js$/ }, () => ({
-          contents: `import * as FixtureReact from 'react';
-${controls}
-export {${allExports.join(',')}};
+    primitivesFixture(`import * as FixtureReact from 'react';
 export function MarkdownText({ text }) {
   const paragraphs = String(text ?? '').split(/\\n\\n+/);
   return FixtureReact.createElement(
@@ -128,12 +102,7 @@ export function MarkdownText({ text }) {
     }),
   );
 }
-export const JsonTree = () => null;`,
-          loader: 'js',
-          resolveDir: `${root}/node_modules/@deepseek-ai/dsh-client-ui-primitives/lib`,
-        }));
-      },
-    },
+export const JsonTree = () => null;`),
   ],
 });
 

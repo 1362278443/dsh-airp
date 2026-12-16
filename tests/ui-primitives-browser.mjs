@@ -1,33 +1,14 @@
 import { build } from 'esbuild';
 import { chromium } from '@playwright/test';
-import { readFile, mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createServer } from 'node:http';
 import assert from 'node:assert/strict';
+import { primitivesFixture, primitivesLoaders } from './helpers/primitives-browser.mjs';
 
 const root = process.cwd();
 const output = await mkdtemp(join(tmpdir(), 'airp-ui-primitives-'));
-const nativePath = root + '/node_modules/@deepseek-ai/dsh-client-ui-primitives/lib/index.js';
-const native = await readFile(nativePath, 'utf8');
-const before =
-  native.split('//#region lib/types/RiskConfirmation.js')[0] +
-  native.match(/\/\/#region lib\/types\/Toast.js[\s\S]*?\/\/#endregion/)[0];
-const controls = before
-  .split('\n')
-  .filter(
-    line =>
-      !line.startsWith('import ') ||
-      /from ["'](react(?:\/jsx-runtime)?|react-dom|clsx|@deepseek-ai\/dsh-util-workspace-path)["']|from ["']\.\/.*\.module\.css["']/.test(
-        line,
-      ),
-  )
-  .join('\n');
-const allExports = native
-  .match(/export \{([^}]+)\};/s)[1]
-  .split(',')
-  .map(s => s.trim())
-  .filter(name => new RegExp('^(?:var|function|class|const) ' + name + '[ (={]', 'm').test(controls));
 
 const entrySource = `
 import React, { useState } from 'react';
@@ -141,20 +122,9 @@ const bundle = await build({
   platform: 'browser',
   jsx: 'automatic',
   nodePaths: [root + '/node_modules'],
-  loader: { '.css': 'local-css' },
+  loader: primitivesLoaders,
   define: { 'process.env.NODE_ENV': '"production"' },
-  plugins: [
-    {
-      name: 'installed-native-controls',
-      setup(b) {
-        b.onLoad({ filter: /dsh-client-ui-primitives\/lib\/index\.js$/ }, () => ({
-          contents: controls + '\nexport {' + allExports.join(',') + '};',
-          loader: 'js',
-          resolveDir: root + '/node_modules/@deepseek-ai/dsh-client-ui-primitives/lib',
-        }));
-      },
-    },
-  ],
+  plugins: [primitivesFixture()],
 });
 
 const app = bundle.outputFiles.find(f => f.path.endsWith('.js')).text;

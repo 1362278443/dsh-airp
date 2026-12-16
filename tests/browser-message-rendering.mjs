@@ -153,7 +153,7 @@ const bundle = await build({
   plugins: [{ name: 'native-markdown-fixture', setup(builder) {
     builder.onResolve({ filter: /^@deepseek-ai\/dsh-client-ui-primitives$/ }, () => ({ path: 'primitives', namespace: 'fixture' }));
     builder.onLoad({ filter: /.*/, namespace: 'fixture' }, () => ({
-      contents: 'import React from "react";export const MarkdownText=({text})=>React.createElement("p",{"data-native-markdown":true},text);export const StateDot=({state})=>React.createElement("span",{"data-state":state,"aria-hidden":true});export const DisclosureRow=({title,open,onToggle})=>React.createElement("button",{"aria-expanded":open,onClick:onToggle},title);export const Button=({children,icon,variant,size,...props})=>React.createElement("button",props,icon,children);export const Tooltip=({children})=>children;export const Modal=()=>null;const Icon=()=>React.createElement("span",{"aria-hidden":true});export {Icon as IconChevronDownOutlineRegular,Icon as IconBranchOutlineRegular,Icon as IconEditOutlineRegular,Icon as IconChevronLeftOutlineRegular,Icon as IconChevronRightOutlineRegular,Icon as IconPlusOutlineRegular,Icon as IconRefreshOutlineRegular};',
+      contents: 'import React from "react";export const MarkdownText=({text})=>React.createElement("p",{"data-native-markdown":true},text);export const StateDot=({state})=>React.createElement("span",{"data-state":state,"aria-hidden":true});export const DisclosureRow=({title,open,onToggle})=>React.createElement("button",{"aria-expanded":open,onClick:onToggle},title);export const Button=({children,icon,variant,size,...props})=>React.createElement("button",props,icon,children);export const Tooltip=({children})=>children;export const Modal=()=>null;const Icon=()=>React.createElement("span",{"aria-hidden":true});export {Icon as IconChevronDownOutlineRegular,Icon as IconBranchOutlineRegular,Icon as IconEditOutlineRegular,Icon as IconChevronLeftOutlineRegular,Icon as IconChevronRightOutlineRegular,Icon as IconPlusOutlineRegular,Icon as IconRefreshOutlineRegular,Icon as IconCloseOutlineRegular,Icon as IconSparkleRegular};',
       loader: 'js', resolveDir: process.cwd(),
     }));
   } }],
@@ -366,6 +366,7 @@ try {
   assert.deepEqual(await iframe.evaluate(element => [element.parentElement, element].map(node => getComputedStyle(node).transitionDuration)),
     ['0s', '0s'], 'the frame does not slide or fade with reduced motion');
   await page.emulateMedia({ reducedMotion: 'no-preference' });
+  await settle(page);
 
   const swipeText = page.locator('#swipe-text');
   const swipeHost = page.locator('#gesture-root .airp-message-content');

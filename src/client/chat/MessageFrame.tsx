@@ -62,7 +62,7 @@ function ReadyMessageFrame({
 }) {
   const ref = useRef<HTMLIFrameElement>(null),
     snapshotRef = useRef(snapshot),
-    synchronizeSnapshot = useRef<() => void>(),
+    synchronizeSnapshot = useRef<(() => void) | undefined>(undefined),
     [height, setHeight] = useState(initialFrameHeight),
     [error, setError] = useState(''),
     [errorOpen, setErrorOpen] = useState(false),

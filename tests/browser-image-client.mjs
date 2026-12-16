@@ -5,6 +5,7 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { dirname } from 'node:path';
 import sharp from 'sharp';
+import { primitivesFixture } from './helpers/primitives-browser.mjs';
 
 const bundle = await build({
   entryPoints: ['tests/fixtures/image-client-browser.tsx'],
@@ -15,8 +16,9 @@ const bundle = await build({
   jsx: 'automatic',
   outfile: 'image-client.js',
   define: { __AIRP_FRAME_LIBRARIES__: '""' },
-  loader: { '.woff2': 'dataurl', '.woff': 'dataurl', '.ttf': 'dataurl' },
+  loader: { '.woff2': 'dataurl', '.woff': 'dataurl', '.ttf': 'dataurl', '.svg': 'dataurl', '.png': 'dataurl' },
   plugins: [
+    primitivesFixture(),
     {
       name: 'native-css-modules',
       setup(builder) {

@@ -194,7 +194,7 @@ function OpeningPreview({
 }) {
   const [result, setResult] = useState<{ stamp: string; state?: VariableRuntimeState; error?: string }>(),
     [busy, setBusy] = useState(false),
-    abort = useRef<AbortController>(),
+    abort = useRef<AbortController | undefined>(undefined),
     sequence = useRef(0);
   const stamp = JSON.stringify(request),
     current = result?.stamp === stamp ? result : undefined;

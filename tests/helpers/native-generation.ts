@@ -1,11 +1,13 @@
 import { Context } from '@deepseek-ai/cordis';
 import { AgentRegistry, type Agent } from '@deepseek-ai/dsh-agent';
 import { AgentLoop } from '@deepseek-ai/dsh-agent-loop';
-import { SessionStore, SessionId } from '@deepseek-ai/dsh-session';
+import { SessionId } from '@deepseek-ai/dsh-session';
+import { SessionStore } from '@deepseek-ai/dsh-session-store';
 import { SessionProjectionRegistry } from '@deepseek-ai/dsh-session-projection';
 import { SystemPrompt } from '@deepseek-ai/dsh-system-prompt';
 import { ToolsService } from '@deepseek-ai/dsh-tools';
-import { NativeToolExecutor } from '@deepseek-ai/dsh-tool-executor-native';
+import { NativeToolRegistry } from '@deepseek-ai/dsh-tool-registry-native';
+import { MemorySessionDataService } from '@deepseek-ai/dsh-agent-loop-testkit';
 import { dshHomePath } from '@deepseek-ai/dsh-home-paths';
 import type { GenerateOptions, StreamChunk } from '@deepseek-ai/dsh-llm';
 import { mkdtemp, rm } from 'node:fs/promises';
@@ -50,8 +52,9 @@ export async function nativeGeneration(provider: (options: GenerateOptions, inde
     resolveModelInfo: async () => ({ context: { contextWindow: 8192 } }),
   });
   ctx.provide('agentDefaultModel', { currentSelection: () => selection });
-  for (const [plugin, config] of [[SessionProjectionRegistry], [SessionStore], [AgentRegistry], [ToolsService], [SystemPrompt, { includeHarnessIdentity: false, includeRuntimeContext: false }], [AgentLoop, { agents: [], maxParallelToolCalls: 10 }]] as const) await ctx.plugin(plugin as never, config).await();
-  ctx.tools.setExecutor(new NativeToolExecutor(ctx));
+  new MemorySessionDataService(ctx);
+  for (const [plugin, config] of [[SessionStore], [SessionProjectionRegistry], [AgentRegistry], [SystemPrompt, { includeHarnessIdentity: false, includeRuntimeContext: false }], [ToolsService], [AgentLoop, { maxParallelToolCalls: 10 }]] as const) await ctx.plugin(plugin as never, config).await();
+  ctx.tools.setRoot(new NativeToolRegistry());
   // This unrelated host tool must never become callable in an AIRP turn.
   ctx.tools.register({ name: 'host_shell', description: 'Host programming', parameters: { type: 'object', properties: {} }, output: { schema: { type: 'object', properties: {} }, render: () => [] }, execute: async () => { throw Error('host programming tool executed'); } });
   const models = new ModelBridge(ctx), sessions = new Sessions(storage, assets, runner, models), generation = new Generation(storage, runner, models, sessions);

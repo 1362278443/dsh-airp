@@ -1,7 +1,7 @@
 import { UserMessageBubble } from '@deepseek-ai/dsh-client-ui-primitives';
 import { cloneElement, useCallback, useEffect, useMemo, useSyncExternalStore } from 'react';
 import type { ComponentType, ReactElement } from 'react';
-import type { Context } from '@deepseek-ai/cordis';
+import { Context } from '@deepseek-ai/cordis';
 import type { SessionEventLike, SessionEventSource, SessionSnapshot } from '@deepseek-ai/dsh-api-session-controller/client';
 import type {
   AssistantChatData,
@@ -16,7 +16,7 @@ import type {
 } from '@deepseek-ai/dsh-client-ui-chat/client';
 import type { AssistantBlock, ConversationSnapshot } from '@deepseek-ai/dsh-client-ui-conversation/client';
 import type { StoredEntry } from '@deepseek-ai/dsh-client-ui-slots';
-import type { MessageId } from '@deepseek-ai/dsh-llm/brand';
+import type { MessageId } from '@deepseek-ai/dsh-llm';
 import type { SessionId, SessionSeq } from '@deepseek-ai/dsh-session/types';
 import type { ImageAttachmentRef } from '@deepseek-ai/dsh-attachment';
 import type { RuntimeSnapshot } from '../../shared/core/message-runtime.js';
@@ -233,7 +233,7 @@ function decorateChatView(ctx: Context, controller: Controller): void {
       if (installed && installed.entry.component === installed.component) {
         installed.entry.component = installed.original;
         installed = null;
-        refresh(ctx.root);
+        refresh(ctx[Context.root]);
       } else {
         installed = null;
       }
@@ -276,7 +276,7 @@ function decorateChatFlow(ctx: Context, controller: Controller, imageController:
       if (installed && installed.entry.component === installed.component) {
         installed.entry.component = installed.original;
         installed = null;
-        refresh(ctx.root);
+        refresh(ctx[Context.root]);
       } else {
         installed = null;
       }
@@ -364,7 +364,7 @@ export function installNativeProjection(ctx: Context, controller: Controller, im
           changed = true;
         }
       installed.clear();
-      if (changed && ctx.root.get('slots') && ctx.root.slots.spec('conversation.chat.node')) refresh(ctx.root);
+      if (changed && ctx[Context.root].get('slots') && ctx[Context.root].slots.spec('conversation.chat.node')) refresh(ctx[Context.root]);
     };
   });
 }
@@ -528,13 +528,14 @@ function AirpChatFlow({
       cwd: props.cwd,
       openFile: props.openFile,
       inspectCall: props.inspectCall,
+      inspectRequest: props.inspectRequest,
       forkAt: props.forkAt,
       loadImage: Object.assign(
         (attachment: ImageAttachmentRef) => imageAttachmentTarget(attachment) ? Promise.resolve(generatedImageUrl(attachment.attachmentId)) : props.loadImage(attachment),
         { peek: (attachment: ImageAttachmentRef) => imageAttachmentTarget(attachment) ? generatedImageUrl(attachment.attachmentId) : props.loadImage.peek?.(attachment) },
       ),
     }),
-    [props.cwd, props.openFile, props.inspectCall, props.forkAt, props.loadImage],
+    [props.cwd, props.openFile, props.inspectCall, props.inspectRequest, props.forkAt, props.loadImage],
   );
 
   const canonicalRows: ReactElement[] = [];
@@ -566,6 +567,7 @@ function AirpChatFlow({
           turnData: undefined,
           disclosureReset: staticDisclosureReset,
           useGroupAction: props.useGroupAction,
+          usePresentation: props.usePresentation,
         };
         canonicalRows.push(
           <div
@@ -666,6 +668,7 @@ function AirpChatFlow({
         turnData: turnLocation.data,
         disclosureReset: staticDisclosureReset,
         useGroupAction: props.useGroupAction,
+        usePresentation: props.usePresentation,
       };
       canonicalRows.push(
         <div
@@ -721,7 +724,7 @@ function AirpChatFlow({
           },
         };
         liveIllustrationTargets.set(node, item);
-        const hookContext: ChatNodeHookContext = { turnData: turnLocation.data, disclosureReset: staticDisclosureReset, useGroupAction: props.useGroupAction };
+        const hookContext: ChatNodeHookContext = { turnData: turnLocation.data, disclosureReset: staticDisclosureReset, useGroupAction: props.useGroupAction, usePresentation: props.usePresentation };
         return <div key={`${item.messageId}:${item.candidateId}`} data-airp-live-illustrations>
           {props.renderSlot('conversation.chat.node', { ...nodeOwner, node }, { entryKey: 'assistant-step', hookContext })}
         </div>;

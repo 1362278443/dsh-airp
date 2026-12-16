@@ -248,7 +248,7 @@ function VariableWorkspace({
     () => (previewState.result ? projectDefinition(schema, runtime, definition.mvu) : undefined),
     [previewState.result, projectDefinition, schema, runtime, definition.mvu],
   );
-  const previousRoot = useRef<WorkspaceField>();
+  const previousRoot = useRef<WorkspaceField | undefined>(undefined);
   const root = useMemo(() => {
     const next = variableWorkspaceFields(
       schema,
@@ -274,7 +274,7 @@ function VariableWorkspace({
     listScroll = useRef(0),
     scroll = useRef(new Map<string, number>()),
     lastSelected = useRef(selected),
-    pendingRenameId = useRef<string>();
+    pendingRenameId = useRef<string | undefined>(undefined);
   const editStates = useRef(new Map<string, SessionEditState>());
   const report = useMemo(
     () => (id: string, state?: SessionEditState) => {
@@ -299,7 +299,7 @@ function VariableWorkspace({
   const field = findWorkspaceField(root, selected) ?? root,
     definitionField = (template && findWorkspaceField(root, template)) || field;
   const filtered = useMemo(() => filterWorkspaceFields(root, search), [root, search]),
-    previousVisible = useRef<Set<string>>();
+    previousVisible = useRef<Set<string> | undefined>(undefined);
   const visible = useMemo(() => {
     if (!search.trim()) return undefined;
     const next = new Set<string>();

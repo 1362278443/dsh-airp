@@ -17,8 +17,9 @@ import type { MessageRuntimeRequest, MessageRuntimeResult } from '../src/shared/
 import { getVariables, updateVariables, replaceVariables, subscribeVariables } from '../src/client/core/api.js';
 import { Controller } from '../src/client/core/controller.js';
 import { HostNativeBridge } from '../src/host/bridge/native-bridge.js';
-import { Session as NativeSession, SessionId, SessionSeq, snapshotSessionEvent } from '@deepseek-ai/dsh-session';
+import { SessionId, SessionSeq, snapshotSessionEvent } from '@deepseek-ai/dsh-session';
 import { createSystemMessage } from '@deepseek-ai/dsh-llm';
+import { testSession } from './helpers/native-session.js';
 
 const state = (variables: JsonObject): LocalState => ({ variables, worldInfoTiming: { marker: 7 } });
 const message = (text: string, variables: JsonObject): Message => {
@@ -393,7 +394,7 @@ for (const scope of ['session', 'global'] as const) test(`public ${scope} write 
  const other = f.storage.createSession(sessionData(f.storage.getSession(f.session.id))), healthy = message('healthy story', { score: 8 });
  healthy.sessionId = other.id; f.storage.insertMessage(other.id, healthy);
  const nativeEvents: any[] = [{ type: 'system/message', seq: SessionSeq(0), time: 1, data: { turn: 1, step: 1, message: createSystemMessage('native system') }, surfaceOp: 'append' }, { type: 'session/end-seed', seq: SessionSeq(1), time: 1, data: {} }];
- const real = NativeSession.create(SessionId(other.id), nativeEvents, { version: 4, id: SessionId(other.id), createdAt: 1, isSeeded: false, agentPreset: 'dsh-airp' });
+ const real = testSession(SessionId(other.id), nativeEvents, { version: 4, id: SessionId(other.id), createdAt: 1, isSeeded: false, agentPreset: 'dsh-airp' });
  const nativeSession = { id: real.id, header: real.header, get seq() { return real.seq; }, append(type: never, data: never, ...options: never[]) { const event = (real.append as Function)(type, data, ...options); nativeEvents.push(snapshotSessionEvent(event)); return event; } };
  const ctx = {
   connection: { fetch: { register: (entry: { path: string; fetch: (request: Request) => Promise<Response> }) => { handlers.set(entry.path, entry.fetch); return async () => {}; } } },
@@ -415,7 +416,7 @@ for (const scope of ['session', 'global'] as const) test(`public ${scope} write 
   const result = await updateVariables(query, [{ op: 'add', path: 'score', value: 1 }], initial.revision);
   assert.deepEqual(result.values, scope === 'session' ? { score: 31 } : { score: 2 });
   assert.ok(result.warnings?.some(warning => warning.includes('native history unavailable') && warning.includes(f.session.id)));
-  if (scope === 'global') {
+   if (scope === 'global') {
    assert.deepEqual(f.storage.getGlobals(), { revision: 3, values: { score: 2 } });
    assert.ok(flushed.includes(other.id));
    const markers = nativeEvents.flatMap(event => event.type === 'user/message' && event.data.content[0]?.type === 'text' ? [JSON.parse(event.data.content[0].text)] : []);

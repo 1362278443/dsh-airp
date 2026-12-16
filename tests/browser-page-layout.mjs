@@ -1,19 +1,14 @@
 import {build} from 'esbuild';
 import {chromium} from '@playwright/test';
-import {readFile,mkdtemp,rm} from 'node:fs/promises';
+import {mkdtemp,rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {createServer} from 'node:http';
 import {PNG} from 'pngjs';
 import assert from 'node:assert/strict';
+import {primitivesFixture,primitivesLoaders} from './helpers/primitives-browser.mjs';
 const root=process.cwd(), output=await mkdtemp(join(tmpdir(),'airp-page-layout-'));
-// Load the installed controls verbatim, without unrelated Markdown/code-renderer dependencies.
-const nativePath=root+'/node_modules/@deepseek-ai/dsh-client-ui-primitives/lib/index.js';
-const native=await readFile(nativePath,'utf8');
-const before=native.split('//#region lib/types/RiskConfirmation.js')[0]+native.match(/\/\/#region lib\/types\/Toast.js[\s\S]*?\/\/#endregion/)[0];
-const controls=before.split('\n').filter(line=>!line.startsWith('import ')||/from ["'](react(?:\/jsx-runtime)?|react-dom|clsx|@deepseek-ai\/dsh-util-workspace-path)["']|from ["']\.\/.*\.module\.css["']/.test(line)).join('\n');
-const allExports=native.match(/export \{([^}]+)\};/s)[1].split(',').map(s=>s.trim()).filter(name=>new RegExp('^(?:var|function|class|const) '+name+'[ (={]','m').test(controls));
-const bundle=await build({entryPoints:[root+'/tests/fixtures/page-layout-browser.tsx'],bundle:true,write:false,outdir:output,format:'esm',platform:'browser',jsx:'automatic',nodePaths:[root+'/node_modules'],loader:{'.css':'local-css'},define:{'process.env.NODE_ENV':'"production"','__AIRP_FRAME_LIBRARIES__':'""'},plugins:[{name:'installed-native-controls',setup(b){b.onLoad({filter:/dsh-client-ui-primitives\/lib\/index\.js$/},()=>({contents:controls+'\nexport {'+allExports.join(',')+'};\nexport const MarkdownText=()=>null, JsonTree=()=>null;',loader:'js',resolveDir:root+'/node_modules/@deepseek-ai/dsh-client-ui-primitives/lib'}));}}]});
+const bundle=await build({entryPoints:[root+'/tests/fixtures/page-layout-browser.tsx'],bundle:true,write:false,outdir:output,format:'esm',platform:'browser',jsx:'automatic',nodePaths:[root+'/node_modules'],loader:primitivesLoaders,define:{'process.env.NODE_ENV':'"production"','__AIRP_FRAME_LIBRARIES__':'""'},plugins:[primitivesFixture('export const MarkdownText=()=>null; export const JsonTree=()=>null;')]});
 const app=bundle.outputFiles.find(f=>f.path.endsWith('.js')).text, css=bundle.outputFiles.find(f=>f.path.endsWith('.css')).text;
 const bindings={primaryWorldbookId:null,auxiliaryWorldbookIds:[],personaWorldbookId:null,selectedOrder:0,unresolved:[]};
 const items=[];for(const [kind,names] of Object.entries({character:['林间旅人','晨星','伊芙','星际领航员','雨夜来客','探险日志'],worldbook:['世界观与地理','角色关系','城市与日常生活','星际航行手册'],preset:['角色叙事','日常对话','默认预设'],persona:['旅行者','观察者']}))for(const [i,name] of names.entries())items.push({id:kind+'-'+i,kind,name,revision:1,contentHash:'fixture',image:null,hasImage:false,bindings,data:kind==='character'?{name,description:'穿行在城市与森林之间的旅人。',personality:'温和、敏锐，喜欢记录沿途的故事。',first_mes:'旅途从这里开始。',extensions:{}}:kind==='worldbook'?{entries:{0:{uid:0,comment:'城市与地理',key:['城市'],content:'沿河建立的小城，有古老的图书馆。',disable:false,constant:false,position:0,order:100}}}:kind==='preset'?{prompts:[{name:'叙事风格',identifier:'main',role:'system',content:'保持自然、细腻的角色对话。'},{name:'聊天历史',identifier:'chatHistory',marker:true,role:'system'}],prompt_order:[{character_id:100001,order:[{identifier:'main',enabled:true},{identifier:'chatHistory',enabled:true}]}]}:{name,description:'对话中我的身份。'}});

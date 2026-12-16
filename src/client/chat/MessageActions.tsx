@@ -152,7 +152,7 @@ function MessageInteraction(props: MessageActionsProps) {
   const content = useRef<HTMLDivElement>(null);
   const motion = useRef<Animation | null>(null);
   const paint = useRef(0);
-  const pressTimer = useRef<number>();
+  const pressTimer = useRef<number | undefined>(undefined);
   const previousVariant = useRef({ id: variant?.id, index: variantIndex });
   const reducedMotion = useReducedMotion();
 

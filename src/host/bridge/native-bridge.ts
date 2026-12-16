@@ -3,6 +3,7 @@ import type { Agent } from '@deepseek-ai/dsh-agent';
 import type {} from '@deepseek-ai/dsh-agent-preset-registry';
 import { SessionQueryError } from '@deepseek-ai/dsh-session-query';
 import type {} from '@deepseek-ai/dsh-workspace';
+import { AgentToolRegistry } from '@deepseek-ai/dsh-tools/pipeline';
 import type { ToolDefinition } from '@deepseek-ai/dsh-tools';
 import { dshHomePath } from '@deepseek-ai/dsh-home-paths';
 import { mkdir, realpath, rmdir } from 'node:fs/promises';
@@ -34,8 +35,13 @@ import { Generation } from '../generation/generation.js';
 import type { NativeGeneration } from '../generation/generation.js';
 import { registerVariableTools, VARIABLE_TOOL_NAMES } from '../variables/tools.js';
 import { spresetBodyToolNames } from '../../shared/preset/spreset.js';
-import { ImageService, type ForegroundImageConfiguration } from '../images/service.js';
-import { buildGenerateImageToolSchema, buildUpdateAppearanceToolSchema } from '../../shared/images/index.js';
+import type { ImageService } from '../images/service.js';
+import {
+  buildGenerateImageToolSchema,
+  buildUpdateAppearanceToolSchema,
+  GENERATE_IMAGE_TOOL_NAME,
+  UPDATE_APPEARANCE_TOOL_NAME,
+} from '../../shared/images/index.js';
 
 const PRESET = 'dsh-airp';
 interface Projection {
@@ -79,7 +85,9 @@ export class HostNativeBridge {
   private readonly foregroundImageAgents = new WeakSet<Agent>();
   private readonly attached = new WeakSet<Agent>();
   private readonly agents = new Set<Agent>();
-  private readonly bodyReceivers = new Map<Agent, (() => void)[]>();
+  private readonly toolRegistry = new AgentToolRegistry();
+  private readonly bodyTools = new Map<string, () => void>();
+  private imageToolsReady = false;
   private readonly disposers: (() => unknown)[] = [];
   constructor(
     private readonly ctx: Context,
@@ -90,6 +98,7 @@ export class HostNativeBridge {
   ) {}
 
   async register(): Promise<void> {
+    this.disposers.push(this.ctx.tools.include(this.toolRegistry));
     this.disposers.push(
       await this.ctx.agentPresets.register({
         id: PRESET,
@@ -139,7 +148,7 @@ export class HostNativeBridge {
           const live = this.live.get(session.id);
           if (event.type === 'turn/start') {
             const agent = this.ctx.agents.get(session.id);
-            if (agent && this.attached.has(agent)) this.registerBodyReceivers(agent);
+            if (agent && this.attached.has(agent)) this.updateAgentTools(agent);
           }
           if (event.type === 'system/message') {
             const projection = this.projections.get(session);
@@ -189,6 +198,12 @@ export class HostNativeBridge {
         { global: true },
       ),
     );
+    this.disposers.push(
+      this.ctx.on('agent-preset/selected', sessionId => {
+        const agent = this.ctx.agents.get(sessionId);
+        if (agent && this.attached.has(agent)) this.updateAgentTools(agent);
+      }),
+    );
     for (const agent of this.ctx.agents.list()) this.attach(agent);
     for (const summary of this.storage.listSessions()) {
       if (summary.activeAttemptId && !this.live.has(summary.id)) {
@@ -210,13 +225,29 @@ export class HostNativeBridge {
     live.imageAdmission = queued.then(() => {}, () => {});
     return queued;
   }
-  /** Register synchronously; native tool admission awaits each tool's step-time condition. */
-  private registerBodyReceivers(agent: Agent): void {
-    for (const dispose of this.bodyReceivers.get(agent) ?? []) dispose();
+  /** Refresh the tools an Agent sees before its next model step starts. */
+  private updateAgentTools(agent: Agent): void {
     const defaultPreset = this.storage.getSettings().data.defaultPresetId;
     const preset = defaultPreset ? this.storage.getAsset(defaultPreset, 'preset').data : {};
-    const receivers = spresetBodyToolNames(preset).map(name =>
-      agent.ctx.tools.register({
+    const names = spresetBodyToolNames(preset);
+    for (const name of names) this.ensureBodyTool(name);
+    this.foregroundImageAgents.delete(agent);
+    if (this.images) {
+      // Native tools resolve before pre-step admission creates a live story run.
+      const selected = this.projectionWakes.has(agent) ? null : this.images.foregroundConfiguration(agent.id);
+      if (selected) {
+        this.ensureImageTools();
+        names.push(GENERATE_IMAGE_TOOL_NAME, UPDATE_APPEARANCE_TOOL_NAME);
+        this.foregroundImageAgents.add(agent);
+      }
+    }
+    this.toolRegistry.set(agent, names);
+  }
+  private ensureBodyTool(name: string): void {
+    if (this.bodyTools.has(name)) return;
+    this.bodyTools.set(
+      name,
+      this.toolRegistry.register({
         name,
         description: 'Receive the configured preset story body.',
         parameters: { type: 'object', additionalProperties: true },
@@ -230,7 +261,8 @@ export class HostNativeBridge {
           render: (_args, result) => [{ type: 'text', text: JSON.stringify(result) }],
         },
         execute: async (_args, exec) => {
-          const run = this.live.get(agent.id)?.run;
+          const agentId = exec.agent?.id;
+          const run = agentId ? this.live.get(agentId)?.run : undefined;
           if (
             !run ||
             exec.agent?.id !== run.attempt.sessionId ||
@@ -243,63 +275,55 @@ export class HostNativeBridge {
         },
       }),
     );
-    this.foregroundImageAgents.delete(agent);
-    if (this.images) {
-      let configuration: Promise<ForegroundImageConfiguration | null> | undefined;
-      const foregroundConfiguration = () => {
-        // Native tools resolve before pre-step admission creates a live story run.
-        if (this.projectionWakes.has(agent)) return null;
-        return configuration ??= this.images!.foregroundConfiguration(agent.id);
-      };
-      let schema = buildGenerateImageToolSchema('comfyui', 'foreground');
-      const generateTool: ToolDefinition = {
-        name: schema.name,
-        get parameters() { return schema.parameters; },
-        get description() { return schema.description; },
-        output: { schema: { type: 'object', properties: { ok: { type: 'boolean' }, slotId: { type: 'string' }, status: { type: 'string', enum: ['queued'] } }, required: ['ok', 'slotId', 'status'], additionalProperties: false }, render: (_args, result) => [{ type: 'text', text: JSON.stringify(result) }] },
-        execute: async (args, exec) => {
-          const live = this.live.get(agent.id);
-          if (!live || exec.agent?.id !== live.run.attempt.sessionId) throw new ContractError('生图工具没有绑定的 AIRP 请求', 'busy');
-          return this.imageAdmission(live, async () => {
-            const run = live.run;
-            await run.working.ready(exec.signal);
-            run.working.save(() => {
-              run.working.checkpoint.settlement ??= { messageId: run.attempt.action !== 'normal' ? run.attempt.targetMessageId : crypto.randomUUID(), candidateId: crypto.randomUUID(), status: 'completed', committed: false };
-            });
-            await this.publishRunning(live);
-            const identity = run.working.checkpoint.settlement!;
-            const paragraphs = (live.streamedText || run.working.checkpoint.body.text).split(/\n\s*\n/).map(value => value.trim()).filter(Boolean);
-            return this.images!.admitForegroundGenerateImage(run.attempt.sessionId, identity.messageId!, identity.candidateId!, Math.max(0, paragraphs.length - 1), paragraphs.at(-1)?.slice(-120) ?? '', args, live.streamedText || run.working.checkpoint.body.text);
+  }
+  private ensureImageTools(): void {
+    if (this.imageToolsReady || !this.images) return;
+    this.imageToolsReady = true;
+    const images = this.images;
+    const defaultSchema = buildGenerateImageToolSchema('comfyui', 'foreground');
+    const generateTool: ToolDefinition = {
+      name: defaultSchema.name,
+      get parameters() {
+        return buildGenerateImageToolSchema(images.foregroundConfiguration('')?.backend ?? 'comfyui', 'foreground').parameters;
+      },
+      get description() { return defaultSchema.description; },
+      output: { schema: { type: 'object', properties: { ok: { type: 'boolean' }, slotId: { type: 'string' }, status: { type: 'string', enum: ['queued'] } }, required: ['ok', 'slotId', 'status'], additionalProperties: false }, render: (_args, result) => [{ type: 'text', text: JSON.stringify(result) }] },
+      execute: async (args, exec) => {
+        const agentId = exec.agent?.id;
+        const live = agentId ? this.live.get(agentId) : undefined;
+        if (!live || !exec.agent || exec.agent.id !== live.run.attempt.sessionId) throw new ContractError('生图工具没有绑定的 AIRP 请求', 'busy');
+        return this.imageAdmission(live, async () => {
+          const run = live.run;
+          await run.working.ready(exec.signal);
+          run.working.save(() => {
+            run.working.checkpoint.settlement ??= { messageId: run.attempt.action !== 'normal' ? run.attempt.targetMessageId : crypto.randomUUID(), candidateId: crypto.randomUUID(), status: 'completed', committed: false };
           });
-        },
-      };
-      receivers.push(agent.ctx.tools.register(generateTool, { when: async ({ signal }) => {
-        const selected = await foregroundConfiguration();
-        signal.throwIfAborted();
-        if (!selected) return false;
-        schema = buildGenerateImageToolSchema(selected.backend, 'foreground');
-        this.foregroundImageAgents.add(agent);
-        return true;
-      } }));
-      const appearanceSchema = buildUpdateAppearanceToolSchema();
-      receivers.push(agent.ctx.tools.register({
-        ...appearanceSchema,
-        output: { schema: { type: 'object', properties: { ok: { type: 'boolean' } }, required: ['ok'], additionalProperties: false }, render: (_args, result) => [{ type: 'text', text: JSON.stringify(result) }] },
-        execute: async (args, exec) => {
-          const live = this.live.get(agent.id);
-          if (!live || exec.agent?.id !== live.run.attempt.sessionId) throw new ContractError('外貌工具没有绑定的 AIRP 请求', 'busy');
-          return this.imageAdmission(live, async () => {
-            const run = live.run;
-            await run.working.ready(exec.signal);
-            run.working.save(() => { run.working.checkpoint.settlement ??= { messageId: run.attempt.action !== 'normal' ? run.attempt.targetMessageId : crypto.randomUUID(), candidateId: crypto.randomUUID(), status: 'completed', committed: false }; });
-            await this.publishRunning(live);
-            const identity = run.working.checkpoint.settlement!;
-            return this.images!.admitForegroundAppearance({ sessionId: run.attempt.sessionId, messageId: identity.messageId!, candidateId: identity.candidateId! }, args);
-          });
-        },
-      }, { when: async ({ signal }) => { const selected = await foregroundConfiguration(); signal.throwIfAborted(); if (selected) this.foregroundImageAgents.add(agent); return Boolean(selected); } }));
-    }
-    this.bodyReceivers.set(agent, receivers);
+          await this.publishRunning(live);
+          const identity = run.working.checkpoint.settlement!;
+          const paragraphs = (live.streamedText || run.working.checkpoint.body.text).split(/\n\s*\n/).map(value => value.trim()).filter(Boolean);
+          return images.admitForegroundGenerateImage(run.attempt.sessionId, identity.messageId!, identity.candidateId!, Math.max(0, paragraphs.length - 1), paragraphs.at(-1)?.slice(-120) ?? '', args, live.streamedText || run.working.checkpoint.body.text);
+        });
+      },
+    };
+    this.toolRegistry.register(generateTool);
+    const appearanceSchema = buildUpdateAppearanceToolSchema();
+    this.toolRegistry.register({
+      ...appearanceSchema,
+      output: { schema: { type: 'object', properties: { ok: { type: 'boolean' } }, required: ['ok'], additionalProperties: false }, render: (_args, result) => [{ type: 'text', text: JSON.stringify(result) }] },
+      execute: async (args, exec) => {
+        const agentId = exec.agent?.id;
+        const live = agentId ? this.live.get(agentId) : undefined;
+        if (!live || !exec.agent || exec.agent.id !== live.run.attempt.sessionId) throw new ContractError('外貌工具没有绑定的 AIRP 请求', 'busy');
+        return this.imageAdmission(live, async () => {
+          const run = live.run;
+          await run.working.ready(exec.signal);
+          run.working.save(() => { run.working.checkpoint.settlement ??= { messageId: run.attempt.action !== 'normal' ? run.attempt.targetMessageId : crypto.randomUUID(), candidateId: crypto.randomUUID(), status: 'completed', committed: false }; });
+          await this.publishRunning(live);
+          const identity = run.working.checkpoint.settlement!;
+          return images.admitForegroundAppearance({ sessionId: run.attempt.sessionId, messageId: identity.messageId!, candidateId: identity.candidateId! }, args);
+        });
+      },
+    });
   }
   /**
    * Keep one native workspace per character asset: create the ones a character
@@ -352,12 +376,13 @@ export class HostNativeBridge {
       agent.ctx.tools.guard(exec => {
         const live = this.live.get(agent.id);
         return live &&
-          (VARIABLE_TOOL_NAMES.some(name => name === exec.name) || ((exec.name === 'generate_image' || exec.name === 'update_character_appearance') && this.foregroundImageAgents.has(agent)) ||
+          (VARIABLE_TOOL_NAMES.some(name => name === exec.name) || ((exec.name === GENERATE_IMAGE_TOOL_NAME || exec.name === UPDATE_APPEARANCE_TOOL_NAME) && this.foregroundImageAgents.has(agent)) ||
             live.run.call.tools?.some(tool => tool.name === exec.name))
           ? undefined
           : '工具未声明为当前 AIRP 请求能力';
       }),
     );
+    this.updateAgentTools(agent);
     this.disposers.push(agent.ctx.on('agent/request-error', async () => undefined, { prepend: true }));
     this.disposers.push(
       agent.ctx.on('agent/assistant-stream', ({ frame }) => {
@@ -410,8 +435,7 @@ export class HostNativeBridge {
       this.ctx.on('agent/disposed', ({ agent: disposed }) => {
         if (disposed === agent) {
           this.agents.delete(agent);
-          for (const dispose of this.bodyReceivers.get(agent) ?? []) dispose();
-          this.bodyReceivers.delete(agent);
+          this.foregroundImageAgents.delete(agent);
         }
       }),
     );
@@ -957,8 +981,8 @@ export class HostNativeBridge {
     await Promise.allSettled([...this.live.values()].map(live => this.complete(live)));
     await Promise.allSettled([...this.submissions.values()].map(submission => submission.finished));
     await this.generation.close();
-    for (const receivers of this.bodyReceivers.values()) for (const dispose of receivers) dispose();
-    this.bodyReceivers.clear();
+    for (const dispose of this.bodyTools.values()) dispose();
+    this.bodyTools.clear();
     for (const dispose of this.disposers.reverse()) await dispose();
   }
 }

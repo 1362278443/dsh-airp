@@ -5,7 +5,7 @@ import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promi
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { Context } from '@deepseek-ai/cordis';
-import { Session, SessionId, SessionSeq, snapshotSessionEvent } from '@deepseek-ai/dsh-session';
+import { SessionId, SessionSeq, snapshotSessionEvent } from '@deepseek-ai/dsh-session';
 import type { SessionEvent } from '@deepseek-ai/dsh-session';
 import { createSystemMessage, createUserMessage } from '@deepseek-ai/dsh-llm';
 import { SessionQueryError } from '@deepseek-ai/dsh-session-query';
@@ -17,6 +17,7 @@ import type { Sessions } from '../src/host/runtime/sessions.js';
 import { Generation } from '../src/host/generation/generation.js';
 import type { SessionView, NativeMessageMarker, NativeProjectionRevision } from '../src/shared/core/protocol.js';
 import { nativeGeneration } from './helpers/native-generation.js';
+import { testSession } from './helpers/native-session.js';
 import { defaultView } from '../src/host/runtime/sessions.js';
 import { selectedCandidate } from '../src/shared/core/message.js';
 import { ImageService } from '../src/host/images/service.js';
@@ -258,7 +259,7 @@ function fixture(withHead = true, cwd?: string) {
   let globalsRevision = 1;
   const id = crypto.randomUUID();
   const events: SessionEvent[] = withHead ? [{ type: 'system/message', seq: SessionSeq(0), time: 1, data: { turn: 1, step: 1, message: createSystemMessage('native system') }, surfaceOp: 'append' }, { type: 'session/end-seed', seq: SessionSeq(1), time: 1, data: {} }] : [{ type: 'session/end-seed', seq: SessionSeq(0), time: 1, data: {} }];
-  const real = Session.create(SessionId(id), events, { version: 4, id: SessionId(id), createdAt: 1, isSeeded: false, agentPreset: 'dsh-airp', ...(cwd ? { cwd } : {}) });
+  const real = testSession(SessionId(id), events, { version: 4, id: SessionId(id), createdAt: 1, isSeeded: false, agentPreset: 'dsh-airp', ...(cwd ? { cwd } : {}) });
   let openTurn: number | null = null;
   let openStep: number | null = null;
   let nextTurn = 1;
@@ -319,7 +320,7 @@ test('an empty story with a native system head publishes session and global revi
   f.storage.getSession = id => ({ ...getSession(id), revision: 9 });
   await f.bridge.syncVariables(f.id);
   assert.deepEqual(projectionEvents(f.events), [{ type: 'dsh-airp/revision', sessionId: f.id, sessionRevision: 9, globalsRevision: 2 }]);
-  const restored = Session.create(SessionId(f.id), f.events.map(snapshotSessionEvent), f.real.header);
+  const restored = testSession(SessionId(f.id), f.events.map(snapshotSessionEvent), f.real.header);
   assert.equal(restored.deriveMessages()[0].role, 'system');
 });
 
@@ -349,7 +350,7 @@ test('native sync publishes only revision metadata and is idempotent across brid
   assert.equal(f.events.some(event => event.type === 'turn/start' || event.type === 'step/start'), false);
   f.session.append('turn/start' as never, { turn: 1 } as never);
   f.session.append('turn/end' as never, { turn: 1, reason: { kind: 'blocked' } } as never);
-  const restored = Session.create(SessionId(f.id), f.events.map(snapshotSessionEvent), f.real.header);
+  const restored = testSession(SessionId(f.id), f.events.map(snapshotSessionEvent), f.real.header);
   assert.equal(restored.deriveMessages().filter(message => message.source.kind === 'user').length, 0);
 });
 
@@ -365,7 +366,7 @@ test('an empty native shell retains its system-head slot until the loop admits i
   const restarted = new HostNativeBridge(f.ctx, f.storage, f.sessions, {} as Generation);
   await restarted.sync(f.id);
   assert.equal(f.events.find(event => 'surfaceOp' in event)?.type, 'system/message');
-  const restored = Session.create(SessionId(f.id), f.events.map(snapshotSessionEvent), f.real.header);
+  const restored = testSession(SessionId(f.id), f.events.map(snapshotSessionEvent), f.real.header);
   assert.equal(restored.deriveMessages()[0].role, 'system');
 });
 
@@ -567,7 +568,7 @@ test('native stream hook preserves raw tools and cancels model stream failures',
   const handlers = new Map<string, Function>();
   let fail=false, cancelled=0;
   const source = async function* () {yield {type:'block-end',index:0,block:{type:'tool-call',id:ToolCallId('call'),name:'reply',arguments:'{"text":"harbor"}'}} as const;if(fail)throw Error('model stream failed');yield {type:'finish',reason:{kind:'tool-calls'},replayState:{raw:'provider'}} as const;};
-  const ctx={workspaceRegistry:{list:()=>[]},agentPresets:{register:async()=>()=>{}},on:(name:string,callback:Function)=>{handlers.set(name,callback);return ()=>{};},llm:{stream:()=>source()},agents:{list:()=>[]}} as unknown as Context;
+ const ctx={tools:{include:()=>()=>{}},workspaceRegistry:{list:()=>[]},agentPresets:{register:async()=>()=>{}},on:(name:string,callback:Function)=>{handlers.set(name,callback);return ()=>{};},llm:{stream:()=>source()},agents:{list:()=>[]}} as unknown as Context;
   const storage={listAssets:()=>[],listSessions:()=>[]} as unknown as Storage;
   const generation={forward:(_run:any,options:any)=>({...options}),stream:(_run:any,input:any)=>consumeSPresetStream(input,new AbortController().signal,()=>{})} as unknown as Generation;
   const bridge=new HostNativeBridge(ctx,storage,{} as Sessions,generation);

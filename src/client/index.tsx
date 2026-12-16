@@ -1,5 +1,5 @@
 import { configureMessageRuntime } from './chat/message-runtime-controller.js';
-import type { Context } from '@deepseek-ai/cordis';
+import { Context } from '@deepseek-ai/cordis';
 import type { ConnectionHandle } from '@deepseek-ai/dsh-client-connection/client';
 import type { SessionId } from '@deepseek-ai/dsh-session/types';
 import type {} from '@deepseek-ai/dsh-client-ui-renderer/client';
@@ -154,7 +154,7 @@ function installImageAttachments(ctx: Context, controller: Controller, imageCont
       unsubscribe();
       if (installed && installed.entry.component === installed.component) {
         installed.entry.component = installed.original;
-        refresh(ctx.root);
+        refresh(ctx[Context.root]);
       }
       installed = null;
     };

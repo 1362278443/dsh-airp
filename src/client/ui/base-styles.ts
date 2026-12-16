@@ -412,8 +412,8 @@ export const baseStyles = `
   padding-right: 0;
 }
 /* A control that carries its own visible label elsewhere keeps the text for
-   assistive technology only. */
-.airp-visually-hidden-label > span {
+   assistive technology only; the native control wrapper stays visible. */
+.airp-visually-hidden-label > span:last-child {
   position: absolute;
   width: 1px;
   height: 1px;

@@ -98,7 +98,7 @@ function CopyText({ text }: { text: string }) {
   const pending = useRef(false);
   const [error, setError] = useState('');
   const mounted = useRef(true);
-  const timer = useRef<number | undefined>();
+  const timer = useRef<number | undefined>(undefined);
   useEffect(() => {
     mounted.current = true;
     return () => {
@@ -594,7 +594,7 @@ function RecordsContent({ state, draft, kind }: RecordsProps) {
   const { id: sessionId, revision } = state.current!.session;
   const modeId = useId();
   const [record, setRecord] = useState<{ header: AttemptRecordHeader; details: SentAttemptRecord | WorldbookAttemptRecord } | null>(null);
-  const cached = useRef<{ key: string; details: SentAttemptRecord | WorldbookAttemptRecord }>();
+  const cached = useRef<{ key: string; details: SentAttemptRecord | WorldbookAttemptRecord } | undefined>(undefined);
   const [loading, setLoading] = useState(true);
   const [hasLoaded, setHasLoaded] = useState(false);
   const [attemptError, setAttemptError] = useState('');

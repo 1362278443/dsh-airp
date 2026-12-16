@@ -44,7 +44,7 @@ export function PresetScriptEditor({
     [preview, setPreview] = useState<PresetLabResult>(),
     [busy, setBusy] = useState(false),
     [closing, setClosing] = useState(false);
-  const abort = useRef<AbortController>(),
+  const abort = useRef<AbortController | undefined>(undefined),
     sequence = useRef(0);
   useEffect(
     () => () => {

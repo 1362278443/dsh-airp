@@ -587,7 +587,7 @@ export class ImageService {
     const settings = await this.settings.getRedactedSettings();
     if (settings.data.enabled && settings.data.autoMode === 'background') await this.planMessage({ sessionId, messageId, candidateId }, undefined, true);
   }
-  async foregroundConfiguration(_sessionId: string): Promise<ForegroundImageConfiguration | null> {
+  foregroundConfiguration(_sessionId: string): ForegroundImageConfiguration | null {
     const data = this.settings.getForegroundSettings();
     return data?.enabled && data.autoMode === 'foreground' ? { backend: data.activeBackend } : null;
   }

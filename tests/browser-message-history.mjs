@@ -1,7 +1,7 @@
 import { build } from 'esbuild';
 import { chromium } from '@playwright/test';
 import { createServer } from 'node:http';
-import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { randomUUID } from 'node:crypto';
@@ -14,6 +14,7 @@ import { packSessionWindow, usesSessionWindow } from '../src/shared/core/session
 import { readRuntimeHistoryPage } from '../src/host/runtime/message-runtime.ts';
 import { CompatRunner } from '../src/host/runtime/compat-runner.ts';
 import { variableWriteResponse } from '../src/shared/variables/variables.ts';
+import { primitivesFixture, primitivesLoaders } from './helpers/primitives-browser.mjs';
 
 const root = await mkdtemp(join(tmpdir(), 'airp-history-browser-')), storage = await Storage.open(root), assets = new AssetService(storage), runner = new CompatRunner();
 const sessions = new Sessions(storage, assets, runner, { defaultSelection: () => ({ provider: 'test', model: 'test' }), validate: async () => ({}) });
@@ -40,21 +41,9 @@ window.cloneFrameIdentity=()=>{identity={...identity};flushSync(render);};
 window.editFrame=()=>{renderedText=${JSON.stringify(editedHtml)};flushSync(render);};
 window.updateCurrent=async()=>{const value=await(await fetch('/bump')).json();controller.update({current:value});};
 window.scrollTo(0,document.body.scrollHeight);document.getElementById('loaded').textContent=String(controller.snapshot().current.messages.length);window.ready=true;`;
-const native = await readFile(resolve('node_modules/@deepseek-ai/dsh-client-ui-primitives/lib/index.js'), 'utf8');
-const controls = (native.split('//#region lib/types/RiskConfirmation.js')[0] +
-  native.match(/\/\/#region lib\/types\/Toast.js[\s\S]*?\/\/#endregion/)[0])
-  .split('\n').filter(line => !line.startsWith('import ') ||
-    /from ["'](react(?:\/jsx-runtime)?|react-dom|clsx|@deepseek-ai\/dsh-util-workspace-path)["']|from ["']\.\/.*\.module\.css["']/.test(line)).join('\n');
-const exports = native.match(/export \{([^}]+)\};/s)[1].split(',').map(name => name.trim())
-  .filter(name => new RegExp('^(?:var|function|class|const) ' + name + '[ (={]', 'm').test(controls));
 const bundle = await build({ stdin: { contents: source, loader: 'jsx', resolveDir: process.cwd() }, bundle: true,
-  write: false, outdir: join(root, 'browser'), loader: { '.css': 'local-css' }, format: 'esm', platform: 'browser', jsx: 'automatic',
-  define: { 'process.env.NODE_ENV': '"production"' }, plugins: [{ name: 'installed-native-controls', setup(builder) {
-    builder.onLoad({ filter: /dsh-client-ui-primitives\/lib\/index\.js$/ }, () => ({
-      contents: controls + '\nexport {' + exports.join(',') + '};', loader: 'js',
-      resolveDir: resolve('node_modules/@deepseek-ai/dsh-client-ui-primitives/lib'),
-    }));
-  } }],
+  write: false, outdir: join(root, 'browser'), loader: primitivesLoaders, format: 'esm', platform: 'browser', jsx: 'automatic',
+  define: { 'process.env.NODE_ENV': '"production"' }, plugins: [primitivesFixture()],
 });
 let pageReads = 0, historyReads = 0, holdNext = false, held = null;const variableAcks=[];
 const json = (res, value) => { res.setHeader('Content-Type', 'application/json'); res.end(JSON.stringify(value)); };
