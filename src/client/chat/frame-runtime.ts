@@ -620,11 +620,25 @@ const scriptJson = (value: unknown) =>
     .replace(/</g, '\\u003c')
     .replace(/\u2028/g, '\\u2028')
     .replace(/\u2029/g, '\\u2029');
+const frameSnapshots = new WeakMap<RuntimeSnapshot, RuntimeSnapshot>();
+/** Strips host-only resource blobs never read synchronously inside an iframe. */
+export function toFrameSnapshot(snapshot: RuntimeSnapshot): RuntimeSnapshot {
+  let trimmed = frameSnapshots.get(snapshot);
+  if (!trimmed) {
+    trimmed = {
+      ...snapshot,
+      presetData: {},
+      worldbooks: snapshot.worldbooks.map(({ data: _data, ...book }) => ({ ...book, data: {} })),
+    };
+    frameSnapshots.set(snapshot, trimmed);
+  }
+  return trimmed;
+}
 const serializedHistory = new WeakMap<RuntimeSnapshot, string>();
 export function createFrameBootstrap(identity: FrameIdentity, snapshot: RuntimeSnapshot): string {
   let history = serializedHistory.get(snapshot);
   if (history === undefined) {
-    history = scriptJson(snapshot);
+    history = scriptJson(toFrameSnapshot(snapshot));
     serializedHistory.set(snapshot, history);
   }
   return `(function(){const __name=(fn)=>fn;return (${bootstrapFrame.toString()})(${scriptJson(identity)},${history},(${createFrameVariables.toString()}),(${createVariableBindings.toString()}),(${installVariableBindings.toString()}),${scriptJson(MVU_EVENTS)},((structuredClone)=>({patch:(${applyVariableStatePatch.toString()}),diff:(${diffVariableState.toString()})})),(${toMvuPacket.toString()}),(${fromMvuPacket.toString()}),(${sameVariableRevision.toString()}),(${sameVariableSource.toString()}),((sameVariableSource)=>(${confirmRuntimeVariableWrite.toString()})));})();`;

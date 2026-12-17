@@ -58,6 +58,7 @@ function ContentFrame({ part, text, ...props }: MessageContentProps & { part: nu
       animate
       transparent
       inheritFont
+      deferOffscreen
     />
   );
 }

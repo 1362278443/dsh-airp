@@ -76,6 +76,27 @@ test('documents serialize a shared history once but never reuse a same-revision 
  replacement.messages[0].message='changed <body>';
  assert.ok(build('third-frame-token',replacement).includes('changed \\u003cbody>'));
 });
+test('frame bootstrap strips unused presetData and worldbook entry data while preserving synchronous metadata APIs', () => {
+ const bulky = structuredClone(snapshot);
+ bulky.presetData = { huge: 'PRESET_SENTINEL_' + 'x'.repeat(2048) };
+ bulky.worldbooks = [
+   { id: 'wb-1', name: 'PrimaryLore', revision: 1, sources: ['character-primary'], data: { entries: [{ content: 'WB_SENTINEL_' + 'y'.repeat(2048) }] } },
+   { id: 'wb-2', name: 'AuxLore', revision: 1, sources: ['character-auxiliary'], data: { entries: [{ content: 'WB_AUX_SENTINEL' }] } },
+ ];
+ bulky.characterData = { name: 'Mira', data: { description: 'Harbor keeper' } };
+ const html = buildFrameDocument('<main></main>', identity, bulky);
+ assert.ok(!html.includes('PRESET_SENTINEL_'), 'unused presetData must not be serialized into iframe srcdoc');
+ assert.ok(!html.includes('WB_SENTINEL_'), 'unused worldbook entry data must not be serialized into iframe srcdoc');
+ const dom = new JSDOM('', { runScripts: 'dangerously' });
+ try {
+   dom.window.eval(createFrameBootstrap(identity, bulky));
+   assert.deepEqual(JSON.parse(dom.window.eval('JSON.stringify(getWorldbookNames())')), ['PrimaryLore', 'AuxLore']);
+   assert.deepEqual(JSON.parse(dom.window.eval('JSON.stringify(getCharWorldbookNames())')), { primary: 'PrimaryLore', additional: ['AuxLore'] });
+   assert.equal(dom.window.eval('SillyTavern.getContext().characters[0].name'), 'Mira');
+ } finally {
+   dom.window.close();
+ }
+});
 test('HTML lifecycle events distinguish message sends, edits and candidate switches by message identity',async()=>{
  const dom=new JSDOM('',{runScripts:'dangerously'}),frame=dom.window as any;
  frame.eval(createFrameBootstrap(identity,snapshot));

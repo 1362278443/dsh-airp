@@ -85,6 +85,42 @@ window.renderDelayedFloor = hasSnapshot => {
     snapshot:hasSnapshot ? snapshot : undefined,
   }));
 };
+window.renderScrolledHistory = () => {
+  const count = 12;
+  const msgs = Array.from({ length: count }, (_, idx) => ({
+    message_id: idx, revision: 1, id: 'hist-' + idx, message: 'floor-' + idx,
+    activeCandidateId: 'cand-' + idx, activeCandidateIndex: 0, name: 'Mira', role: 'assistant',
+    variables: { score: idx }, candidates: [{ id: 'cand-' + idx, text: 'floor-' + idx, stateAfter: { values: { score: idx } }, worldInfoTiming: {} }],
+  }));
+  const histSnap = { ...snapshot, sessionId: 'hist-chat', revision: 1, messages: msgs };
+  const histController = {
+    snapshot: () => ({ current: { session: { id: 'hist-chat', revision: 1 }, globalsRevision: 1, hasMore: false, runtime: histSnap } }),
+  };
+  const floorDoc = idx => '\`\`\`html\\n<!doctype html><html><body><button id="b" onclick="this.textContent=String(++window.c)">floor-' + idx + '</button><script>window.c=0;</script></body></html>\\n\`\`\`';
+  root.render(React.createElement(
+    'div',
+    {
+      'data-conversation-scroll': '',
+      id: 'hist-scroller',
+      style: { height: '500px', overflowY: 'auto' },
+      ref: node => {
+        if (node && !node.dataset.scrolled) {
+          node.dataset.scrolled = '1';
+          node.scrollTop = node.scrollHeight;
+        }
+      },
+    },
+    msgs.map((m, idx) => React.createElement(
+      'div',
+      { key: m.id, 'data-floor': idx, style: { minHeight: '650px', padding: '12px 0' } },
+      React.createElement(MessageContent, {
+        controller: histController, text: floorDoc(idx),
+        labels: { code: { copyLabel: 'Copy', copiedLabel: 'Copied' }, footnotes: 'Footnotes' },
+        sessionId: 'hist-chat', messageId: m.id, candidateId: m.activeCandidateId, snapshot: histSnap,
+      }),
+    )),
+  ));
+};
 window.cloneSnapshot = () => { snapshot = structuredClone(snapshot); render(); };
 window.editHistory = message => {
   snapshot = {...snapshot,revision:snapshot.revision+1,messages:[{...snapshot.messages[0],message}]};
@@ -459,8 +495,25 @@ try {
     await page.evaluate(() => window.settleGeneration());
     await page.waitForFunction(() => document.querySelectorAll('#generation-tools button:enabled').length === 2);
   }
+  // Offscreen historical HTML blocks defer mounting until scrolled near the viewport,
+  // while already-mounted frames keep their JS state across scroll cycles.
+  await page.evaluate(() => window.renderScrolledHistory());
+  const bottomFrame = page.locator('[data-floor="11"] iframe');
+  await bottomFrame.waitFor({ state: 'attached' });
+  await page.waitForFunction(() => document.querySelector('[data-floor="11"] .airp-frame-viewport')?.hasAttribute('data-ready'));
+  const mountedAtBottom = await page.locator('#hist-scroller iframe').count();
+  assert.ok(mountedAtBottom <= 2, `expected at most 2 near-viewport iframes mounted at bottom, got ${mountedAtBottom}`);
+  assert.equal(await page.locator('[data-floor="0"] iframe').count(), 0, 'far-offscreen floor 0 must remain deferred');
+  await page.frameLocator('[data-floor="11"] iframe').locator('#b').click();
+  assert.equal(await page.frameLocator('[data-floor="11"] iframe').locator('#b').textContent(), '1');
+  await page.evaluate(() => { const s = document.getElementById('hist-scroller'); s.scrollTop = 0; });
+  await page.locator('[data-floor="0"] iframe').waitFor({ state: 'attached' });
+  await page.waitForFunction(() => document.querySelector('[data-floor="0"] .airp-frame-viewport')?.hasAttribute('data-ready'));
+  assert.equal(await page.frameLocator('[data-floor="0"] iframe').locator('#b').textContent(), 'floor-0');
+  await page.evaluate(() => { const s = document.getElementById('hist-scroller'); s.scrollTop = s.scrollHeight; });
+  assert.equal(await page.frameLocator('[data-floor="11"] iframe').locator('#b').textContent(), '1', 'scrolling away and back must preserve mounted iframe JS state');
   assert.deepEqual(errors, []);
-  console.log('Browser rendering: theme inheritance and transparent canvas, authored styling, synchronous boot, early RPC/events, isolated CSS, dynamic height, retained state, reload, navigation and candidate switch passed.');
+  console.log('Browser rendering: theme inheritance and transparent canvas, authored styling, synchronous boot, early RPC/events, isolated CSS, dynamic height, retained state, reload, navigation, candidate switch and offscreen deferral passed.');
 } finally {
   releaseDeferred();
   await browser.close();
