@@ -238,14 +238,14 @@ export const imageStyles: string = `
 .airp-img-plan-meta span {
   padding: 1px 6px;
   border-radius: var(--dsw-radius-sm, 4px);
-  background: var(--dsw-alias-bg-page);
+  background: var(--dsw-alias-bg-layer-1);
 }
 
 .airp-img-plan-drawer {
   display: grid;
   gap: 12px;
   padding: 12px;
-  border-top: 1px solid var(--dsw-alias-border-primary);
+  border-top: 1px solid var(--dsw-alias-border-l2);
   color: var(--dsw-alias-label-secondary);
   font-size: 12px;
   line-height: 18px;
@@ -287,7 +287,7 @@ export const imageStyles: string = `
 .airp-img-plan-event-kind {
   text-align: center;
   border-radius: var(--dsw-radius-sm, 4px);
-  background: var(--dsw-alias-bg-page);
+  background: var(--dsw-alias-bg-layer-1);
   color: var(--dsw-alias-label-tertiary);
   font-size: 11px;
 }
@@ -302,7 +302,8 @@ export const imageStyles: string = `
   margin: 0;
   padding: 10px;
   border-radius: var(--dsw-radius-sm, 4px);
-  background: var(--dsw-alias-bg-page);
+  background: var(--dsw-alias-bg-layer-1);
+
   font: inherit;
   white-space: pre-wrap;
   overflow-wrap: anywhere;

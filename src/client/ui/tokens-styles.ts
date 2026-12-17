@@ -26,18 +26,19 @@ export const tokensStyles = `
   outline: var(--dsw-focus-ring-width, 2px) solid var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary));
   outline-offset: 1px;
 }
-.airp-modal-sm {
-  width: min(var(--airp-modal-sm), calc(100vw - 24px));
+.airp-modal.airp-modal-sm {
+  width: min(var(--airp-modal-sm), 100%);
 }
-.airp-modal-md {
-  width: min(var(--airp-modal-md), calc(100vw - 24px));
+.airp-modal.airp-modal-md {
+  width: min(var(--airp-modal-md), 100%);
 }
-.airp-modal-lg {
-  width: min(var(--airp-modal-lg), calc(100vw - 24px));
+.airp-modal.airp-modal-lg {
+  width: min(var(--airp-modal-lg), 100%);
 }
-.airp-modal-xl {
-  width: min(var(--airp-modal-xl), calc(100vw - 24px));
+.airp-modal.airp-modal-xl {
+  width: min(var(--airp-modal-xl), 100%);
 }
+
 .airp-modal-content {
   container-type: inline-size;
 }

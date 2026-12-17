@@ -9,6 +9,16 @@ const variableRealm = buildSync({ entryPoints: ['src/host/variables/realm-entry.
 
 const mvuRealm = buildSync({ entryPoints: ['src/host/variables/mvu-realm.ts'], bundle: true, write: false, format: 'iife', globalName: 'AIRPMvuRealm', platform: 'browser', target: 'es2024', supported: { 'async-await': false, 'async-generator': false }, minify: true }).outputFiles[0].text;
 
+const clientStylesBundle = buildSync({ entryPoints: ['src/client/styles.ts'], bundle: true, write: false, format: 'cjs', platform: 'neutral', target: 'es2024' }).outputFiles[0].text;
+const clientStyles = (() => {
+  const mod: { exports: { styles?: string } } = { exports: {} };
+  new Function('exports', 'module', clientStylesBundle)(mod.exports, mod);
+  if (typeof mod.exports.styles !== 'string' || !mod.exports.styles.trim()) {
+    throw new Error('AIRP client styles bundle produced empty CSS');
+  }
+  return mod.exports.styles;
+})();
+
 const manifest = JSON.parse(readFileSync(new URL('./package.json', import.meta.url), 'utf8'));
 const hostPackages = [...Object.keys(manifest.peerDependencies), '@agnai/web-tokenizers', 'sharp'];
 const hostExternal = (id: string) => isBuiltin(id) || id === 'esbuild' || id.startsWith('esbuild/') || hostPackages.some(name => id === name || id.startsWith(`${name}/`));
@@ -58,7 +68,8 @@ export default defineConfig([
       codeSplitting: false,
       banner: "window.__ModuleLoader__.load({id:'dsh-airp',factory:(require)=>{",
       intro: 'var module={exports:{}}; var exports=module.exports;',
-      footer: 'return module.exports;\n}});',
+      footer: `return module.exports;\n},meta:()=>({stylesheets:{'src/client/styles.ts':{text:()=>${JSON.stringify(clientStyles)}}}})});`,
+
     },
   },
 ]);

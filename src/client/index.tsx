@@ -24,7 +24,6 @@ import { installNativeProjection } from './chat/NativeProjection.js';
 import { installNativePromptRecovery } from './chat/native-prompt-recovery.js';
 import { Controller } from './core/controller.js';
 import { rpc } from './core/api.js';
-import { styles } from './styles.js';
 import { AirpLanding, landingId } from './characters/CharacterLibrary.js';
 import { AirpSettings } from './core/AirpSettings.js';
 import { ResourceController } from './resources/resource-controller.js';
@@ -347,11 +346,6 @@ export function apply(ctx: Context): void {
     void imageController.refreshRuntime();
   });
   ctx.effect(() => {
-    const style = document.createElement('style');
-    style.dataset.plugin = 'dsh-airp';
-    style.dataset.pluginCss = 'dsh-airp/native';
-    style.textContent = styles;
-    document.head.append(style);
     void controller.load();
     void imageController.loadSettings().catch(() => {});
     void imageController.refreshRuntime();
@@ -361,8 +355,8 @@ export function apply(ctx: Context): void {
       resources.dispose();
       controller.dispose();
       imageController.dispose();
-      style.remove();
       if (
+
         [landingId, worldbooksId, presetsId, regexManagerId, imageStudioId].includes(
           ctx.layout.panelInfo.getSnapshot().activePanelId!,
         )

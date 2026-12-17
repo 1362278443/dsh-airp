@@ -225,12 +225,13 @@ export const recordStyles = `
   font-size: 13px;
   line-height: 20px;
 }
-.airp-record-disclosure > div:not([data-disclosure-row]) {
+.airp-record-disclosure > div:not([data-disclosure-header]) {
   max-width: 100%;
   overflow-x: auto;
   overflow-y: visible;
   margin-bottom: 12px;
 }
+
 .airp-record-worldbook {
   min-width: 0;
 }

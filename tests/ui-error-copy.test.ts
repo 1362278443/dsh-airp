@@ -1,5 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { runInNewContext } from 'node:vm';
 import { formatUserError } from '../src/client/ui/error-copy.js';
 import { styles } from '../src/client/styles.js';
 
@@ -20,3 +22,23 @@ test('message action icon buttons declare standalone focus-visible ring and fall
   assert.match(styles, /\.airp-message-action-icon:focus-visible\s*\{[^}]*outline:/);
   assert.match(styles, /\.airp-message-action-icon\s*\{[^}]*var\(--airp-dur-fast,\s*120ms\)/);
 });
+
+test('built client bundle publishes stylesheets through DSH ClientModuleMeta', () => {
+  const source = readFileSync(new URL('../lib/client.js', import.meta.url), 'utf8');
+  let registered: { id?: string; meta?: () => { stylesheets?: Record<string, { text: () => string }> } } | undefined;
+  runInNewContext(source, {
+    window: {
+      __ModuleLoader__: {
+        load(manifest: typeof registered) {
+          registered = manifest;
+        },
+      },
+    },
+  });
+  assert.equal(registered?.id, 'dsh-airp');
+  assert.equal(typeof registered?.meta, 'function');
+  const css = registered?.meta?.().stylesheets?.['src/client/styles.ts']?.text();
+  assert.equal(css, styles);
+  assert.doesNotMatch(source, /data-plugin-css/);
+});
+

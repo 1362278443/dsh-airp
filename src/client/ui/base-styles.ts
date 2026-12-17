@@ -64,8 +64,8 @@ export const baseStyles = `
   font-size: 12px;
 }
 .airp-modal {
-  width: min(760px, calc(100vw - 24px));
-  max-height: min(90vh, 100%);
+  width: min(760px, 100%);
+  max-height: 100%;
 }
 .airp-notice-details {
   margin: 8px 0;
@@ -79,8 +79,9 @@ export const baseStyles = `
   margin-top: 6px;
 }
 .airp-notice-modal {
-  width: min(520px, calc(100vw - 24px));
+  width: min(520px, 100%);
 }
+
 .airp-modal .airp-confirm-note,
 .airp-confirm-note {
   color: var(--dsw-alias-label-secondary);

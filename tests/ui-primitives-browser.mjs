@@ -13,7 +13,7 @@ const output = await mkdtemp(join(tmpdir(), 'airp-ui-primitives-'));
 const entrySource = `
 import React, { useState } from 'react';
 import { createRoot } from 'react-dom/client';
-import { Button, Modal } from '@deepseek-ai/dsh-client-ui-primitives';
+import { Button, DisclosureRow, Modal } from '@deepseek-ai/dsh-client-ui-primitives';
 import { PageTabs } from './src/client/ui/PageLayout.tsx';
 import { styles } from './src/client/styles.ts';
 import { SelectMenu } from './src/client/ui/SelectMenu.tsx';
@@ -69,6 +69,7 @@ function App() {
       <Button onClick={() => setDirty(true)}>标记已修改</Button>
       <Button onClick={() => setShowChoice(true)}>打开资源选择</Button>
       <Button onClick={() => setShowBooks(true)}>打开世界书选择</Button>
+      <DisclosureRow className="airp-record-disclosure" title="发送记录项" open={false} expandable onToggle={() => {}} />
       <span data-probe>{simple}|{longVal}|{String(dirty)}|{String(closed)}</span>
       {showChoice && (
         <ResourceChoice
@@ -151,6 +152,16 @@ try {
   const errors = [];
   page.on('pageerror', e => errors.push(e.message));
   await page.goto('http://127.0.0.1:' + server.address().port);
+
+  // 0. Modal size modifier applies over both DSH Modal default width (380px) and .airp-modal base width (760px),
+  //    and DisclosureRow header wrapper does not inherit .airp-record-disclosure body overflow/margin rules.
+  const mainDialogWidth = await page.getByRole('dialog', { name: '组件验证' }).evaluate(el => Math.round(el.getBoundingClientRect().width));
+  assert.equal(mainDialogWidth, 640, 'airp-modal-md must resolve to 640px rather than 380px or 760px');
+  const disclosureHeaderStyles = await page.locator('.airp-record-disclosure > [data-disclosure-header]').evaluate(el => {
+    const cs = getComputedStyle(el);
+    return { overflowX: cs.overflowX, marginBottom: cs.marginBottom };
+  });
+  assert.deepEqual(disclosureHeaderStyles, { overflowX: 'visible', marginBottom: '0px' });
 
   // 1. Simple SelectMenu inside overflow-hidden container opens via portal and selects value.
   const simpleBtn = page.getByRole('combobox', { name: '普通选择' });
